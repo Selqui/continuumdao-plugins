@@ -1,6 +1,6 @@
 # options-data-storage
 
-Version **v1.0.0**.
+Version **v1.0.1**.
 
 A cron message, or a chat turn, calls one tool and appends Derive and Rysk option snapshots to a SQLite file in the user folder. A later backtest can price those snapshots with Black-76, a binomial tree, or Heston through `@continuumdao/quantlib`. Snapshots live in `user_folder/data/databases/options.sqlite`. The tool creates that directory and file when they are missing.
 
@@ -24,15 +24,16 @@ The tool is `plugin_options-data-storage_store_options_data`.
 | `venues` | `derive` | `derive`, `rysk`, or both. A venue that is not named is not stored. |
 | `derive` | none | Extra Derive tokens or names such as `ETH-20261225-3000-C`. |
 | `rysk` | none | Extra Rysk tokens, or a contract object that requests a quote. |
-| `minDelta` | `0.05` | Smallest absolute delta kept on a Derive ladder. |
+| `expiryStartDays` | `1` | Start of the expiry window, in days from now. `minDays` is the same argument. |
+| `expiryDurationDays` | `179` | Length of that window, in days. The far edge is the start plus this duration. |
 | `maxDelta` | `0.95` | Largest absolute delta kept on a Derive ladder. |
-| `minDays` | `1` | Nearest expiry, in days from now. |
-| `maxDays` | `180` | Farthest expiry, in days from now. |
+| `minDelta` | `0.05` | Smallest absolute delta kept on a Derive ladder. |
+| `maxDays` | `180` | Far edge in days from now, used only when `expiryDurationDays` is omitted. |
 | `spreads` | none | Spread definitions written onto the matching snapshot. |
 | `pruneBefore` | none | Delete snapshots older than this unix time or UTC date `YYYY-MM-DD`. |
 | `keygen` | preferred KeyGen | KeyGen id whose Ethereum address is the Rysk taker. Used only when a Rysk contract asks for a quote. |
 
-`minDelta` and `maxDelta` must satisfy `0 <= minDelta <= maxDelta <= 1`. `minDays` and `maxDays` must satisfy `0 <= minDays <= maxDays`. A day is 86400 seconds. Pass a number to override a default. Omit it to keep the default.
+`minDelta` and `maxDelta` must satisfy `0 <= minDelta <= maxDelta <= 1`. `expiryStartDays` and `expiryDurationDays` must be at least 0. A day is 86400 seconds. Omit an argument to keep its default. The default window starts 1 day from now and lasts 179 days, through 180 days from now.
 
 The tool returns `file`, `limits`, `pruned`, `pruneBefore`, `documents`, and `errors`. Each entry in `documents` has `venue`, `underlying`, `ts`, `tickerCount`, `spreadCount`, and `requested`. `errors` lists a ladder that could not be read, a named contract the venue did not list, or a quote that did not return a price. A failed expiry does not drop the expiries that succeeded. The call throws when it stored nothing and `pruneBefore` was omitted.
 
@@ -100,7 +101,7 @@ A Derive document has `ts`, `venue`, `underlying`, `tickers`, `spreads`, `reques
 
 A Rysk document also has `spot` and `inventory`. `inventory` is the filtered strike and expiry map. `tickers` are the quotes. `requested` starts with the currency when the book was asked for, then one object per named contract.
 
-`limits` on every document is `{ minDelta, maxDelta, minDays, maxDays }` for the call that wrote it.
+`limits` on every document is `{ minDelta, maxDelta, minDays, durationDays, maxDays }` for the call that wrote it. `minDays` is the start. `durationDays` is the length. `maxDays` is the far edge.
 
 `pruneBefore` deletes rows whose `ts` is older than the cutoff, for every venue and underlying. A unix time is seconds. `YYYY-MM-DD` is UTC midnight at the start of that day, and a UTC instant such as `2026-01-01T00:00:00Z` is that second. The row at the cutoff stays. The delete runs before this call's snapshots are written, so the new rows stay even when the cutoff is later than now. When any row is removed, the file is compacted so the disk space comes back. `pruned` is the number of rows removed. Omit `pruneBefore` and nothing is deleted. A call that only passes `pruneBefore` does not read a venue.
 
@@ -125,7 +126,7 @@ Call store_options_data with underlyings ETH, BTC and venues derive, rysk.
 Store a tighter near-dated book, and one far Derive contract that would otherwise be outside the window:
 
 ```text
-Call store_options_data with derive ETH and ETH-20271225-3000-C, minDays 7, maxDays 60, minDelta 0.1, maxDelta 0.9.
+Call store_options_data with derive ETH and ETH-20271225-3000-C, expiryStartDays 7, expiryDurationDays 53, minDelta 0.1, maxDelta 0.9.
 ```
 
 Add a Rysk quote only when a live premium on every run is intended:

@@ -77,22 +77,37 @@ export function parsePruneBefore(value) {
   throw new Error('pruneBefore must be a unix time in seconds or a YYYY-MM-DD date')
 }
 
+function given(value) {
+  return value != null && value !== ''
+}
+
 /** Delta band and expiry window. Omitted arguments use the defaults. */
 export function captureLimits(args = {}, now) {
   const minDelta = numberArg(args.minDelta, DEFAULT_MIN_DELTA, 'minDelta')
   const maxDelta = numberArg(args.maxDelta, DEFAULT_MAX_DELTA, 'maxDelta')
-  const minDays = numberArg(args.minDays, DEFAULT_MIN_DAYS, 'minDays')
-  const maxDays = numberArg(args.maxDays, DEFAULT_MAX_DAYS, 'maxDays')
+  const minDays = numberArg(
+    given(args.expiryStartDays) ? args.expiryStartDays : args.minDays,
+    DEFAULT_MIN_DAYS,
+    'expiryStartDays',
+  )
+  const durationGiven = given(args.expiryDurationDays)
+  const durationDays = durationGiven
+    ? numberArg(args.expiryDurationDays, DEFAULT_MAX_DAYS - DEFAULT_MIN_DAYS, 'expiryDurationDays')
+    : null
+  const maxDays = durationGiven
+    ? minDays + durationDays
+    : numberArg(args.maxDays, DEFAULT_MAX_DAYS, 'maxDays')
   if (minDelta < 0 || maxDelta > 1 || minDelta > maxDelta) {
     throw new Error('minDelta and maxDelta must satisfy 0 <= minDelta <= maxDelta <= 1')
   }
-  if (minDays < 0 || maxDays < minDays) {
-    throw new Error('minDays and maxDays must satisfy 0 <= minDays <= maxDays')
+  if (minDays < 0 || (durationGiven && durationDays < 0) || maxDays < minDays) {
+    throw new Error('expiryStartDays and expiryDurationDays must be >= 0')
   }
   return {
     minDelta,
     maxDelta,
     minDays,
+    durationDays: maxDays - minDays,
     maxDays,
     fromSec: now + minDays * DAY_SECONDS,
     toSec: now + maxDays * DAY_SECONDS,
@@ -361,6 +376,7 @@ export async function storeOptionsData(input) {
     minDelta: limits.minDelta,
     maxDelta: limits.maxDelta,
     minDays: limits.minDays,
+    durationDays: limits.durationDays,
     maxDays: limits.maxDays,
   }
 

@@ -19,10 +19,11 @@ Each ticker keeps bid, ask, mark, mark implied vol, bid implied vol, ask implied
 
 ## Limits
 
-Omitted arguments use these defaults:
+These are arguments. Omit one to keep its default:
 
-- `minDelta` 0.05 and `maxDelta` 0.95, absolute delta. A Derive row with no delta stays. Rysk has no delta, so this band does not filter Rysk.
-- `minDays` 1 and `maxDays` 180. Expiries outside that window are not requested.
+- `expiryStartDays` is the start of the expiry window, in days from now. Default 1. `minDays` is the same argument.
+- `expiryDurationDays` is the length of that window, in days. Default 179, so the window runs through 180 days from now. `maxDays` is the far edge, used only when the duration is omitted.
+- `maxDelta` is the largest absolute delta kept on Derive. Default 0.95. `minDelta` is the smallest. Default 0.05. A Derive row with no delta stays. Rysk has no delta, so this band does not filter Rysk.
 
 A named Derive instrument, and a named Rysk strike and expiry, are stored even when they sit outside the band or the window. The other strikes on that expiry still have to pass the limits.
 
@@ -42,4 +43,4 @@ Rysk has no implied vol and no Greeks. The quote premium is the mark. A later ru
 
 ## Cron
 
-A node cron job is a scheduled message. The message calls this tool. Example: store `underlyings` `ETH, BTC` on Derive, the default venue, with the default delta band and the 1 to 180 day window. Name `venues` `derive, rysk` when Rysk should be stored too. Add a Rysk strike and expiry only when a live quote on every run is intended.
+A node cron job is a scheduled message. The message calls this tool. Example: store `underlyings` `ETH, BTC` on Derive, the default venue. Pass `expiryStartDays`, `expiryDurationDays`, and `maxDelta` when the window or the delta band should change. Name `venues` `derive, rysk` when Rysk should be stored too. Add a Rysk strike and expiry only when a live quote on every run is intended.

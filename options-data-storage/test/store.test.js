@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { buildSnapshot, buildSpreads } from '../../lib/quantlib/index.js'
-import { parsePruneBefore, storeOptionsData } from '../extension/capture.js'
+import { captureLimits, parsePruneBefore, storeOptionsData } from '../extension/capture.js'
 import { databaseFile, sqliteStore } from '../extension/sqliteStore.js'
 import { userFolderFromEntrypoint } from '../extension/userFolder.js'
 
@@ -209,7 +209,7 @@ test('a currency keeps the open book inside the default limits, and a named cont
       },
     })
 
-    assert.deepEqual(result.limits, { minDelta: 0.05, maxDelta: 0.95, minDays: 1, maxDays: 180 })
+    assert.deepEqual(result.limits, { minDelta: 0.05, maxDelta: 0.95, minDays: 1, durationDays: 179, maxDays: 180 })
     assert.deepEqual(tickerCalls.sort(), ['20240215', '20990101'])
     assert.equal(quotes, 1)
     const deriveDocs = await store.load({ venue: 'derive', underlying: 'ETH' })
@@ -307,6 +307,21 @@ test('underlyings defaults to Derive and stores Rysk only when it is named', asy
     store.close()
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('the expiry window is a start plus a duration, and maxDelta is an argument', () => {
+  const day = 24 * 60 * 60
+  const limits = captureLimits({ expiryStartDays: 7, expiryDurationDays: 30, maxDelta: 0.4 }, now)
+  assert.equal(limits.minDays, 7)
+  assert.equal(limits.durationDays, 30)
+  assert.equal(limits.maxDays, 37)
+  assert.equal(limits.maxDelta, 0.4)
+  assert.equal(limits.fromSec, now + 7 * day)
+  assert.equal(limits.toSec, now + 37 * day)
+  const legacy = captureLimits({ minDays: 2, maxDays: 40 }, now)
+  assert.equal(legacy.minDays, 2)
+  assert.equal(legacy.durationDays, 38)
+  assert.equal(legacy.maxDays, 40)
 })
 
 test('pruneBefore removes older snapshots and keeps the cutoff and this run', async () => {
