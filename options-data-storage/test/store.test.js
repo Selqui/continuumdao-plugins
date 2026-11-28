@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { buildSnapshot, buildSpreads } from '../../lib/quantlib/index.js'
-import { storeOptionsData } from '../extension/capture.js'
+import { parsePruneBefore, storeOptionsData } from '../extension/capture.js'
 import { databaseFile, sqliteStore } from '../extension/sqliteStore.js'
 import { userFolderFromEntrypoint } from '../extension/userFolder.js'
 
@@ -303,6 +303,62 @@ test('underlyings defaults to Derive and stores Rysk only when it is named', asy
     assert.deepEqual(ryskNames, ['SOL'])
     assert.equal((await store.load({ venue: 'derive', underlying: 'SOL' })).length, 0)
     assert.equal((await store.load({ venue: 'rysk', underlying: 'SOL' }))[0].spot, 50)
+  } finally {
+    store.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('pruneBefore removes older snapshots and keeps the cutoff and this run', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'options-db-'))
+  const store = sqliteStore(root)
+  const cutoff = Date.UTC(2023, 10, 14) / 1000
+  const day = 24 * 60 * 60
+  const mid = now + 30 * day
+  try {
+    await store.append({ ts: cutoff - 1, venue: 'derive', underlying: 'ETH', tickers: [{ strike: 1 }] })
+    await store.append({ ts: cutoff, venue: 'rysk', underlying: 'BTC', tickers: [] })
+    const pruned = await storeOptionsData({
+      now,
+      store,
+      buildSnapshot,
+      buildSpreads,
+      args: { pruneBefore: '2023-11-14' },
+    })
+    assert.equal(parsePruneBefore('2023-11-14'), cutoff)
+    assert.equal(parsePruneBefore(String(cutoff)), cutoff)
+    assert.equal(parsePruneBefore('2023-11-14T00:00:00Z'), cutoff)
+    assert.equal(pruned.pruned, 1)
+    assert.equal(pruned.pruneBefore, cutoff)
+    assert.equal(pruned.documents.length, 0)
+    assert.equal((await store.load({ venue: 'derive', underlying: 'ETH' })).length, 0)
+    assert.equal((await store.load({ venue: 'rysk', underlying: 'BTC' })).length, 1)
+
+    const stored = await storeOptionsData({
+      now,
+      store,
+      buildSnapshot,
+      buildSpreads,
+      args: { pruneBefore: now + 10, underlyings: ['ETH'] },
+      fetchDeriveExpiries: async () => ({ instruments: [{ instrumentName: 'ETH-20240215-100-C', expiry: mid }] }),
+      fetchDeriveTickers: async () => ({ tickers: [rowAt('ETH-20240215-100-C', 100, mid, 0.45)] }),
+      fetchRyskInventory: async () => { throw new Error('Derive only') },
+      fetchRyskAssets: async () => ({ assets: [] }),
+      requestRyskQuote: async () => { throw new Error('no quote') },
+    })
+    assert.equal(stored.pruned, 1)
+    assert.equal(stored.documents.length, 1)
+    assert.equal((await store.load({ venue: 'rysk', underlying: 'BTC' })).length, 0)
+    assert.equal((await store.load({ venue: 'derive', underlying: 'ETH' })).length, 1)
+
+    await assert.rejects(() => storeOptionsData({
+      now,
+      store,
+      buildSnapshot,
+      buildSpreads,
+      args: { pruneBefore: 'yesterday' },
+    }), /pruneBefore/)
+    assert.equal((await store.load({ venue: 'derive', underlying: 'ETH' })).length, 1)
   } finally {
     store.close()
     await rm(root, { recursive: true, force: true })

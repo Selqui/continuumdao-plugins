@@ -26,6 +26,8 @@ Omitted arguments use these defaults:
 
 A named Derive instrument, and a named Rysk strike and expiry, are stored even when they sit outside the band or the window. The other strikes on that expiry still have to pass the limits.
 
+`pruneBefore` deletes snapshots older than a unix time in seconds or a UTC date `YYYY-MM-DD`. It applies to every venue and underlying, runs before the new rows are written, and compacts the file when a row is removed. The cutoff row stays. A call that only passes `pruneBefore` does not read a venue.
+
 ## Rysk
 
 `ETH` stores inventory and spot for the expiries inside the window. It does not request quotes. A contract with `underlying`, `strike`, `expiry` in unix seconds, and `isPut` requests one taker quote, with the taker selling. `quantity` defaults to 1. `chainId` defaults to 1. Inventory is still stored when a quote is missing.

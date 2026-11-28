@@ -9,7 +9,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'store_options_data',
-    description: 'Store option snapshots for the named venues in one run. The default venue is Derive. Name rysk, or derive and rysk, to store those venues. underlyings accepts several tokens, such as ETH and BTC. A full Derive name stores that contract even outside the limits. A Rysk strike and expiry also requests one taker quote. Does not sign.',
+    description: 'Store option snapshots for the named venues in one run. The default venue is Derive. Name rysk, or derive and rysk, to store those venues. underlyings accepts several tokens, such as ETH and BTC. A full Derive name stores that contract even outside the limits. A Rysk strike and expiry also requests one taker quote. pruneBefore deletes snapshots older than a unix time or YYYY-MM-DD date. Does not sign.',
     parameters: {
       underlyings: {
         type: 'array',
@@ -31,6 +31,10 @@ export default async function plugin(pi) {
       maxDelta: { type: 'number', description: 'Largest absolute delta to keep on Derive. Default 0.95.' },
       minDays: { type: 'number', description: 'Nearest expiry to store, in days from now. Default 1.' },
       maxDays: { type: 'number', description: 'Farthest expiry to store, in days from now. Default 180.' },
+      pruneBefore: {
+        type: 'string',
+        description: 'Delete snapshots older than this unix time in seconds, or a UTC date YYYY-MM-DD. The cutoff itself stays. Runs before this capture is written, across every venue and underlying, and compacts the file when any row is removed.',
+      },
       spreads: {
         type: 'array',
         description: 'Optional spread definitions. Each has name and legs. A leg has instrumentName, or type, strike, and expiry, plus size. Positive size is long. Optional venue and underlying limit which snapshot receives the spread.',

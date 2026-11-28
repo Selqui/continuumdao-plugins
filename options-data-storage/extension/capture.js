@@ -47,6 +47,36 @@ function numberArg(value, fallback, name) {
   return n
 }
 
+/** Unix seconds. A YYYY-MM-DD date is UTC midnight at the start of that day. */
+export function parsePruneBefore(value) {
+  if (typeof value === 'number' || (typeof value === 'string' && /^-?\d+$/.test(value.trim()))) {
+    const n = Number(typeof value === 'string' ? value.trim() : value)
+    if (!Number.isInteger(n) || n < 0) {
+      throw new Error('pruneBefore must be a unix time in seconds or a YYYY-MM-DD date')
+    }
+    return n
+  }
+  const text = String(value ?? '').trim()
+  const date = text.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (date) {
+    const year = Number(date[1])
+    const month = Number(date[2])
+    const day = Number(date[3])
+    const sec = Date.UTC(year, month - 1, day) / 1000
+    const check = new Date(sec * 1000)
+    if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
+      throw new Error('pruneBefore must be a unix time in seconds or a YYYY-MM-DD date')
+    }
+    return sec
+  }
+  const instant = text.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z$/)
+  if (instant) {
+    const ms = Date.parse(text)
+    if (Number.isFinite(ms) && ms >= 0) return Math.floor(ms / 1000)
+  }
+  throw new Error('pruneBefore must be a unix time in seconds or a YYYY-MM-DD date')
+}
+
 /** Delta band and expiry window. Omitted arguments use the defaults. */
 export function captureLimits(args = {}, now) {
   const minDelta = numberArg(args.minDelta, DEFAULT_MIN_DELTA, 'minDelta')
@@ -320,6 +350,13 @@ export async function storeOptionsData(input) {
   const errors = []
   const documents = []
   const limits = captureLimits(args, now)
+  let pruneBefore = null
+  let pruned = 0
+  if (args.pruneBefore != null && args.pruneBefore !== '') {
+    pruneBefore = parsePruneBefore(args.pruneBefore)
+    if (typeof input.store.prune !== 'function') throw new Error('store cannot prune')
+    pruned = await input.store.prune(pruneBefore)
+  }
   const limitFields = {
     minDelta: limits.minDelta,
     maxDelta: limits.maxDelta,
@@ -508,13 +545,15 @@ export async function storeOptionsData(input) {
     documents.push(snapshot)
   }
 
-  if (!documents.length) {
+  if (!documents.length && pruneBefore == null) {
     const detail = errors.length ? errors.join('; ') : 'pass at least one Derive instrument name or one Rysk contract'
     throw new Error(detail)
   }
   return {
     file: input.store.file ?? null,
     limits: limitFields,
+    pruned,
+    pruneBefore,
     documents: documents.map(summaryOf),
     errors,
   }

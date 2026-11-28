@@ -39,6 +39,7 @@ export function sqliteStore(userFolder) {
      WHERE venue = ? AND underlying = ? AND ts >= ? AND ts <= ?
      ORDER BY ts ASC, id ASC`,
   )
+  const deleteOlder = db.prepare('DELETE FROM option_snapshots WHERE ts < ?')
   return {
     file,
     async append(document) {
@@ -57,6 +58,15 @@ export function sqliteStore(userFolder) {
       const from = query.from == null ? 0 : Number(query.from)
       const to = query.to == null ? Number.MAX_SAFE_INTEGER : Number(query.to)
       return select.all(venue, underlying, from, to).map((row) => JSON.parse(row.document))
+    },
+    async prune(beforeSec) {
+      const cutoff = Number(beforeSec)
+      if (!Number.isFinite(cutoff) || cutoff < 0) {
+        throw new Error('pruneBefore must be a unix time in seconds or a YYYY-MM-DD date')
+      }
+      const pruned = Number(deleteOlder.run(cutoff).changes ?? 0)
+      if (pruned > 0) db.exec('VACUUM')
+      return pruned
     },
     close() {
       db.close()

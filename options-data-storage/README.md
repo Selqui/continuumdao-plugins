@@ -29,11 +29,12 @@ The tool is `plugin_options-data-storage_store_options_data`.
 | `minDays` | `1` | Nearest expiry, in days from now. |
 | `maxDays` | `180` | Farthest expiry, in days from now. |
 | `spreads` | none | Spread definitions written onto the matching snapshot. |
+| `pruneBefore` | none | Delete snapshots older than this unix time or UTC date `YYYY-MM-DD`. |
 | `keygen` | preferred KeyGen | KeyGen id whose Ethereum address is the Rysk taker. Used only when a Rysk contract asks for a quote. |
 
 `minDelta` and `maxDelta` must satisfy `0 <= minDelta <= maxDelta <= 1`. `minDays` and `maxDays` must satisfy `0 <= minDays <= maxDays`. A day is 86400 seconds. Pass a number to override a default. Omit it to keep the default.
 
-The tool returns `file`, `limits`, `documents`, and `errors`. Each entry in `documents` has `venue`, `underlying`, `ts`, `tickerCount`, `spreadCount`, and `requested`. `errors` lists a ladder that could not be read, a named contract the venue did not list, or a quote that did not return a price. A failed expiry does not drop the expiries that succeeded. The call throws when it stored nothing.
+The tool returns `file`, `limits`, `pruned`, `pruneBefore`, `documents`, and `errors`. Each entry in `documents` has `venue`, `underlying`, `ts`, `tickerCount`, `spreadCount`, and `requested`. `errors` lists a ladder that could not be read, a named contract the venue did not list, or a quote that did not return a price. A failed expiry does not drop the expiries that succeeded. The call throws when it stored nothing and `pruneBefore` was omitted.
 
 ## Derive
 
@@ -101,16 +102,18 @@ A Rysk document also has `spot` and `inventory`. `inventory` is the filtered str
 
 `limits` on every document is `{ minDelta, maxDelta, minDays, maxDays }` for the call that wrote it.
 
+`pruneBefore` deletes rows whose `ts` is older than the cutoff, for every venue and underlying. A unix time is seconds. `YYYY-MM-DD` is UTC midnight at the start of that day, and a UTC instant such as `2026-01-01T00:00:00Z` is that second. The row at the cutoff stays. The delete runs before this call's snapshots are written, so the new rows stay even when the cutoff is later than now. When any row is removed, the file is compacted so the disk space comes back. `pruned` is the number of rows removed. Omit `pruneBefore` and nothing is deleted. A call that only passes `pruneBefore` does not read a venue.
+
 A later backtest reads the documents and passes them to `replaySnapshots`. Replay buys at the ask and sells at the bid. Rysk quotes have a mark and no bid or ask, so a replay that needs a two-sided market should use the Derive documents.
 
 ## Cron
 
 A node cron job is a scheduled agent message. This plugin does not register the schedule. The message tells the agent to call the tool.
 
-Store ETH and BTC on Derive, the default venue:
+Store ETH and BTC on Derive, the default venue, and drop snapshots from before 1 January 2026:
 
 ```text
-Call store_options_data with underlyings ETH, BTC.
+Call store_options_data with underlyings ETH, BTC and pruneBefore 2026-01-01.
 ```
 
 Store the same tokens on Derive and Rysk:
