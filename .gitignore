@@ -1,3 +1,5 @@
 trade-bot-hyperliquid-perp.tar.gz
 .position-state.json
 node_modules/
+!options-data-storage/node_modules/
+!options-data-storage/node_modules/**
