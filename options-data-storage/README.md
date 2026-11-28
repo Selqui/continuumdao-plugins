@@ -1,0 +1,158 @@
+# options-data-storage
+
+Version **v1.0.0**.
+
+A cron message, or a chat turn, calls one tool and appends Derive and Rysk option snapshots to a SQLite file in the user folder. A later backtest can price those snapshots with Black-76, a binomial tree, or Heston through `@continuumdao/quantlib`. Snapshots live in `user_folder/data/databases/options.sqlite`. The tool creates that directory and file when they are missing.
+
+## What one call stores
+
+One call stores every named token on the venues named in that call. `underlyings` is the list, such as `["ETH", "BTC"]` or `"ETH, BTC"`. The default venue is Derive. Pass `venues` as `rysk`, or `derive, rysk`, to store those venues. A venue that is not named is not read. Each Derive expiry becomes one document. Each Rysk token and chain becomes one document. Documents from the same call share one timestamp. A failure on one token does not drop the others.
+
+`derive` and `rysk` still accept extra tokens and named contracts for that venue. Passing `rysk` names Rysk for those extra contracts.
+
+On Derive, each token stores every open expiry inside the expiry window, then keeps the strikes inside the delta band. On Rysk, each token stores inventory and spot for the expiries inside that window. A Rysk token does not request quotes.
+
+A full Derive name such as `ETH-20261225-3000-C` is stored even when that contract sits outside the delta band or the expiry window. The other strikes on its expiry still have to pass both limits. A Rysk object with `underlying`, `strike`, `expiry`, and `isPut` is the same kind of exception, and it also requests one taker quote.
+
+## Tool
+
+The tool is `plugin_options-data-storage_store_options_data`.
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `underlyings` | none | Tokens stored on the named venues. `["ETH", "BTC"]` or `"ETH, BTC"`. |
+| `venues` | `derive` | `derive`, `rysk`, or both. A venue that is not named is not stored. |
+| `derive` | none | Extra Derive tokens or names such as `ETH-20261225-3000-C`. |
+| `rysk` | none | Extra Rysk tokens, or a contract object that requests a quote. |
+| `minDelta` | `0.05` | Smallest absolute delta kept on a Derive ladder. |
+| `maxDelta` | `0.95` | Largest absolute delta kept on a Derive ladder. |
+| `minDays` | `1` | Nearest expiry, in days from now. |
+| `maxDays` | `180` | Farthest expiry, in days from now. |
+| `spreads` | none | Spread definitions written onto the matching snapshot. |
+| `keygen` | preferred KeyGen | KeyGen id whose Ethereum address is the Rysk taker. Used only when a Rysk contract asks for a quote. |
+
+`minDelta` and `maxDelta` must satisfy `0 <= minDelta <= maxDelta <= 1`. `minDays` and `maxDays` must satisfy `0 <= minDays <= maxDays`. A day is 86400 seconds. Pass a number to override a default. Omit it to keep the default.
+
+The tool returns `file`, `limits`, `documents`, and `errors`. Each entry in `documents` has `venue`, `underlying`, `ts`, `tickerCount`, `spreadCount`, and `requested`. `errors` lists a ladder that could not be read, a named contract the venue did not list, or a quote that did not return a price. A failed expiry does not drop the expiries that succeeded. The call throws when it stored nothing.
+
+## Derive
+
+A currency is two to twelve letters or digits, such as `ETH` or `BTC`. The tool lists open instruments, keeps expiries inside the day window, and requests the full strike ladder for each of those expiries. Expiries outside the window are not requested. That is the cut that keeps an `ETH` run from pulling every dated listing.
+
+On each ladder it then drops strikes whose absolute delta is outside `minDelta` and `maxDelta`. Calls and puts share one band. A row with no delta stays, so a missing Greek does not delete the quote. A named instrument stays even when its delta or its expiry is outside the limits.
+
+Each stored ticker keeps:
+
+| Field | Source |
+|---|---|
+| `instrumentName`, `type`, `strike`, `expiry`, `time` | Instrument. `time` is the year fraction from the snapshot. |
+| `bid`, `ask`, `mark`, `bidAskWidth` | Best bid, best ask, and mark. Width is ask minus bid. |
+| `iv`, `bidIv`, `askIv` | Mark, bid, and ask implied vol. |
+| `delta`, `gamma`, `theta`, `vega`, `rho` | Derive `option_pricing`. |
+| `index`, `forward` | Index and forward when Derive publishes them. |
+
+Heston in `@continuumdao/quantlib` needs at least five strikes on an expiry with a finite mark implied vol, a positive index, and a future expiry. The default band is wide enough for that smile on a normal expiry. An expiry that the band thins below five strikes is still stored. A later fit falls back to Black-76 for that expiry.
+
+## Rysk
+
+`ETH` stores the listed strikes and expiries inside the day window, plus the spot from the listed asset. Rysk publishes no implied vol and no Greeks, so the delta band does not apply. The snapshot still has a ticker only when a quote was requested.
+
+A quote object looks like this:
+
+```json
+{ "underlying": "ETH", "strike": 3000, "expiry": 1767225600, "isPut": false, "quantity": "1", "chainId": 1 }
+```
+
+`quantity` defaults to `"1"`. `chainId` defaults to `1`. `expiry` is unix seconds. `isPut` may be omitted when `type` is `put` or `call`.
+
+That quote is one taker RFQ, with the taker selling (`isTakerBuy` false). It reaches makers, so a cron that names a contract asks for a live premium on every run. The address is the preferred KeyGen, or the KeyGen passed as `keygen`. When that address is missing, or the asset is not listed on the chain, the inventory is still stored and the error says the quote was skipped.
+
+An integer quote price is treated as strike-asset units with 6 decimals, which is USDT on Ethereum and USDT0 on HyperEVM. `"3500000"` is stored as mark `3.5`. A price that already contains a decimal point is stored as that number. The mark is the premium. `iv` and the Greeks on a Rysk ticker are null. A later run can price it with a Derive Heston fit for the same underlying, or with Black-76 and a supplied vol.
+
+A named Rysk expiry outside the window stays in the stored inventory, together with the expiries that passed the window.
+
+## Spreads
+
+`spreads` is optional. Each definition has `name` and `legs`. A leg has `instrumentName`, or `type`, `strike`, and `expiry`, plus `size`. Positive size is long. The long leg is bought at the ask and sold at the bid. The short leg is sold at the bid and bought at the ask.
+
+Optional `venue` (`derive` or `rysk`) and `underlying` choose which snapshot receives the definition. Without them, the definition is applied to every snapshot in the call. A missing leg is named on the spread, and `netMark`, `netBid`, and `netAsk` are null. When every leg is priced, the snapshot stores `netMark`, `netBid`, `netAsk`, `netBidAskWidth`, and the net delta, gamma, theta, and vega.
+
+## Database
+
+SQLite, through Node `node:sqlite`. The file is `user_folder/data/databases/options.sqlite`.
+
+The table is `option_snapshots`:
+
+| Column | Meaning |
+|---|---|
+| `id` | Row id. Load order is `ts`, then `id`. |
+| `ts` | Snapshot time, unix seconds. |
+| `venue` | `derive` or `rysk`. |
+| `underlying` | Currency, stored in upper case. |
+| `document` | The snapshot JSON. |
+
+An index on `(venue, underlying, ts)` matches the quantlib load query `load({ venue, underlying, from, to })`. `from` and `to` are optional unix seconds.
+
+The JSON document is the object `buildSnapshot` returns, plus `requested` and `limits`.
+
+A Derive document has `ts`, `venue`, `underlying`, `tickers`, `spreads`, `requested`, and `limits`. `requested` is the instrument names that were named, or the currency when the expiry came from a bare `ETH`.
+
+A Rysk document also has `spot` and `inventory`. `inventory` is the filtered strike and expiry map. `tickers` are the quotes. `requested` starts with the currency when the book was asked for, then one object per named contract.
+
+`limits` on every document is `{ minDelta, maxDelta, minDays, maxDays }` for the call that wrote it.
+
+A later backtest reads the documents and passes them to `replaySnapshots`. Replay buys at the ask and sells at the bid. Rysk quotes have a mark and no bid or ask, so a replay that needs a two-sided market should use the Derive documents.
+
+## Cron
+
+A node cron job is a scheduled agent message. This plugin does not register the schedule. The message tells the agent to call the tool.
+
+Store ETH and BTC on Derive, the default venue:
+
+```text
+Call store_options_data with underlyings ETH, BTC.
+```
+
+Store the same tokens on Derive and Rysk:
+
+```text
+Call store_options_data with underlyings ETH, BTC and venues derive, rysk.
+```
+
+Store a tighter near-dated book, and one far Derive contract that would otherwise be outside the window:
+
+```text
+Call store_options_data with derive ETH and ETH-20271225-3000-C, minDays 7, maxDays 60, minDelta 0.1, maxDelta 0.9.
+```
+
+Add a Rysk quote only when a live premium on every run is intended:
+
+```text
+Call store_options_data with rysk {"underlying":"ETH","strike":3000,"expiry":1767225600,"isPut":false,"quantity":"1"}.
+```
+
+## Layout
+
+```text
+options-data-storage/
+  mpa-plugin.json
+  extension/index.js        tool registration
+  extension/capture.js      venue reads, limits, snapshot build
+  extension/sqliteStore.js  create, append, load
+  extension/userFolder.js   user folder from the installed path
+  skills/options-data-storage/SKILL.md
+  prompts/options-data-storage.md
+  test/store.test.js
+```
+
+The installed entrypoint is `user_folder/plugins/options-data-storage/extension/index.js`. The user folder is the directory that contains `plugins`.
+
+## Tests
+
+From this directory:
+
+```text
+npm test
+```
+
+The tests create a temporary user folder, append a Derive ladder with Greeks and a call vertical, append a Rysk quote, and check that a bare `ETH` drops expiries and deltas outside the defaults while a named contract outside the window is kept. They do not call Derive, Rysk, or Mongo. The test file imports `@continuumdao/quantlib` from `lib/quantlib` in this repository. The entrypoint imports the published package.

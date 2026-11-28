@@ -1,0 +1,6 @@
+---
+description: Store Derive or Rysk option snapshots for a later model
+argument-hint: "[Derive names] [Rysk contracts] [spreads]"
+---
+
+Load the skill options-data-storage with agent_load_skill, then follow it for: $ARGUMENTS

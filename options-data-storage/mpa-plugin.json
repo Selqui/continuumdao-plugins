@@ -1,0 +1,10 @@
+{
+  "name": "options-data-storage",
+  "version": "v1.0.0",
+  "description": "Stores Derive and Rysk option snapshots for a later Black-76, binomial, or Heston run. underlyings accepts several tokens, such as ETH and BTC. The default venue is Derive. Name rysk, or derive and rysk, to store those venues. The open book stays inside absolute delta 0.05 to 0.95 and 1 to 180 days. A named contract is stored even outside those limits. A Rysk quote is requested only for a named strike and expiry. The file is user_folder/data/databases/options.sqlite, created when it is missing. Does not sign.",
+  "skills": ["skills/options-data-storage"],
+  "prompts": ["prompts/options-data-storage.md"],
+  "entrypoint": "extension/index.js",
+  "permissions": ["net:https", "user_folder:write"],
+  "defiModules": ["protocols/evm/derive", "protocols/evm/rysk"]
+}
