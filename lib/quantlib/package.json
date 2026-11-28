@@ -1,5 +1,28 @@
 {
   "name": "@continuumdao/quantlib",
-  "private": true,
-  "type": "module"
+  "version": "0.1.0",
+  "description": "Option pricing and snapshot replay for Derive and Rysk. Black-76, binomial trees, and smile-gated Heston.",
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "*.js",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Selqui/continuumdao-plugins.git",
+    "directory": "lib/quantlib"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
 }
