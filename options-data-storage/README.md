@@ -115,10 +115,10 @@ Derive books are read from the public Derive API. The plugin does not import the
 
 Names written after `derive` go in `derive`. Names written after `rysk` go in `rysk`. Pass `venues` as `derive, rysk`. Leave those names out of `underlyings`. A token in `underlyings` is stored on every named venue.
 
-This stores Derive `ETH`, `BTC`, `US100`, and `US500`, and Rysk `ETH` and `BTC`, at minute 45 of every hour. The schedule expression is `45 * * * *` in UTC. Rysk lists `ETH` and `BTC`. `WBTC` and `WETH` are not Rysk books. Bid, ask, mark, and width are already stored on every Derive ticker, so this call does not pass `spreads`. It does not name a Rysk strike, so it does not request a quote. The expiry window and `maxDelta` stay at their defaults.
+This stores Derive `ETH`, `BTC`, `US100`, `US500`, and `VVV`, and Rysk `ETH` and `BTC`, at minute 45 of every hour. The schedule expression is `45 * * * *` in UTC. Rysk lists `ETH` and `BTC`. `WBTC` and `WETH` are not Rysk books. Bid, ask, mark, and width are already stored on every Derive ticker, so this call does not pass `spreads`. It does not name a Rysk strike, so it does not request a quote. The expiry window and `maxDelta` stay at their defaults.
 
 ```text
-Call plugin_options_data_storage_store_options_data once with venues ["derive", "rysk"], derive ["ETH", "BTC", "US100", "US500"], and rysk ["ETH", "BTC"].
+Call plugin_options_data_storage_store_options_data once with venues ["derive", "rysk"], derive ["ETH", "BTC", "US100", "US500", "VVV"], and rysk ["ETH", "BTC"].
 ```
 
 Store ETH and BTC on Derive, the default venue, and drop snapshots from before 1 January 2026:

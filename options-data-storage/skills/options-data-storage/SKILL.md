@@ -47,10 +47,10 @@ A node cron job is a scheduled message. Call `plugin_options_data_storage_store_
 
 Names after `derive` go in `derive`. Names after `rysk` go in `rysk`. Pass `venues` as `derive, rysk`. Do not also put those names in `underlyings`.
 
-Hourly example, schedule `45 * * * *` UTC. Derive `ETH`, `BTC`, `US100`, `US500`. Rysk `ETH`, `BTC`. Rysk does not list `WBTC` or `WETH`. Do not pass `spreads`. Do not name a Rysk strike. Leave `expiryStartDays`, `expiryDurationDays`, and `maxDelta` at their defaults.
+Hourly example, schedule `45 * * * *` UTC. Derive `ETH`, `BTC`, `US100`, `US500`, `VVV`. Rysk `ETH`, `BTC`. Rysk does not list `WBTC` or `WETH`. Do not pass `spreads`. Do not name a Rysk strike. Leave `expiryStartDays`, `expiryDurationDays`, and `maxDelta` at their defaults.
 
 ```text
-Call plugin_options_data_storage_store_options_data once with venues ["derive", "rysk"], derive ["ETH", "BTC", "US100", "US500"], and rysk ["ETH", "BTC"].
+Call plugin_options_data_storage_store_options_data once with venues ["derive", "rysk"], derive ["ETH", "BTC", "US100", "US500", "VVV"], and rysk ["ETH", "BTC"].
 ```
 
 Pass `expiryStartDays`, `expiryDurationDays`, and `maxDelta` when the window or the delta band should change. Add a Rysk strike and expiry only when a live quote on every run is intended.
