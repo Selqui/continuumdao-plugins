@@ -211,7 +211,7 @@ test('a currency keeps the open book inside the default limits, and a named cont
 
     assert.deepEqual(result.limits, { minDelta: 0.05, maxDelta: 0.95, minDays: 1, durationDays: 179, maxDays: 180 })
     assert.deepEqual(tickerCalls.sort(), ['20240215', '20990101'])
-    assert.equal(quotes, 4)
+    assert.equal(quotes, 2)
     const deriveDocs = await store.load({ venue: 'derive', underlying: 'ETH' })
     const midDoc = deriveDocs.find((doc) => doc.tickers.some((item) => item.expiry === mid))
     const farDoc = deriveDocs.find((doc) => doc.tickers.some((item) => item.expiry === far))
@@ -221,7 +221,7 @@ test('a currency keeps the open book inside the default limits, and a named cont
     const ryskDocs = await store.load({ venue: 'rysk', underlying: 'ETH' })
     assert.deepEqual(ryskDocs[0].inventory.ETH.expiries, [mid, far])
     assert.deepEqual(ryskDocs[0].inventory.ETH.strikes['100'], [mid])
-    assert.equal(ryskDocs[0].tickers.length, 4)
+    assert.equal(ryskDocs[0].tickers.length, 2)
     assert.equal(ryskDocs[0].tickers[0].mark, 2)
     assert.deepEqual(ryskDocs[0].requested[0], 'ETH')
   } finally {
@@ -248,7 +248,14 @@ test('underlyings defaults to Derive and stores Rysk only when it is named', asy
     }),
     fetchRyskInventory: async (underlying) => {
       ryskNames.push(underlying)
-      return { inventory: { [underlying]: { strikes: { 100: [mid] }, expiries: [mid] } } }
+      return {
+        inventory: {
+          [underlying]: {
+            strikes: { 80: [mid], 90: [mid], 110: [mid], 120: [mid] },
+            expiries: [mid],
+          },
+        },
+      }
     },
     fetchRyskAssets: async () => ({
       assets: [
@@ -293,8 +300,8 @@ test('underlyings defaults to Derive and stores Rysk only when it is named', asy
     assert.equal(both.documents.length, 4)
     assert.equal(both.errors.length, 0)
     assert.deepEqual(ryskNames.sort(), ['BTC', 'ETH'])
-    assert.equal(quoteCalls.length, 4)
-    assert.equal((await store.load({ venue: 'rysk', underlying: 'ETH' }))[0].tickers.length, 2)
+    assert.equal(quoteCalls.length, 6)
+    assert.equal((await store.load({ venue: 'rysk', underlying: 'ETH' }))[0].tickers.length, 4)
     assert.equal((await store.load({ venue: 'rysk', underlying: 'ETH' }))[0].spot, 100)
     assert.equal((await store.load({ venue: 'rysk', underlying: 'BTC' }))[0].spot, 200)
 
@@ -320,12 +327,20 @@ test('underlyings defaults to Derive and stores Rysk only when it is named', asy
   }
 })
 
-test('a Rysk token quotes the expiry-keyed inventory, call and put', async () => {
+test('a Rysk token quotes the two puts below the money and the two calls above it', async () => {
   const root = await mkdtemp(join(tmpdir(), 'options-db-'))
   const store = sqliteStore(root)
   const day = 24 * 60 * 60
   const mid = now + 30 * day
   const quotes = []
+  const combo = (strike, isPut, delta) => ({
+    strike,
+    isPut,
+    delta,
+    index: 1655.1,
+    expiration_timestamp: mid,
+    bid: 0,
+  })
   try {
     const result = await storeOptionsData({
       now,
@@ -335,7 +350,21 @@ test('a Rysk token quotes the expiry-keyed inventory, call and put', async () =>
       buildSpreads,
       args: { rysk: ['ETH'] },
       fetchRyskInventory: async () => ({
-        inventory: { ETH: { expiries: [mid], strikes: { [String(mid)]: [1400, 1500] } } },
+        inventory: {
+          ETH: {
+            expiries: [mid],
+            strikes: { [String(mid)]: [1400, 1550, 1600, 1620, 1700, 1750, 1850] },
+            combinations: {
+              a: combo(1400, true, -0.06),
+              b: combo(1550, true, -0.21),
+              c: combo(1600, true, -0.32),
+              d: combo(1620, true, -0.38),
+              e: combo(1700, false, 0.37),
+              f: combo(1750, false, 0.24),
+              g: combo(1850, false, 0.08),
+            },
+          },
+        },
       }),
       fetchRyskAssets: async () => ({
         assets: [{ underlying: 'ETH', address: '0xeth', chainId: 1, price: '1600', active: true }],
@@ -347,16 +376,25 @@ test('a Rysk token quotes the expiry-keyed inventory, call and put', async () =>
     })
     assert.equal(result.errors.length, 0)
     assert.equal(quotes.length, 4)
-    assert.deepEqual(quotes.map((query) => [query.strikeUsd, query.isPut]).sort(), [
-      ['1400', false],
-      ['1400', true],
-      ['1500', false],
-      ['1500', true],
+    assert.deepEqual(quotes.map((query) => [query.strikeUsd, query.isPut]), [
+      ['1620', true],
+      ['1600', true],
+      ['1700', false],
+      ['1750', false],
     ])
     const saved = await store.load({ venue: 'rysk', underlying: 'ETH' })
-    assert.deepEqual(saved[0].inventory.ETH.strikes['1400'], [mid])
+    assert.deepEqual(saved[0].inventory.ETH.strikes['1620'], [mid])
     assert.equal(saved[0].tickers.length, 4)
     assert.equal(saved[0].spot, 1600)
+    assert.deepEqual(
+      saved[0].tickers.map((ticker) => [ticker.strike, ticker.type, ticker.delta]),
+      [
+        [1620, 'put', -0.38],
+        [1600, 'put', -0.32],
+        [1700, 'call', 0.37],
+        [1750, 'call', 0.24],
+      ],
+    )
   } finally {
     store.close()
     await rm(root, { recursive: true, force: true })

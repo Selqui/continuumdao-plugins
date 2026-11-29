@@ -366,23 +366,64 @@ function filterInventory(inventory, underlying, limits, forced) {
   return { [key]: { strikes, expiries } }
 }
 
-function bookQuotes(filtered, underlying, chainId) {
+function finiteNumber(value) {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : null
+}
+
+function comboRows(entry) {
+  const combinations = entry?.combinations
+  if (!combinations || typeof combinations !== 'object') return []
+  return Object.values(combinations).filter((row) => row && typeof row === 'object')
+}
+
+function quoteContract(underlying, chainId, strike, expiry, isPut, delta) {
+  return {
+    underlying,
+    chainId,
+    strike: String(strike),
+    expiry: Number(expiry),
+    isPut,
+    quantity: '1',
+    delta: delta == null ? null : delta,
+  }
+}
+
+/**
+ * Two puts on the strikes just below the at-the-money price, and two calls on
+ * the strikes just above it. The book delta is kept with the quote.
+ */
+function adjacentBookQuotes(entry, filtered, spot, underlying, chainId) {
   const key = Object.keys(filtered ?? {})[0]
-  const entry = key ? filtered[key] : null
+  const kept = key ? filtered[key] : null
+  const expiries = (kept?.expiries ?? []).map(Number).filter((expiry) => Number.isFinite(expiry))
+  const combos = comboRows(entry)
   const out = []
-  for (const [strike, dates] of Object.entries(entry?.strikes ?? {})) {
-    for (const expiry of dates) {
-      for (const isPut of [false, true]) {
-        out.push({
-          underlying,
-          chainId,
-          strike: String(strike),
-          expiry: Number(expiry),
-          isPut,
-          quantity: '1',
-        })
-      }
+  for (const expiry of expiries) {
+    const rows = combos.filter((row) => finiteNumber(row.expiration_timestamp ?? row.expiry) === expiry)
+    const index = rows.map((row) => finiteNumber(row.index)).find((n) => n != null && n > 0) ?? spot
+    if (index == null) continue
+    if (rows.length) {
+      const puts = rows
+        .filter((row) => row.isPut === true && finiteNumber(row.strike) != null && finiteNumber(row.strike) < index)
+        .sort((a, b) => finiteNumber(b.strike) - finiteNumber(a.strike))
+        .slice(0, 2)
+      const calls = rows
+        .filter((row) => row.isPut !== true && finiteNumber(row.strike) != null && finiteNumber(row.strike) > index)
+        .sort((a, b) => finiteNumber(a.strike) - finiteNumber(b.strike))
+        .slice(0, 2)
+      for (const row of puts) out.push(quoteContract(underlying, chainId, row.strike, expiry, true, finiteNumber(row.delta)))
+      for (const row of calls) out.push(quoteContract(underlying, chainId, row.strike, expiry, false, finiteNumber(row.delta)))
+      continue
     }
+    const strikes = Object.entries(kept?.strikes ?? {})
+      .filter(([, dates]) => (Array.isArray(dates) ? dates : []).map(Number).includes(expiry))
+      .map(([strike]) => finiteNumber(strike))
+      .filter((strike) => strike != null)
+    const puts = strikes.filter((strike) => strike < index).sort((a, b) => b - a).slice(0, 2)
+    const calls = strikes.filter((strike) => strike > index).sort((a, b) => a - b).slice(0, 2)
+    for (const strike of puts) out.push(quoteContract(underlying, chainId, strike, expiry, true, null))
+    for (const strike of calls) out.push(quoteContract(underlying, chainId, strike, expiry, false, null))
   }
   return out
 }
@@ -545,6 +586,8 @@ export async function storeOptionsData(input) {
     const quotes = []
     const forced = new Set(group.contracts.map((contract) => contract.expiry))
     const filtered = filterInventory(inventory, group.underlying, limits, forced)
+    const rawKey = Object.keys(inventoryFor(inventory, group.underlying))[0]
+    const rawEntry = rawKey ? inventoryFor(inventory, group.underlying)[rawKey] : null
     const wanted = []
     const seen = new Set()
     const addQuote = (contract) => {
@@ -555,10 +598,19 @@ export async function storeOptionsData(input) {
     }
     for (const contract of group.contracts) addQuote(contract)
     if (group.book) {
-      for (const contract of bookQuotes(filtered, group.underlying, group.chainId)) addQuote(contract)
+      for (const contract of adjacentBookQuotes(rawEntry, filtered, spotOf(asset), group.underlying, group.chainId)) {
+        addQuote(contract)
+      }
     }
     if (group.book && !wanted.length) {
-      errors.push(`Rysk ${group.underlying}: no listed strikes inside ${limits.minDays}-${limits.maxDays} days`)
+      const listed = (Object.values(filtered)[0]?.expiries ?? []).length > 0
+      const priced = spotOf(asset) != null || comboRows(rawEntry).some((row) => finiteNumber(row.index) > 0)
+      const why = !listed
+        ? `no listed strikes inside ${limits.minDays}-${limits.maxDays} days`
+        : !priced
+          ? 'no at-the-money price, inventory stored without quotes'
+          : `no strikes adjacent to the at-the-money price inside ${limits.minDays}-${limits.maxDays} days`
+      errors.push(`Rysk ${group.underlying}: ${why}`)
     } else if (!wanted.length) {
       // Inventory only. A named contract is what fills wanted when the book was not asked for.
     } else if (!input.taker) {
@@ -589,6 +641,7 @@ export async function storeOptionsData(input) {
             expiry: contract.expiry,
             isPut: contract.isPut,
             price: premium.price,
+            delta: contract.delta ?? null,
             size: contract.quantity,
             validUntil: premium.validUntil,
             collateral: premium.collateral,
