@@ -1,5 +1,5 @@
 import { buildSnapshot, buildSpreads } from '@continuumdao/quantlib'
-import { ryskQuoteRequested, storeOptionsData } from './capture.js'
+import { storeOptionsData } from './capture.js'
 import { fetchDeriveExpiries, fetchDeriveTickers } from './derivePublic.js'
 import { sqliteStore } from './sqliteStore.js'
 import { userFolderFromEntrypoint } from './userFolder.js'
@@ -19,7 +19,7 @@ export default async function plugin(pi) {
   // Register before any DeFi import. A thrown import used to discard this tool.
   pi.registerTool({
     name: 'store_options_data',
-    description: 'Store option snapshots for the named venues in one run. The default venue is Derive. Name rysk, or derive and rysk, to store those venues. underlyings accepts several tokens, such as ETH and BTC. expiryStartDays and expiryDurationDays set the expiry window from now. maxDelta is the largest absolute delta kept. A full Derive name stores that contract even outside those arguments. A Rysk strike and expiry also requests one taker quote. pruneBefore deletes snapshots older than a unix time or YYYY-MM-DD date. Does not sign.',
+    description: 'Store option snapshots for the named venues in one run. The default venue is Derive. Name rysk, or derive and rysk, to store those venues. underlyings accepts several tokens, such as ETH and BTC. expiryStartDays and expiryDurationDays set the expiry window from now. maxDelta is the largest absolute delta kept. A full Derive name stores that contract even outside those arguments. A Rysk token requests a taker quote for each listed strike and expiry in the window, once as a call and once as a put. pruneBefore deletes snapshots older than a unix time or YYYY-MM-DD date. Does not sign.',
     parameters: {
       type: 'object',
       properties: {
@@ -41,7 +41,7 @@ export default async function plugin(pi) {
         rysk: {
           type: 'array',
           ...arrayItems,
-          description: 'Extra Rysk tokens, or a contract with underlying, strike, expiry, and isPut. A token stores inventory and does not request quotes. A contract requests one taker quote. chainId defaults to 1. quantity defaults to 1.',
+          description: 'Extra Rysk tokens, or a contract with underlying, strike, expiry, and isPut. A token quotes each listed strike and expiry in the window, call and put, size 1. A contract quotes that strike. chainId defaults to 1. quantity defaults to 1.',
         },
         expiryStartDays: {
           type: 'number',
@@ -78,16 +78,15 @@ export default async function plugin(pi) {
         },
         keygen: {
           type: 'string',
-          description: 'KeyGen id whose Ethereum address is the Rysk taker. Omit it to use the preferred KeyGen. Required only when rysk contracts are named.',
+          description: 'KeyGen id whose Ethereum address is the Rysk taker. Omit it to use the preferred KeyGen. Required when a Rysk token or contract is stored.',
         },
       },
     },
     async execute(args) {
       const input = args ?? {}
-      const ryskRows = Array.isArray(input.rysk) ? input.rysk : input.rysk == null ? [] : [input.rysk]
       let taker = null
       let takerError = null
-      if (ryskQuoteRequested(ryskRows)) {
+      if (needsRysk(input)) {
         try {
           if (input.keygen) {
             const resolved = await pi.keyGenEthereumAddress(input.keygen)

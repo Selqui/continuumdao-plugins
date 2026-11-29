@@ -325,6 +325,29 @@ function keepDeriveRow(row, limits, named) {
   return delta >= limits.minDelta && delta <= limits.maxDelta
 }
 
+function strikeExpiryMap(strikes) {
+  const entries = Object.entries(strikes ?? {})
+  if (!entries.length) return {}
+  const keyedByExpiry = entries.every(([key, levels]) => {
+    const keyNum = Number(key)
+    if (!Number.isFinite(keyNum) || keyNum < 1e8) return false
+    return (Array.isArray(levels) ? levels : []).every((item) => {
+      const n = Number(item)
+      return Number.isFinite(n) && n < 1e8
+    })
+  })
+  if (!keyedByExpiry) return strikes
+  const out = {}
+  for (const [expiry, levels] of entries) {
+    for (const strike of levels) {
+      const name = String(strike)
+      if (!out[name]) out[name] = []
+      out[name].push(Number(expiry))
+    }
+  }
+  return out
+}
+
 function filterInventory(inventory, underlying, limits, forced) {
   const book = inventoryFor(inventory, underlying)
   const key = Object.keys(book)[0]
@@ -336,11 +359,32 @@ function filterInventory(inventory, underlying, limits, forced) {
   }
   expiries.sort((a, b) => a - b)
   const strikes = {}
-  for (const [strike, dates] of Object.entries(entry.strikes ?? {})) {
+  for (const [strike, dates] of Object.entries(strikeExpiryMap(entry.strikes))) {
     const kept = (Array.isArray(dates) ? dates : []).map(Number).filter((expiry) => forced.has(expiry) || inWindow(expiry, limits))
     if (kept.length) strikes[strike] = kept
   }
   return { [key]: { strikes, expiries } }
+}
+
+function bookQuotes(filtered, underlying, chainId) {
+  const key = Object.keys(filtered ?? {})[0]
+  const entry = key ? filtered[key] : null
+  const out = []
+  for (const [strike, dates] of Object.entries(entry?.strikes ?? {})) {
+    for (const expiry of dates) {
+      for (const isPut of [false, true]) {
+        out.push({
+          underlying,
+          chainId,
+          strike: String(strike),
+          expiry: Number(expiry),
+          isPut,
+          quantity: '1',
+        })
+      }
+    }
+  }
+  return out
 }
 
 function summaryOf(document) {
@@ -500,15 +544,30 @@ export async function storeOptionsData(input) {
     const asset = findAsset(assets, group.underlying, group.chainId)
     const quotes = []
     const forced = new Set(group.contracts.map((contract) => contract.expiry))
-    if (!group.contracts.length) {
-      // A bare underlying stores inventory inside the expiry window and does not request quotes.
+    const filtered = filterInventory(inventory, group.underlying, limits, forced)
+    const wanted = []
+    const seen = new Set()
+    const addQuote = (contract) => {
+      const key = `${contract.strike}|${contract.expiry}|${contract.isPut === true}`
+      if (seen.has(key)) return
+      seen.add(key)
+      wanted.push(contract)
+    }
+    for (const contract of group.contracts) addQuote(contract)
+    if (group.book) {
+      for (const contract of bookQuotes(filtered, group.underlying, group.chainId)) addQuote(contract)
+    }
+    if (group.book && !wanted.length) {
+      errors.push(`Rysk ${group.underlying}: no listed strikes inside ${limits.minDays}-${limits.maxDays} days`)
+    } else if (!wanted.length) {
+      // Inventory only. A named contract is what fills wanted when the book was not asked for.
     } else if (!input.taker) {
       const why = input.takerError ? `: ${input.takerError}` : ''
       errors.push(`Rysk ${group.underlying}: no taker address, inventory stored without quotes${why}`)
     } else if (!asset?.address) {
       errors.push(`Rysk ${group.underlying}: no listed asset on chain ${group.chainId}, inventory stored without quotes`)
     } else {
-      for (const contract of group.contracts) {
+      for (const contract of wanted) {
         try {
           const result = await input.requestRyskQuote({
             chainId: contract.chainId,
@@ -520,8 +579,9 @@ export async function storeOptionsData(input) {
             quantityHuman: contract.quantity,
           })
           const premium = ryskPremium(result)
+          const side = contract.isPut ? 'put' : 'call'
           if (!premium) {
-            errors.push(`Rysk ${group.underlying} ${contract.strike}: quote had no price`)
+            errors.push(`Rysk ${group.underlying} ${contract.strike} ${side}: quote had no price`)
             continue
           }
           quotes.push({
@@ -534,7 +594,8 @@ export async function storeOptionsData(input) {
             collateral: premium.collateral,
           })
         } catch (err) {
-          errors.push(`Rysk ${group.underlying} ${contract.strike}: ${err instanceof Error ? err.message : String(err)}`)
+          const side = contract.isPut ? 'put' : 'call'
+          errors.push(`Rysk ${group.underlying} ${contract.strike} ${side}: ${err instanceof Error ? err.message : String(err)}`)
         }
       }
     }
@@ -543,7 +604,7 @@ export async function storeOptionsData(input) {
       venue: 'rysk',
       underlying: group.underlying,
       spot: spotOf(asset),
-      inventory: filterInventory(inventory, group.underlying, limits, forced),
+      inventory: filtered,
       quotes,
     })
     snapshot.limits = limitFields

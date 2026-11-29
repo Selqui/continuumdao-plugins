@@ -31,7 +31,7 @@ A named Derive instrument, and a named Rysk strike and expiry, are stored even w
 
 ## Rysk
 
-`ETH` stores inventory and spot for the expiries inside the window. It does not request quotes. A contract with `underlying`, `strike`, `expiry` in unix seconds, and `isPut` requests one taker quote, with the taker selling. `quantity` defaults to 1. `chainId` defaults to 1. Inventory is still stored when a quote is missing.
+`ETH` stores inventory and spot, and requests a taker quote for every listed strike and expiry inside the window. Each strike is quoted once as a call and once as a put. The taker sells. `quantity` is 1. `chainId` defaults to 1. A contract with `underlying`, `strike`, `expiry` in unix seconds, and `isPut` quotes that contract as well. Inventory is still stored when a quote is missing.
 
 Rysk has no implied vol and no Greeks. The quote premium is the mark. A later run can price it with a Derive Heston fit for the same underlying, or with Black-76 and a supplied vol.
 
@@ -53,4 +53,4 @@ Hourly example, schedule `45 * * * *` UTC. Derive `ETH`, `BTC`, `US100`, `US500`
 Call plugin_options_data_storage_store_options_data once with venues ["derive", "rysk"], derive ["ETH", "BTC", "US100", "US500", "VVV"], and rysk ["ETH", "BTC"].
 ```
 
-Pass `expiryStartDays`, `expiryDurationDays`, and `maxDelta` when the window or the delta band should change. Add a Rysk strike and expiry only when a live quote on every run is intended.
+Pass `expiryStartDays`, `expiryDurationDays`, and `maxDelta` when the window or the delta band should change. A Rysk token already requests the listed quotes. Add a strike and expiry only for a contract outside that book.

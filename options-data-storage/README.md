@@ -1,6 +1,6 @@
 # options-data-storage
 
-Version **v1.0.4**.
+Version **v1.0.5**.
 
 A cron message, or a chat turn, calls one tool and appends Derive and Rysk option snapshots to a SQLite file in the user folder. A later backtest can price those snapshots with Black-76, a binomial tree, or Heston through `@continuumdao/quantlib`. Snapshots live in `user_folder/data/databases/options.sqlite`. The tool creates that directory and file when they are missing.
 
@@ -10,7 +10,7 @@ One call stores every named token on the venues named in that call. `underlyings
 
 `derive` and `rysk` still accept extra tokens and named contracts for that venue. Passing `rysk` names Rysk for those extra contracts.
 
-On Derive, each token stores every open expiry inside the expiry window, then keeps the strikes inside the delta band. On Rysk, each token stores inventory and spot for the expiries inside that window. A Rysk token does not request quotes.
+On Derive, each token stores every open expiry inside the expiry window, then keeps the strikes inside the delta band. On Rysk, each token stores inventory and spot for the expiries inside that window, and requests a taker quote for every listed strike in that window, once as a call and once as a put.
 
 A full Derive name such as `ETH-20261225-3000-C` is stored even when that contract sits outside the delta band or the expiry window. The other strikes on its expiry still have to pass both limits. A Rysk object with `underlying`, `strike`, `expiry`, and `isPut` is the same kind of exception, and it also requests one taker quote.
 
@@ -23,7 +23,7 @@ The tool is `plugin_options_data_storage_store_options_data`.
 | `underlyings` | none | Tokens stored on the named venues. `["ETH", "BTC"]` or `"ETH, BTC"`. |
 | `venues` | `derive` | `derive`, `rysk`, or both. A venue that is not named is not stored. |
 | `derive` | none | Extra Derive tokens or names such as `ETH-20261225-3000-C`. |
-| `rysk` | none | Extra Rysk tokens, or a contract object that requests a quote. |
+| `rysk` | none | Extra Rysk tokens. A token quotes its listed book. A contract object quotes that strike. |
 | `expiryStartDays` | `1` | Start of the expiry window, in days from now. `minDays` is the same argument. |
 | `expiryDurationDays` | `179` | Length of that window, in days. The far edge is the start plus this duration. |
 | `maxDelta` | `0.95` | Largest absolute delta kept on a Derive ladder. |
@@ -57,7 +57,7 @@ Heston in `@continuumdao/quantlib` needs at least five strikes on an expiry with
 
 ## Rysk
 
-`ETH` stores the listed strikes and expiries inside the day window, plus the spot from the listed asset. Rysk publishes no implied vol and no Greeks, so the delta band does not apply. The snapshot still has a ticker only when a quote was requested.
+`ETH` stores the listed strikes and expiries inside the day window, plus the spot from the listed asset, and quotes each of those strikes. Rysk publishes the book as expiry to strikes. The stored inventory is strike to expiries. Rysk publishes no implied vol and no Greeks, so the delta band does not apply. Each quote becomes one ticker.
 
 A quote object looks like this:
 
@@ -67,7 +67,7 @@ A quote object looks like this:
 
 `quantity` defaults to `"1"`. `chainId` defaults to `1`. `expiry` is unix seconds. `isPut` may be omitted when `type` is `put` or `call`.
 
-That quote is one taker RFQ, with the taker selling (`isTakerBuy` false). It reaches makers, so a cron that names a contract asks for a live premium on every run. The address is the preferred KeyGen, or the KeyGen passed as `keygen`. When that address is missing, or the asset is not listed on the chain, the inventory is still stored and the error says the quote was skipped.
+Each quote is one taker RFQ, with the taker selling (`isTakerBuy` false). A named token asks for a live premium on every listed strike, call and put, on every run. The address is the preferred KeyGen, or the KeyGen passed as `keygen`. When that address is missing, or the asset is not listed on the chain, the inventory is still stored and the error says the quote was skipped.
 
 An integer quote price is treated as strike-asset units with 6 decimals, which is USDT on Ethereum and USDT0 on HyperEVM. `"3500000"` is stored as mark `3.5`. A price that already contains a decimal point is stored as that number. The mark is the premium. `iv` and the Greeks on a Rysk ticker are null. A later run can price it with a Derive Heston fit for the same underlying, or with Black-76 and a supplied vol.
 
@@ -115,7 +115,7 @@ Derive books are read from the public Derive API. The plugin does not import the
 
 Names written after `derive` go in `derive`. Names written after `rysk` go in `rysk`. Pass `venues` as `derive, rysk`. Leave those names out of `underlyings`. A token in `underlyings` is stored on every named venue.
 
-This stores Derive `ETH`, `BTC`, `US100`, `US500`, and `VVV`, and Rysk `ETH` and `BTC`, at minute 45 of every hour. The schedule expression is `45 * * * *` in UTC. Rysk lists `ETH` and `BTC`. `WBTC` and `WETH` are not Rysk books. Bid, ask, mark, and width are already stored on every Derive ticker, so this call does not pass `spreads`. It does not name a Rysk strike, so it does not request a quote. The expiry window and `maxDelta` stay at their defaults.
+This stores Derive `ETH`, `BTC`, `US100`, `US500`, and `VVV`, and Rysk `ETH` and `BTC`, at minute 45 of every hour. The schedule expression is `45 * * * *` in UTC. Rysk lists `ETH` and `BTC`. `WBTC` and `WETH` are not Rysk books. Bid, ask, mark, and width are already stored on every Derive ticker, so this call does not pass `spreads`. Naming `ETH` and `BTC` is enough: each listed strike in the window is quoted as a call and as a put. The expiry window and `maxDelta` stay at their defaults.
 
 ```text
 Call plugin_options_data_storage_store_options_data once with venues ["derive", "rysk"], derive ["ETH", "BTC", "US100", "US500", "VVV"], and rysk ["ETH", "BTC"].
@@ -163,4 +163,4 @@ From this directory:
 npm test
 ```
 
-The tests create a temporary user folder, append a Derive ladder with Greeks and a call vertical, append a Rysk quote, and check that a bare `ETH` drops expiries and deltas outside the defaults while a named contract outside the window is kept. They do not call Derive, Rysk, or Mongo. The test file imports `@continuumdao/quantlib` from `lib/quantlib` in this repository. The entrypoint imports the published package.
+The tests create a temporary user folder, append a Derive ladder with Greeks and a call vertical, append Rysk quotes for a listed book, and check that a bare `ETH` drops expiries and deltas outside the defaults while a named contract outside the window is kept. They do not call Derive, Rysk, or Mongo. The test file imports `@continuumdao/quantlib` from `lib/quantlib` in this repository. The entrypoint imports the published package.
