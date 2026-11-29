@@ -1,6 +1,6 @@
 # options-data-storage
 
-Version **v1.0.3**.
+Version **v1.0.4**.
 
 A cron message, or a chat turn, calls one tool and appends Derive and Rysk option snapshots to a SQLite file in the user folder. A later backtest can price those snapshots with Black-76, a binomial tree, or Heston through `@continuumdao/quantlib`. Snapshots live in `user_folder/data/databases/options.sqlite`. The tool creates that directory and file when they are missing.
 
@@ -109,7 +109,9 @@ A later backtest reads the documents and passes them to `replaySnapshots`. Repla
 
 ## Cron
 
-A node cron job is a scheduled agent message. This plugin does not register the schedule. The message calls `plugin_options_data_storage_store_options_data` once. That is the name the node registers. Hyphens in the plugin name are underscores in the tool name. The tool is not in the Continuum catalog, so a search there will not find it.
+A node cron job is a scheduled agent message. This plugin does not register the schedule. The message loads the skill once, then calls `plugin_options_data_storage_store_options_data` once. That is the name the node registers. Hyphens in the plugin name are underscores in the tool name. The tool is added to the list when the skill loads. It is not in the Continuum catalog, so a search there will not find it. Do not call `agent_load_skill` a second time. The host ends the turn when the same tool call is repeated, and the storage call never runs.
+
+Derive books are read from the public Derive API. The plugin does not import the Derive library. That library loads `viem/accounts`, and the plugin host rejects the import before the storage tool can be registered. Rysk is imported only when the call names that venue.
 
 Names written after `derive` go in `derive`. Names written after `rysk` go in `rysk`. Pass `venues` as `derive, rysk`. Leave those names out of `underlyings`. A token in `underlyings` is stored on every named venue.
 

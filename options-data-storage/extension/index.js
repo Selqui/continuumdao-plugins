@@ -1,12 +1,22 @@
 import { buildSnapshot, buildSpreads } from '@continuumdao/quantlib'
 import { ryskQuoteRequested, storeOptionsData } from './capture.js'
+import { fetchDeriveExpiries, fetchDeriveTickers } from './derivePublic.js'
 import { sqliteStore } from './sqliteStore.js'
 import { userFolderFromEntrypoint } from './userFolder.js'
 
-export default async function plugin(pi) {
-  const derive = await pi.importDefi('protocols/evm/derive')
-  const rysk = await pi.importDefi('protocols/evm/rysk')
+const arrayItems = { items: {} }
 
+function needsRysk(input) {
+  const venues = input.venues
+  const named = Array.isArray(venues) ? venues : venues == null || venues === '' ? [] : [venues]
+  if (named.some((item) => String(item).trim().toLowerCase() === 'rysk')) return true
+  const extra = input.rysk
+  if (Array.isArray(extra)) return extra.length > 0
+  return extra != null && extra !== ''
+}
+
+export default async function plugin(pi) {
+  // Register before any DeFi import. A thrown import used to discard this tool.
   pi.registerTool({
     name: 'store_options_data',
     description: 'Store option snapshots for the named venues in one run. The default venue is Derive. Name rysk, or derive and rysk, to store those venues. underlyings accepts several tokens, such as ETH and BTC. expiryStartDays and expiryDurationDays set the expiry window from now. maxDelta is the largest absolute delta kept. A full Derive name stores that contract even outside those arguments. A Rysk strike and expiry also requests one taker quote. pruneBefore deletes snapshots older than a unix time or YYYY-MM-DD date. Does not sign.',
@@ -15,18 +25,22 @@ export default async function plugin(pi) {
       properties: {
         underlyings: {
           type: 'array',
+          ...arrayItems,
           description: 'Tokens to store on the named venues in this run, such as ["ETH", "BTC"] or "ETH, BTC". The default venue is derive.',
         },
         venues: {
           type: 'array',
+          ...arrayItems,
           description: 'Venues to store. Default derive. Pass rysk, or derive and rysk. A venue that is not named is not stored.',
         },
         derive: {
           type: 'array',
+          ...arrayItems,
           description: 'Extra Derive tokens or instrument names, such as ETH or ETH-20261225-3000-C. A named contract is stored even outside the limits.',
         },
         rysk: {
           type: 'array',
+          ...arrayItems,
           description: 'Extra Rysk tokens, or a contract with underlying, strike, expiry, and isPut. A token stores inventory and does not request quotes. A contract requests one taker quote. chainId defaults to 1. quantity defaults to 1.',
         },
         expiryStartDays: {
@@ -59,6 +73,7 @@ export default async function plugin(pi) {
         },
         spreads: {
           type: 'array',
+          ...arrayItems,
           description: 'Optional spread definitions. Each has name and legs. A leg has instrumentName, or type, strike, and expiry, plus size. Positive size is long. Optional venue and underlying limit which snapshot receives the spread.',
         },
         keygen: {
@@ -84,6 +99,18 @@ export default async function plugin(pi) {
           takerError = err instanceof Error ? err.message : String(err)
         }
       }
+      let rysk = null
+      let ryskError = null
+      if (needsRysk(input)) {
+        try {
+          rysk = await pi.importDefi('protocols/evm/rysk')
+        } catch (err) {
+          ryskError = err instanceof Error ? err.message : String(err)
+        }
+      }
+      const ryskMissing = () => {
+        throw new Error(ryskError || 'Rysk library did not load')
+      }
       const store = sqliteStore(userFolderFromEntrypoint(import.meta.url))
       try {
         return await storeOptionsData({
@@ -93,11 +120,11 @@ export default async function plugin(pi) {
           takerError,
           buildSnapshot,
           buildSpreads,
-          fetchDeriveExpiries: (query) => derive.deriveFetchOptionChainSummary(query),
-          fetchDeriveTickers: (query) => derive.deriveFetchTickersSummary(query),
-          fetchRyskInventory: (underlying) => rysk.ryskFetchInventorySummary({ underlying }),
-          fetchRyskAssets: (chainId) => rysk.ryskFetchAssetsSummary({ chainId }),
-          requestRyskQuote: (query) => rysk.ryskRequestQuote(query),
+          fetchDeriveExpiries,
+          fetchDeriveTickers,
+          fetchRyskInventory: (underlying) => (rysk ? rysk.ryskFetchInventorySummary({ underlying }) : ryskMissing()),
+          fetchRyskAssets: (chainId) => (rysk ? rysk.ryskFetchAssetsSummary({ chainId }) : ryskMissing()),
+          requestRyskQuote: (query) => (rysk ? rysk.ryskRequestQuote(query) : ryskMissing()),
         })
       } finally {
         store.close()

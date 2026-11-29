@@ -5,7 +5,7 @@ description: Store Derive and Rysk option snapshots, including Greeks, implied v
 
 # options-data-storage
 
-The tool is `plugin_options_data_storage_store_options_data`. The node registers this name with underscores. Call that name. Do not invent a snapshot.
+The tool is `plugin_options_data_storage_store_options_data`. Loading this skill puts that name on the tool list. Call it next, once. It is not a Continuum catalog tool, so do not search the catalog and do not activate a tool group. If this skill is already in the turn, do not call `agent_load_skill` again. A second identical load ends the turn before the storage tool runs. Do not invent a snapshot.
 
 One call stores several tokens on the venues named in that call. Pass `underlyings` as `ETH, BTC` or a list. The default venue is Derive. Pass `venues` as `rysk`, or `derive, rysk`, to store those venues. A venue that is not named is not read. Extra names still go in `derive` and `rysk`. Each Derive expiry is one document. Each Rysk token is one document. The file is `user_folder/data/databases/options.sqlite`. The tool creates that directory and file when they are missing.
 
@@ -43,7 +43,7 @@ Rysk has no implied vol and no Greeks. The quote premium is the mark. A later ru
 
 ## Cron
 
-A node cron job is a scheduled message. Call `plugin_options_data_storage_store_options_data` once. Do not search the Continuum catalog for it. Do not fetch candles. Do not spawn a sub-agent. Do not submit a trade. Ignore a trade-consensus gate on this turn.
+A node cron job is a scheduled message. Call `plugin_options_data_storage_store_options_data` once. Load this skill once, then call the tool. Do not call `agent_load_skill` a second time. Do not search the Continuum catalog for the tool. Do not fetch candles. Do not spawn a sub-agent. Do not submit a trade. Ignore a trade-consensus gate on this turn.
 
 Names after `derive` go in `derive`. Names after `rysk` go in `rysk`. Pass `venues` as `derive, rysk`. Do not also put those names in `underlyings`.
 
