@@ -1,6 +1,6 @@
 # options-data-storage
 
-Version **v1.0.2**.
+Version **v1.0.3**.
 
 A cron message, or a chat turn, calls one tool and appends Derive and Rysk option snapshots to a SQLite file in the user folder. A later backtest can price those snapshots with Black-76, a binomial tree, or Heston through `@continuumdao/quantlib`. Snapshots live in `user_folder/data/databases/options.sqlite`. The tool creates that directory and file when they are missing.
 
@@ -16,7 +16,7 @@ A full Derive name such as `ETH-20261225-3000-C` is stored even when that contra
 
 ## Tool
 
-The tool is `plugin_options-data-storage_store_options_data`.
+The tool is `plugin_options_data_storage_store_options_data`.
 
 | Argument | Default | Meaning |
 |---|---|---|
@@ -109,30 +109,32 @@ A later backtest reads the documents and passes them to `replaySnapshots`. Repla
 
 ## Cron
 
-A node cron job is a scheduled agent message. This plugin does not register the schedule. The message tells the agent to call the tool.
+A node cron job is a scheduled agent message. This plugin does not register the schedule. The message calls `plugin_options_data_storage_store_options_data` once. That is the name the node registers. Hyphens in the plugin name are underscores in the tool name. The tool is not in the Continuum catalog, so a search there will not find it.
+
+Names written after `derive` go in `derive`. Names written after `rysk` go in `rysk`. Pass `venues` as `derive, rysk`. Leave those names out of `underlyings`. A token in `underlyings` is stored on every named venue.
+
+This stores Derive `ETH`, `BTC`, `US100`, and `US500`, and Rysk `ETH` and `BTC`, at minute 45 of every hour. The schedule expression is `45 * * * *` in UTC. Rysk lists `ETH` and `BTC`. `WBTC` and `WETH` are not Rysk books. Bid, ask, mark, and width are already stored on every Derive ticker, so this call does not pass `spreads`. It does not name a Rysk strike, so it does not request a quote. The expiry window and `maxDelta` stay at their defaults.
+
+```text
+Call plugin_options_data_storage_store_options_data once with venues ["derive", "rysk"], derive ["ETH", "BTC", "US100", "US500"], and rysk ["ETH", "BTC"].
+```
 
 Store ETH and BTC on Derive, the default venue, and drop snapshots from before 1 January 2026:
 
 ```text
-Call store_options_data with underlyings ETH, BTC and pruneBefore 2026-01-01.
-```
-
-Store the same tokens on Derive and Rysk:
-
-```text
-Call store_options_data with underlyings ETH, BTC and venues derive, rysk.
+Call plugin_options_data_storage_store_options_data with underlyings ETH, BTC and pruneBefore 2026-01-01.
 ```
 
 Store a tighter near-dated book, and one far Derive contract that would otherwise be outside the window:
 
 ```text
-Call store_options_data with derive ETH and ETH-20271225-3000-C, expiryStartDays 7, expiryDurationDays 53, minDelta 0.1, maxDelta 0.9.
+Call plugin_options_data_storage_store_options_data with derive ETH and ETH-20271225-3000-C, expiryStartDays 7, expiryDurationDays 53, minDelta 0.1, maxDelta 0.9.
 ```
 
 Add a Rysk quote only when a live premium on every run is intended:
 
 ```text
-Call store_options_data with rysk {"underlying":"ETH","strike":3000,"expiry":1767225600,"isPut":false,"quantity":"1"}.
+Call plugin_options_data_storage_store_options_data with rysk {"underlying":"ETH","strike":3000,"expiry":1767225600,"isPut":false,"quantity":"1"}.
 ```
 
 ## Layout

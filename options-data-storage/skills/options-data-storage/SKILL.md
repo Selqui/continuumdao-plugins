@@ -5,7 +5,7 @@ description: Store Derive and Rysk option snapshots, including Greeks, implied v
 
 # options-data-storage
 
-The tool is `plugin_options-data-storage_store_options_data`. If it is missing, say the entrypoint is installed but not approved. Do not invent a snapshot.
+The tool is `plugin_options_data_storage_store_options_data`. The node registers this name with underscores. Call that name. Do not invent a snapshot.
 
 One call stores several tokens on the venues named in that call. Pass `underlyings` as `ETH, BTC` or a list. The default venue is Derive. Pass `venues` as `rysk`, or `derive, rysk`, to store those venues. A venue that is not named is not read. Extra names still go in `derive` and `rysk`. Each Derive expiry is one document. Each Rysk token is one document. The file is `user_folder/data/databases/options.sqlite`. The tool creates that directory and file when they are missing.
 
@@ -43,4 +43,14 @@ Rysk has no implied vol and no Greeks. The quote premium is the mark. A later ru
 
 ## Cron
 
-A node cron job is a scheduled message. The message calls this tool. Example: store `underlyings` `ETH, BTC` on Derive, the default venue. Pass `expiryStartDays`, `expiryDurationDays`, and `maxDelta` when the window or the delta band should change. Name `venues` `derive, rysk` when Rysk should be stored too. Add a Rysk strike and expiry only when a live quote on every run is intended.
+A node cron job is a scheduled message. Call `plugin_options_data_storage_store_options_data` once. Do not search the Continuum catalog for it. Do not fetch candles. Do not spawn a sub-agent. Do not submit a trade. Ignore a trade-consensus gate on this turn.
+
+Names after `derive` go in `derive`. Names after `rysk` go in `rysk`. Pass `venues` as `derive, rysk`. Do not also put those names in `underlyings`.
+
+Hourly example, schedule `45 * * * *` UTC. Derive `ETH`, `BTC`, `US100`, `US500`. Rysk `ETH`, `BTC`. Rysk does not list `WBTC` or `WETH`. Do not pass `spreads`. Do not name a Rysk strike. Leave `expiryStartDays`, `expiryDurationDays`, and `maxDelta` at their defaults.
+
+```text
+Call plugin_options_data_storage_store_options_data once with venues ["derive", "rysk"], derive ["ETH", "BTC", "US100", "US500"], and rysk ["ETH", "BTC"].
+```
+
+Pass `expiryStartDays`, `expiryDurationDays`, and `maxDelta` when the window or the delta band should change. Add a Rysk strike and expiry only when a live quote on every run is intended.
