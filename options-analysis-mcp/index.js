@@ -4,6 +4,7 @@
  * It is not part of the built-in continuum server. A node loads it from the catalog.
  */
 
+import { realpathSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { McpServer } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
@@ -61,7 +62,7 @@ function run(fn) {
 }
 
 export function createOptionsAnalysisServer() {
-  const server = new McpServer({ name: 'options-analysis', version: '0.1.1' })
+  const server = new McpServer({ name: 'options-analysis', version: '0.1.2' })
   server.registerTool(
     'list_stored_options',
     {
@@ -136,7 +137,17 @@ export function createOptionsAnalysisServer() {
   return server
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function invokedPath() {
+  const invoked = process.argv[1]
+  if (!invoked) return ''
+  try {
+    return realpathSync(invoked)
+  } catch {
+    return invoked
+  }
+}
+
+if (invokedPath() && import.meta.url === pathToFileURL(invokedPath()).href) {
   serveStdio(() => createOptionsAnalysisServer(), {
     onerror(error) {
       console.error(error)

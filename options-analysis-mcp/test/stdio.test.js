@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { symlinkSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
-test('the stdio server stays up and answers server/discover', async () => {
-  const child = spawn(process.execPath, ['index.js'], {
+test('the stdio server stays up when npx starts it through a symlink', async () => {
+  const script = fileURLToPath(new URL('../index.js', import.meta.url))
+  const link = join(tmpdir(), `options-analysis-mcp-${process.pid}`)
+  rmSync(link, { force: true })
+  symlinkSync(script, link)
+  const child = spawn(process.execPath, [link], {
     cwd: fileURLToPath(new URL('..', import.meta.url)),
     stdio: ['pipe', 'pipe', 'pipe'],
   })
@@ -48,5 +55,6 @@ test('the stdio server stays up and answers server/discover', async () => {
   } finally {
     child.kill()
     await once(child, 'exit').catch(() => {})
+    rmSync(link, { force: true })
   }
 })
