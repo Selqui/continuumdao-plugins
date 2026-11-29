@@ -46,7 +46,17 @@ export function mapDeriveTicker(name, row) {
     expiryYmd: parsed?.[2] ?? null,
     optionType: optionTypeRaw === 'C' || optionTypeRaw === 'P' ? optionTypeRaw : null,
     greeks,
+    forward: scalar(row, ['f', 'forward']) ?? scalar(greeks, ['f', 'forward']),
+    volume: scalar(statsOf(row), ['v', 'volume']),
+    openInterest: scalar(statsOf(row), ['oi', 'open_interest']),
+    contractCount: scalar(statsOf(row), ['c', 'contracts']),
+    bidSize: scalar(row, ['B', 'best_bid_amount']),
+    askSize: scalar(row, ['A', 'best_ask_amount']),
   }
+}
+
+function statsOf(row) {
+  return row?.stats && typeof row.stats === 'object' ? row.stats : {}
 }
 
 async function post(base, method, params) {

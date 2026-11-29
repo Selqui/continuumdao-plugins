@@ -1,0 +1,40 @@
+{
+  "name": "@continuumdao/options-analysis-mcp",
+  "version": "0.1.0",
+  "description": "Optional Continuum MCP server that prices stored Derive and Rysk option snapshots.",
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "bin": {
+    "options-analysis-mcp": "./index.js"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./analyze.js": "./analyze.js",
+    "./db.js": "./db.js"
+  },
+  "files": [
+    "index.js",
+    "analyze.js",
+    "db.js"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Selqui/continuumdao-plugins.git",
+    "directory": "options-analysis-mcp"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@continuumdao/quantlib": "file:../lib/quantlib",
+    "@modelcontextprotocol/server": "^2.0.0",
+    "zod": "^4.4.3"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "start": "node index.js"
+  }
+}
