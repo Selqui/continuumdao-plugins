@@ -15,7 +15,7 @@ Do not call an `analyze_` chart tool in the same turn, and do not draw a chart f
 
 - `underlyings` is one or more Derive underlyings in the order to run them, such as `ETH` or `ETH, BTC`. A list is the same thing. A `0x` contract address is an error. `asset` is accepted as that same list.
 - `interval` is a Derive candle interval: `1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `1d`, `1w`.
-- `candleCount` is at least 2.
+- `candleCount` is at least 2. When Derive returns fewer candles, the decision uses that series. The result then has `candleNote`, `candlesRequested`, and `candlesUsed`. Quote `candleNote` before the decision.
 - `analysisType` is one of: `trend_structure`, `elliott_waves`, `key_levels`, `key_level_fibonacci`, `divergence`, `range_volatility`, `bollinger_bands`, `donchian_breakout`, `supertrend`, `ichimoku`, `z_score`, `moving_averages`, `chart_patterns`, `momentum`, `candlestick_patterns`.
 - `analysisSettings` is the shared desk settings. Read them with one command: `grep -E '^[ \t]*[A-Za-z][A-Za-z0-9]*:' /app/agent_llm_config/trade-desk.yaml`. Pass the `universal` lines, the `keyLevels` lines, the `keyLevelFibonacci` lines, the `minConfidenceCandles` line, and the nine `classicPatterns` lines. Do not pass the headers, `version`, or `llmFallback`. The plugin does not read the file.
 - `mode` is `dry-run`, `backtest`, or `live`. Dry-run is the default. Only `live` reads Derive collateral.

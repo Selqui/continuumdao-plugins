@@ -237,7 +237,7 @@ export default async function plugin(pi) {
       underlyings: { type: 'string', description: 'Derive underlyings in order, such as ETH, BTC or ["ETH", "BTC"]. A contract address is rejected.' },
       asset: { type: 'string', description: 'One Derive underlying, or several separated by commas. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval. Derive candles: 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w.' },
-      candleCount: { type: 'number', description: 'Number of candles to keep. At least 2.' },
+      candleCount: { type: 'number', description: 'Number of candles to keep. At least 2. A shorter Derive history is used and reported.' },
       analysisType: { type: 'string', description: 'Library analysis id, underscores.' },
       mode: { type: 'string', description: 'dry-run, backtest, or live. Default dry-run.' },
       competition: { type: 'boolean', description: 'When true, only RWA underlyings and absolute delta 0.10 to 0.60.' },
@@ -361,9 +361,15 @@ async function decideMarket(input) {
   } catch (err) {
     return { market, error: err instanceof Error ? err.message : String(err) }
   }
-  if (candles.length < candleCount) {
-    return { market, error: `Derive returned ${candles.length} candles; candleCount is ${candleCount}.` }
+  if (candles.length < 2) {
+    return { market, error: `Derive returned ${candles.length} candles. At least 2 are required.` }
   }
+  const candleNote = candles.length < candleCount
+    ? `Requested ${candleCount} ${interval} candles. Derive has ${candles.length}. The decision uses ${candles.length}.`
+    : ''
+  const finish = (result) => (candleNote
+    ? { ...result, candlesRequested: candleCount, candlesUsed: candles.length, candleNote }
+    : result)
   const snapshots = readSnapshots(userFolder, market)
   if (mode === 'backtest') {
     if (!snapshots) return { market, error: 'Backtest needs stored Derive snapshots, and the options database is missing.' }
@@ -380,8 +386,8 @@ async function decideMarket(input) {
       initialBalanceUsdc: input.initialBalanceUsdc,
       analysisAt: async (_index, slice) => runAnalysis(pi, ideas, analysisType, slice, settings),
     })
-    if (result.error) return { market, error: result.error, span: result.span, analysisType }
-    return { ...result, market, analysisType, competition }
+    if (result.error) return finish({ market, error: result.error, span: result.span, analysisType })
+    return finish({ ...result, market, analysisType, competition })
   }
 
   const entries = bookEntries(state[market])
@@ -399,7 +405,7 @@ async function decideMarket(input) {
     candles.map((bar) => bar.close),
     interval,
   )
-  if (chain.error) return { market, error: chain.error }
+  if (chain.error) return finish({ market, error: chain.error })
 
   const actions = []
   let dirty = false
@@ -452,7 +458,7 @@ async function decideMarket(input) {
   const primary = await runAnalysis(pi, ideas, analysisType, candles, settings)
   if (primary.error) {
     if (dirty) await writePositionState(stateFile, state)
-    return { market, error: primary.error, actions }
+    return finish({ market, error: primary.error, actions })
   }
   const route = routeStructure({ analysisType, analysis: primary.analysis, idea: primary.idea, spot })
   const slot = entrySlot({ analysisType, pattern: route.pattern })
@@ -468,7 +474,7 @@ async function decideMarket(input) {
         pattern: route.pattern,
         model,
       })
-      return { market, actions }
+      return finish({ market, actions })
     }
   }
   if (route.skip) {
@@ -482,7 +488,7 @@ async function decideMarket(input) {
     if (!actions.length || actions.some((row) => row.reason === 'breakout')) {
       actions.push({ market, decision: 'nothing', reason: route.reason, pattern: route.pattern, model })
     }
-    return { market, actions }
+    return finish({ market, actions })
   }
   const key = episodeKey({ analysisType, pattern: route.pattern, side: route.side })
   if (current.open) {
@@ -495,7 +501,7 @@ async function decideMarket(input) {
       pattern: current.open.pattern || route.pattern,
       model,
     })
-    return { market, actions }
+    return finish({ market, actions })
   }
   if (current.consumedEpisode && current.consumedEpisode !== key) {
     current.consumedEpisode = null
@@ -504,7 +510,7 @@ async function decideMarket(input) {
   if (current.consumedEpisode === key) {
     if (dirty) await writePositionState(stateFile, state)
     actions.push({ market, decision: 'nothing', reason: 'This pattern episode was already traded.', pattern: route.pattern, model })
-    return { market, actions }
+    return finish({ market, actions })
   }
   let opened = tryOpen({
     route,
@@ -544,7 +550,7 @@ async function decideMarket(input) {
   if (opened.error) {
     if (dirty) await writePositionState(stateFile, state)
     actions.push({ market, decision: 'nothing', reason: opened.error, model, priceSource: chain.priceSource })
-    return { market, actions }
+    return finish({ market, actions })
   }
   const reserved = opened.risk * opened.qty
   const open = {
@@ -590,7 +596,7 @@ async function decideMarket(input) {
     expiryShifted: opened.expiryShifted,
     ...(mode === 'live' ? { payload: payloadFor('open', opened, opened.qty), subaccountId } : {}),
   })
-  return { market, actions }
+  return finish({ market, actions })
 }
 
 function liveBook(open) {

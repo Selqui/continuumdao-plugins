@@ -46,7 +46,7 @@ Each underlying can hold one open entry per chart pattern, so a channel and a tr
 
 - `market` — one or more Derive underlyings, comma-separated, such as `ETH` or `ETH,BTC,NVDA`. They are analysed in that order. A `0x` contract address is rejected. The candles are the Derive index for each name.
 - `interval` — `1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `1d`, or `1w`. These are the intervals Derive charts.
-- `candles` — how many candles to analyse. An integer of at least 2. The newest candles in the fetched window are kept.
+- `candles` — how many candles to analyse. An integer of at least 2. The newest candles in the fetched window are kept. When Derive has fewer, that shorter series is used and the result says so.
 - `analysisType` — one analysis. The fifteen ids are listed below.
 - `mode` — `dry-run` (the default), `backtest`, or `live`.
 - `buy-delta-days` — a whole number of at least 1. Both legs share the listed Derive expiry on UTC today plus this many days. A weekend or a holiday uses the next listed expiry, and the result says the date moved.
@@ -170,4 +170,4 @@ A shorter hold on a one-week window. The sell day is two days after entry, and t
 /trade-bot-derive-analysis-options ETH 4h 200 key_levels dry-run buy-delta-days 7 sell-delta-days 2 40
 ```
 
-Version **v1.0.0**.
+Version **v1.0.1**.
