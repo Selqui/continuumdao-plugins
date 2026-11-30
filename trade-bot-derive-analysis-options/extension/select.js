@@ -1,0 +1,430 @@
+/*
+ * Pure spread selection for trade-bot-derive-analysis-options.
+ * Strike choice, richness, collateral, and the exit calendar live here.
+ * This file does not read the network or the options database.
+ */
+
+export const PAPER_COLLATERAL = 1000
+export const DAY_SECONDS = 86400
+export const COMPETITION_DELTA = { min: 0.1, max: 0.6 }
+
+export const RWA_UNDERLYINGS = Object.freeze([
+  'NVDA',
+  'US100',
+  'US500',
+  'WTI',
+  'ANT',
+  'GOLD',
+  'XAU',
+])
+
+export const ANALYSIS_TYPES = Object.freeze([
+  'trend_structure',
+  'elliott_waves',
+  'key_levels',
+  'key_level_fibonacci',
+  'divergence',
+  'range_volatility',
+  'bollinger_bands',
+  'donchian_breakout',
+  'supertrend',
+  'ichimoku',
+  'z_score',
+  'moving_averages',
+  'chart_patterns',
+  'momentum',
+  'candlestick_patterns',
+])
+
+const MODEL_WORDS = {
+  'black-scholes': 'black-scholes',
+  blackscholes: 'black-scholes',
+  'black scholes': 'black-scholes',
+  binomial: 'binomial',
+  heston: 'heston',
+}
+
+export function num(value) {
+  const n = typeof value === 'string' ? Number.parseFloat(value) : Number(value)
+  return Number.isFinite(n) ? n : null
+}
+
+export function parseModel(value) {
+  if (value == null || value === '') return { model: 'black-scholes' }
+  const key = String(value).trim().toLowerCase()
+  const model = MODEL_WORDS[key]
+  if (!model) return { error: 'model must be Black-Scholes, Binomial, or Heston.' }
+  return { model }
+}
+
+export function utcDayStart(sec) {
+  const date = new Date(Number(sec) * 1000)
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) / 1000
+}
+
+export function competitionAllows(underlying) {
+  return RWA_UNDERLYINGS.includes(String(underlying || '').trim().toUpperCase())
+}
+
+function firstString(...values) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return ''
+}
+
+export function readPattern(analysis) {
+  const setup = analysis && analysis.chartPatternTradeSetup
+  const primary = analysis && (analysis.primaryPattern || (analysis.pattern && typeof analysis.pattern === 'object' ? analysis.pattern : null))
+  return {
+    name: firstString(
+      setup && setup.patternName,
+      analysis && analysis.patternName,
+      typeof analysis?.pattern === 'string' ? analysis.pattern : '',
+      primary && primary.name,
+      analysis && analysis.setup && analysis.setup.patternName,
+    ),
+    id: firstString(setup && setup.patternId, analysis && analysis.patternId, primary && primary.id),
+  }
+}
+
+export function patternFamily(analysis) {
+  const pattern = readPattern(analysis)
+  const id = `${pattern.id} ${pattern.name}`.toLowerCase().replace(/[\s-]+/g, '_')
+  if (id.includes('symmetrical') && id.includes('triangle')) return 'triangle'
+  if (id.includes('channel') || id.includes('rectangle') || /(^|_)range($|_)/.test(id)) return 'channel'
+  return 'other'
+}
+
+function levelPrice(level) {
+  if (typeof level === 'number') return level > 0 ? level : null
+  const px = level && num(level.price)
+  return px != null && px > 0 ? px : null
+}
+
+function collectPrices(analysis) {
+  const prices = []
+  const primary = analysis && (analysis.primaryPattern || (analysis.pattern && typeof analysis.pattern === 'object' ? analysis.pattern : null))
+  const lists = [analysis && analysis.keyLevels, primary && primary.keyLevels, analysis && analysis.levels]
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue
+    for (const row of list) {
+      const px = num(row && row.price != null ? row.price : row)
+      if (px != null && px > 0) prices.push(px)
+    }
+  }
+  const explicitHigh = num(analysis && (analysis.rangeHigh ?? analysis.upper ?? analysis.high))
+  const explicitLow = num(analysis && (analysis.rangeLow ?? analysis.lower ?? analysis.low))
+  if (explicitHigh != null) prices.push(explicitHigh)
+  if (explicitLow != null) prices.push(explicitLow)
+  return prices
+}
+
+function channelBounds(analysis) {
+  const prices = [...new Set(collectPrices(analysis).map((px) => Number(px.toFixed(8))))]
+  if (prices.length < 2) return null
+  const rangeHigh = Math.max(...prices)
+  const rangeLow = Math.min(...prices)
+  if (!(rangeHigh > rangeLow)) return null
+  return { rangeHigh, rangeLow }
+}
+
+function directionalLevels(idea, analysis) {
+  const setup = analysis && analysis.chartPatternTradeSetup
+  const target = levelPrice(idea && idea.target) ?? num(setup && setup.targetPrice)
+  const invalidation = levelPrice(idea && idea.invalidation) ?? num(setup && setup.invalidationPrice)
+  const ideaSide = idea && idea.status === 'clear' && (idea.side === 'long' || idea.side === 'short') ? idea.side : null
+  const setupSide = setup && setup.status === 'clear' && (setup.side === 'long' || setup.side === 'short') ? setup.side : null
+  return { target, invalidation, side: ideaSide || setupSide }
+}
+
+/** Route one analysis to a structure, or a skip reason. */
+export function routeStructure({ analysisType, analysis, idea, spot }) {
+  const pattern = readPattern(analysis)
+  if (analysisType === 'chart_patterns' && patternFamily(analysis) === 'channel') {
+    const bounds = channelBounds(analysis)
+    if (!bounds) return { skip: true, reason: 'Channel has no bounds.' }
+    if (!(spot > bounds.rangeLow && spot < bounds.rangeHigh)) {
+      return { skip: true, reason: 'Spot is outside the channel.' }
+    }
+    return {
+      structure: 'iron-condor',
+      side: 'neutral',
+      pattern: pattern.name || pattern.id,
+      target: null,
+      invalidation: null,
+      rangeLow: bounds.rangeLow,
+      rangeHigh: bounds.rangeHigh,
+    }
+  }
+  if (analysisType === 'chart_patterns' && patternFamily(analysis) === 'triangle') {
+    return {
+      structure: 'straddle',
+      side: 'neutral',
+      pattern: pattern.name || pattern.id,
+      target: null,
+      invalidation: null,
+      rangeLow: null,
+      rangeHigh: null,
+      allowStrangle: true,
+    }
+  }
+  const levels = directionalLevels(idea, analysis)
+  if (!levels.side) return { skip: true, reason: 'No clear trade idea.' }
+  if (levels.target == null && levels.invalidation == null) {
+    return { skip: true, reason: 'The analysis did not produce an invalidation price or a target price.' }
+  }
+  if (levels.target == null) return { skip: true, reason: 'The analysis did not produce a target price.' }
+  if (levels.invalidation == null) return { skip: true, reason: 'The analysis did not produce an invalidation price.' }
+  return {
+    structure: levels.side === 'long' ? 'bull-call' : 'bear-put',
+    side: levels.side,
+    pattern: analysisType === 'chart_patterns' ? (pattern.name || pattern.id) : null,
+    target: levels.target,
+    invalidation: levels.invalidation,
+    rangeLow: null,
+    rangeHigh: null,
+  }
+}
+
+export function episodeKey({ analysisType, pattern, side }) {
+  return [analysisType || '', pattern || '', side || ''].join('|')
+}
+
+export function selectExpiry(chain, nowSec, buyDeltaDays) {
+  const targetDay = utcDayStart(nowSec) + buyDeltaDays * DAY_SECONDS
+  const expiries = [...new Set(chain.map((row) => num(row.expiry)).filter((expiry) => expiry != null))].sort((a, b) => a - b)
+  const exact = expiries.find((expiry) => utcDayStart(expiry) === targetDay)
+  if (exact != null) return { expiry: exact, shifted: false }
+  const next = expiries.find((expiry) => utcDayStart(expiry) > targetDay)
+  if (next != null) return { expiry: next, shifted: true }
+  return null
+}
+
+function strikesOf(chain, expiry, type) {
+  return [...new Set(
+    chain
+      .filter((row) => row.type === type && num(row.expiry) === expiry && num(row.strike) > 0)
+      .map((row) => num(row.strike)),
+  )].sort((a, b) => a - b)
+}
+
+function contractAt(chain, expiry, type, strike) {
+  return chain.find((row) => row.type === type && num(row.expiry) === expiry && num(row.strike) === strike) || null
+}
+
+function nearestAbove(strikes, price) {
+  return strikes.find((strike) => strike > price) ?? null
+}
+
+function nearestBelow(strikes, price) {
+  const below = strikes.filter((strike) => strike < price)
+  return below.length ? below[below.length - 1] : null
+}
+
+function nearestTo(strikes, price) {
+  if (!strikes.length) return null
+  return strikes.reduce((best, strike) => (Math.abs(strike - price) < Math.abs(best - price) ? strike : best))
+}
+
+function legFrom(chain, expiry, type, strike, action) {
+  const row = contractAt(chain, expiry, type, strike)
+  if (!row) return null
+  return {
+    action,
+    instrumentName: row.instrumentName ?? null,
+    type,
+    strike,
+    expiry,
+    bid: num(row.bid),
+    ask: num(row.ask),
+    modelPrice: num(row.modelPrice),
+    side: row.side ?? null,
+    delta: num(row.delta),
+  }
+}
+
+/** Bull call, bear put, iron condor, straddle, or strangle legs. Strikes differ except on a straddle. */
+export function selectLegs(route, chain, spot) {
+  const expiry = route.expiry
+  const calls = strikesOf(chain, expiry, 'call')
+  const puts = strikesOf(chain, expiry, 'put')
+  if (route.structure === 'bull-call') {
+    const longStrike = nearestAbove(calls, spot)
+    if (longStrike == null) return { error: 'No call above spot.' }
+    const shorts = calls.filter((strike) => strike > longStrike)
+    const shortStrike = nearestTo(shorts, route.target)
+    if (shortStrike == null) return { error: 'No higher call for the target.' }
+    const bought = legFrom(chain, expiry, 'call', longStrike, 'buy')
+    const sold = legFrom(chain, expiry, 'call', shortStrike, 'sell')
+    if (!bought || !sold) return { error: 'The bull call strikes are not listed.' }
+    return { legs: [bought, sold] }
+  }
+  if (route.structure === 'bear-put') {
+    const longStrike = nearestBelow(puts, spot)
+    if (longStrike == null) return { error: 'No put below spot.' }
+    const shorts = puts.filter((strike) => strike < longStrike)
+    const shortStrike = nearestTo(shorts, route.target)
+    if (shortStrike == null) return { error: 'No lower put for the target.' }
+    const bought = legFrom(chain, expiry, 'put', longStrike, 'buy')
+    const sold = legFrom(chain, expiry, 'put', shortStrike, 'sell')
+    if (!bought || !sold) return { error: 'The bear put strikes are not listed.' }
+    return { legs: [bought, sold] }
+  }
+  if (route.structure === 'iron-condor') {
+    const shortCall = nearestTo(calls, route.rangeHigh)
+    const shortPut = nearestTo(puts, route.rangeLow)
+    if (shortCall == null || shortPut == null || !(shortPut < shortCall)) {
+      return { error: 'The channel does not map to two different strikes.' }
+    }
+    const longCall = nearestAbove(calls, shortCall)
+    const longPut = nearestBelow(puts, shortPut)
+    if (longCall == null || longPut == null) return { error: 'The iron condor wings are not listed.' }
+    const ordered = [longPut, shortPut, shortCall, longCall]
+    if (new Set(ordered).size !== 4 || !(longPut < shortPut && shortPut < shortCall && shortCall < longCall)) {
+      return { error: 'The iron condor strikes are not distinct.' }
+    }
+    const legs = [
+      legFrom(chain, expiry, 'put', longPut, 'buy'),
+      legFrom(chain, expiry, 'put', shortPut, 'sell'),
+      legFrom(chain, expiry, 'call', shortCall, 'sell'),
+      legFrom(chain, expiry, 'call', longCall, 'buy'),
+    ]
+    if (legs.some((leg) => !leg)) return { error: 'An iron condor leg is not listed.' }
+    return { legs }
+  }
+  if (route.structure === 'straddle') {
+    const shared = [...new Set([...calls, ...puts])].sort((a, b) => Math.abs(a - spot) - Math.abs(b - spot) || a - b)
+    for (const strike of shared) {
+      const call = legFrom(chain, expiry, 'call', strike, 'buy')
+      const put = legFrom(chain, expiry, 'put', strike, 'buy')
+      if (call && put) return { legs: [call, put] }
+    }
+    return { error: 'No strike lists both a call and a put.' }
+  }
+  const callStrike = nearestAbove(calls, spot)
+  const putStrike = nearestBelow(puts, spot)
+  if (callStrike == null || putStrike == null || callStrike === putStrike) {
+    return { error: 'The strangle needs two different strikes.' }
+  }
+  const call = legFrom(chain, expiry, 'call', callStrike, 'buy')
+  const put = legFrom(chain, expiry, 'put', putStrike, 'buy')
+  if (!call || !put) return { error: 'The strangle strikes are not listed.' }
+  return { legs: [call, put] }
+}
+
+/** A rich call refuses the structure. A buy must be at or below fair. A sell must be at or above fair. */
+export function legsArePriced(legs) {
+  if (legs.some((leg) => leg.type === 'call' && leg.side === 'rich')) {
+    return { ok: false, reason: 'A call leg is rich.' }
+  }
+  for (const leg of legs) {
+    if (leg.modelPrice == null || leg.bid == null || leg.ask == null) {
+      return { ok: false, reason: 'A leg has no fair price or quote.' }
+    }
+    if (leg.action === 'buy') {
+      if (leg.side === 'rich' || !(leg.ask <= leg.modelPrice)) {
+        return { ok: false, reason: 'A buy is above the fair price.' }
+      }
+    } else if (!(leg.bid >= leg.modelPrice)) {
+      return { ok: false, reason: 'A sell is below the fair price.' }
+    }
+  }
+  return { ok: true }
+}
+
+function condorWidth(legs) {
+  const longCall = legs.find((leg) => leg.action === 'buy' && leg.type === 'call')
+  const shortCall = legs.find((leg) => leg.action === 'sell' && leg.type === 'call')
+  const longPut = legs.find((leg) => leg.action === 'buy' && leg.type === 'put')
+  const shortPut = legs.find((leg) => leg.action === 'sell' && leg.type === 'put')
+  return Math.max(longCall.strike - shortCall.strike, shortPut.strike - longPut.strike)
+}
+
+export function unitEconomics(structure, legs) {
+  let buy = 0
+  let sell = 0
+  for (const leg of legs) {
+    if (leg.action === 'buy') buy += leg.ask
+    else sell += leg.bid
+  }
+  if (structure === 'iron-condor') {
+    const credit = sell - buy
+    const maxLoss = condorWidth(legs) - credit
+    return { risk: maxLoss, netPremium: credit }
+  }
+  const debit = buy - sell
+  return { risk: debit, netPremium: -debit }
+}
+
+export function sizeContracts({ structure, legs, percent, collateral }) {
+  const budget = Number(collateral) * (Number(percent) / 100)
+  if (!(budget > 0)) return { qty: 0, reason: 'No collateral is available.' }
+  const unit = unitEconomics(structure, legs)
+  if (!(unit.risk > 0)) return { qty: 0, reason: 'The spread has no price.' }
+  const qty = Math.floor(budget / unit.risk)
+  if (qty < 1) return { qty: 0, reason: 'Collateral cannot buy one contract.' }
+  return { qty, risk: unit.risk, netPremium: unit.netPremium }
+}
+
+export function snapshotSpan(snapshots) {
+  const times = (snapshots || []).map((row) => num(row && row.ts)).filter((ts) => ts != null)
+  if (!times.length) return null
+  return { earliest: Math.min(...times), latest: Math.max(...times) }
+}
+
+export function spanCoversBuyWindow(span, buyDeltaDays) {
+  if (!span) return false
+  return span.latest - span.earliest >= buyDeltaDays * DAY_SECONDS
+}
+
+export function snapshotAt(snapshots, tsSec) {
+  let found = null
+  for (const row of snapshots || []) {
+    const ts = num(row && row.ts)
+    if (ts != null && ts <= tsSec) found = row
+    else if (ts != null && ts > tsSec) break
+  }
+  return found
+}
+
+/** Favourable close sells longs at or above fair and buys shorts back at or below fair. */
+export function closeIsFavourable(legs) {
+  for (const leg of legs) {
+    if (leg.modelPrice == null || leg.bid == null || leg.ask == null) return false
+    if (leg.action === 'buy' && !(leg.bid >= leg.modelPrice)) return false
+    if (leg.action === 'sell' && !(leg.ask <= leg.modelPrice)) return false
+  }
+  return true
+}
+
+export function underlyingExit(position, bar) {
+  if (!position || (position.side !== 'long' && position.side !== 'short')) return null
+  const open = bar && (bar.open != null ? bar.open : bar.close)
+  if (!(open > 0)) return null
+  const hits = []
+  if (position.side === 'long') {
+    if (position.invalidation != null && bar.low != null && bar.low <= position.invalidation) hits.push(['invalidation', position.invalidation])
+    if (position.target != null && bar.high != null && bar.high >= position.target) hits.push(['target', position.target])
+  } else {
+    if (position.invalidation != null && bar.high != null && bar.high >= position.invalidation) hits.push(['invalidation', position.invalidation])
+    if (position.target != null && bar.low != null && bar.low <= position.target) hits.push(['target', position.target])
+  }
+  if (!hits.length) return null
+  hits.sort((a, b) => Math.abs(open - a[1]) - Math.abs(open - b[1]))
+  return hits[0][0]
+}
+
+/**
+ * Calendar exit. The sell day closes only at a favourable quote.
+ * The next UTC day closes at the market.
+ */
+export function calendarExit(position, nowSec, favourable) {
+  const opened = utcDayStart(position.openedAtSec)
+  const sellDay = opened + position.sellDeltaDays * DAY_SECONDS
+  const forceDay = sellDay + DAY_SECONDS
+  const today = utcDayStart(nowSec)
+  if (today >= forceDay) return 'force-exit'
+  if (today >= sellDay && favourable) return 'sell-delta'
+  return null
+}

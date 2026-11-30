@@ -1,0 +1,492 @@
+/*
+ * trade-bot-derive-analysis-options
+ *
+ * One tool, derive_options_decision. A clear analysis with an invalidation
+ * and a target becomes a bull call or a bear put. Only chart_patterns may
+ * open an iron condor, a long straddle, or a long strangle.
+ * The plugin never signs and does not check instant auto-broadcast.
+ */
+
+import { fallbackChain, priceSnapshotChain, realizedVol } from './price.js'
+import { tryOpen, walkBacktest } from './backtest.js'
+import {
+  positionStateFile,
+  readPositionState,
+  readSnapshots,
+  userFolderFromEntrypoint,
+  writePositionState,
+} from './store.js'
+import {
+  ANALYSIS_TYPES,
+  DAY_SECONDS,
+  PAPER_COLLATERAL,
+  calendarExit,
+  closeIsFavourable,
+  competitionAllows,
+  episodeKey,
+  num,
+  parseModel,
+  routeStructure,
+  underlyingExit,
+  utcDayStart,
+} from './select.js'
+
+const ANALYSIS_LOAD = {
+  trend_structure: ['chart/analysis/analyze-tools.js', 'analyzeTrendStructure', 'analyze_trend_structure'],
+  elliott_waves: ['chart/analysis/elliott-waves-analyze-tools.js', 'analyzeElliottWavesTool', 'analyze_elliott_waves'],
+  key_levels: ['chart/analysis/analyze-tools.js', 'analyzeKeyLevels', 'analyze_key_levels'],
+  key_level_fibonacci: ['chart/analysis/analyze-tools.js', 'analyzeKeyLevelFibonacci', 'analyze_key_level_fibonacci'],
+  divergence: ['chart/analysis/divergence-analyze-tools.js', 'analyzeDivergence', 'analyze_divergence'],
+  range_volatility: ['chart/analysis/analyze-tools.js', 'analyzeRangeVolatility', 'analyze_range_volatility'],
+  bollinger_bands: ['chart/analysis/bollinger-analyze-tools.js', 'analyzeBollingerBands', 'analyze_bollinger_bands'],
+  donchian_breakout: ['chart/analysis/donchian-analyze-tools.js', 'analyzeDonchianBreakout', 'analyze_donchian_breakout'],
+  supertrend: ['chart/analysis/supertrend-analyze-tools.js', 'analyzeSupertrend', 'analyze_supertrend'],
+  ichimoku: ['chart/analysis/ichimoku-analyze-tools.js', 'analyzeIchimoku', 'analyze_ichimoku'],
+  z_score: ['chart/analysis/z-score-analyze-tools.js', 'analyzeZScore', 'analyze_z_score'],
+  moving_averages: ['chart/analysis/moving-averages-analyze-tools.js', 'analyzeMovingAverages', 'analyze_moving_averages'],
+  chart_patterns: ['chart/analysis/chart-patterns-tools.js', 'analyzeChartPatterns', 'analyze_chart_patterns'],
+  momentum: ['chart/analysis/analyze-tools.js', 'analyzeMomentum', 'analyze_momentum'],
+  candlestick_patterns: ['chart/analysis/candlestick-patterns-tools.js', 'analyzeCandlestickPatterns', 'analyze_candlestick_patterns'],
+}
+
+const INTERVALS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d', '1w']
+
+const INTERVAL_HOURS = {
+  '1m': 1 / 60,
+  '5m': 5 / 60,
+  '15m': 15 / 60,
+  '30m': 0.5,
+  '1h': 1,
+  '4h': 4,
+  '1d': 24,
+  '1w': 168,
+}
+
+const loaders = new Map()
+
+function isAddress(value) {
+  return typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test(value.trim())
+}
+
+function asBool(value) {
+  return value === true || value === 'true' || value === 1 || value === '1'
+}
+
+function candleRows(candles) {
+  return (candles || []).map((bar) => ({
+    timestampMs: num(bar.timestampMs ?? bar.t ?? bar.time),
+    open: num(bar.open ?? bar.o),
+    high: num(bar.high ?? bar.h),
+    low: num(bar.low ?? bar.l),
+    close: num(bar.close ?? bar.c),
+  })).filter((bar) => bar.close != null && bar.high != null && bar.low != null)
+}
+
+function lookbackDays(interval, candleCount) {
+  const hours = INTERVAL_HOURS[interval] || 4
+  return Math.max(1, Math.ceil((candleCount * hours) / 24) + 1)
+}
+
+function unrecognizedKeys(reason) {
+  const text = String(reason || '')
+  if (!/unrecognized key/i.test(text)) return []
+  return [...text.matchAll(/['"]([A-Za-z_][A-Za-z0-9_]*)['"]/g)].map((match) => match[1])
+}
+
+async function loadAnalysis(pi, analysisType) {
+  if (loaders.has(analysisType)) return loaders.get(analysisType)
+  const [specifier, exportName, toolName] = ANALYSIS_LOAD[analysisType]
+  const mod = await pi.importMarket(specifier)
+  const fn = mod[exportName]
+  if (typeof fn !== 'function') throw new Error(`Market module ${specifier} has no ${exportName}.`)
+  const loaded = { fn, toolName }
+  loaders.set(analysisType, loaded)
+  return loaded
+}
+
+async function runAnalysis(pi, ideas, analysisType, candles, settings) {
+  const loaded = await loadAnalysis(pi, analysisType)
+  const rows = candleRows(candles)
+  const input = {
+    toolResult: { ohlcv: { candles } },
+    rows,
+    allowRowsOnly: true,
+    mergeLive: false,
+    ...(settings && typeof settings === 'object' ? settings : {}),
+  }
+  let result = await loaded.fn(input)
+  for (let attempt = 0; attempt < 8 && result && result.ok === false; attempt += 1) {
+    const keys = unrecognizedKeys(result.reason)
+    if (keys.length === 0) break
+    for (const key of keys) delete input[key]
+    result = await loaded.fn(input)
+  }
+  if (!result || result.ok === false) {
+    return { error: result && result.reason ? result.reason : 'Analysis failed.' }
+  }
+  const analysis = result.data && result.data.analysis ? result.data.analysis : result.data
+  const idea = ideas.tradeIdeaFromAnalyzeOutput(loaded.toolName, analysis, {
+    symbol: analysisType,
+    protocolId: 'derive',
+  })
+  return { idea, analysis }
+}
+
+function periodsPerYear(interval) {
+  const hours = INTERVAL_HOURS[interval] || 4
+  return (365.25 * 24) / hours
+}
+
+function decisionChain(snapshots, model, underlying, spot, nowSec, buyDeltaDays, closes, interval) {
+  const latest = snapshots && snapshots.length ? snapshots[snapshots.length - 1] : null
+  if (latest) {
+    const pick = latest.tickers || []
+    const expiries = [...new Set(pick.map((row) => num(row.expiry)).filter((expiry) => expiry != null))]
+    if (expiries.length) {
+      return { snapshot: latest, priceSource: 'snapshot', sourceNote: 'stored snapshot' }
+    }
+  }
+  const vol = realizedVol(closes, periodsPerYear(interval))
+  if (!(vol > 0) || !(spot > 0)) return { error: 'No stored snapshot and no realized vol for a Black-Scholes fallback.' }
+  const expiry = utcDayStart(nowSec) + buyDeltaDays * DAY_SECONDS + 8 * 3600
+  const fallback = fallbackChain({ underlying, spot, nowSec, expiry, vol })
+  return {
+    snapshot: { ts: nowSec, venue: 'derive', underlying, tickers: fallback.rows, spot },
+    pricedRows: fallback.rows,
+    priceSource: 'black-scholes-fallback',
+    sourceNote: 'Black-Scholes fallback',
+  }
+}
+
+function optionList(legs, quantity, priceOf) {
+  return legs.filter((leg) => priceOf(leg) != null).map((leg) => ({
+    instrumentName: leg.instrumentName,
+    type: leg.type,
+    strike: leg.strike,
+    expiry: leg.expiry,
+    quantity,
+    price: Number(priceOf(leg).toFixed(6)),
+  }))
+}
+
+function payloadFor(action, built, quantity) {
+  const legs = built.legs.map((leg) => ({
+    instrumentName: leg.instrumentName,
+    direction: action === 'close' ? (leg.action === 'buy' ? 'sell' : 'buy') : leg.action,
+    amount: String(quantity),
+    limitPrice: String(action === 'close'
+      ? (leg.action === 'buy' ? leg.bid : leg.ask)
+      : (leg.action === 'buy' ? leg.ask : leg.bid)),
+  }))
+  return {
+    kind: 'derive-spread',
+    action,
+    structure: built.structure,
+    legs,
+  }
+}
+
+async function readLiveCollateral(derive, wallet) {
+  let subs
+  try {
+    subs = await derive.deriveFetchSubaccountsSummary({ wallet })
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) }
+  }
+  const subaccountId = Array.isArray(subs && subs.subaccounts) ? subs.subaccounts[0] : null
+  if (!subaccountId) return { error: 'No Derive subaccount, so collateral cannot be read.' }
+  try {
+    const desk = await derive.deriveFetchAccountDeskSummary({ wallet, subaccountId })
+    const free = num(desk && desk.margin && desk.margin.freeOnEquity)
+    return { collateral: free != null ? free : 0, subaccountId }
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+export default async function plugin(pi) {
+  const derive = await pi.importDefi('protocols/evm/derive')
+  const ideas = await pi.importMarket('trade-ideas')
+  const ohlcv = await pi.importMarket('ohlcv')
+  const stateFile = positionStateFile(import.meta.url)
+  const userFolder = userFolderFromEntrypoint(import.meta.url)
+
+  pi.registerTool({
+    name: 'derive_options_decision',
+    description: 'Decide a Derive option spread from a market name and one technical-analysis type. A side with an invalidation and a target becomes a bull call or a bear put. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live returns an unsigned spread. Does not sign and does not draw a chart.',
+    parameters: {
+      asset: { type: 'string', description: 'Derive underlying, such as ETH or NVDA. A contract address is rejected.' },
+      interval: { type: 'string', description: 'Candle interval. Derive candles: 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w.' },
+      candleCount: { type: 'number', description: 'Number of candles to keep. At least 2.' },
+      analysisType: { type: 'string', description: 'Library analysis id, underscores.' },
+      mode: { type: 'string', description: 'dry-run, backtest, or live. Default dry-run.' },
+      competition: { type: 'boolean', description: 'When true, only RWA underlyings and absolute delta 0.10 to 0.60.' },
+      buyDeltaDays: { type: 'number', description: 'Expiry is the listed date this many UTC days from today. Both legs share it.' },
+      sellDeltaDays: { type: 'number', description: 'Close on this many UTC days after entry. Must be below buyDeltaDays.' },
+      model: { type: 'string', description: 'Black-Scholes, Binomial, or Heston. Default Black-Scholes.' },
+      percent: { type: 'number', description: 'Percent of Derive collateral the structure may use. Default 50.' },
+      analysisSettings: { type: 'object', description: 'Desk settings passed in by the caller. This plugin does not read trade-desk.yaml.' },
+      keygen: { type: 'string', description: 'KeyGen id for a live collateral read. Omit it for the preferred KeyGen.' },
+      initialBalanceUsdc: { type: 'string', description: 'Paper collateral for dry-run and backtest. Default 1000.' },
+    },
+    async execute(args) {
+      const asset = String(args.asset || args.market || '').trim()
+      if (!asset) return { error: 'Pass a market name, such as ETH or NVDA.' }
+      if (isAddress(asset)) return { error: 'A contract address is rejected. Pass the market name, such as ETH or NVDA.' }
+      const interval = String(args.interval || '4h')
+      if (!INTERVALS.includes(interval)) {
+        return { error: `interval must be one Derive can chart: ${INTERVALS.join(', ')}.` }
+      }
+      const candleCount = Math.floor(Number(args.candleCount))
+      if (!Number.isFinite(candleCount) || candleCount < 2) return { error: 'candleCount must be a number of candles.' }
+      const analysisType = String(args.analysisType || '')
+      if (!ANALYSIS_TYPES.includes(analysisType)) {
+        return { error: `analysisType must be one of: ${ANALYSIS_TYPES.join(', ')}.` }
+      }
+      const mode = String(args.mode || 'dry-run')
+      if (mode !== 'dry-run' && mode !== 'backtest' && mode !== 'live') {
+        return { error: 'mode must be dry-run, backtest, or live.' }
+      }
+      const buyDeltaDays = Math.floor(Number(args.buyDeltaDays))
+      const sellDeltaDays = Math.floor(Number(args.sellDeltaDays))
+      if (!Number.isInteger(buyDeltaDays) || buyDeltaDays < 1) return { error: 'buyDeltaDays must be a whole number of at least 1.' }
+      if (!Number.isInteger(sellDeltaDays) || sellDeltaDays < 0) return { error: 'sellDeltaDays must be a whole number of at least 0.' }
+      if (!(sellDeltaDays < buyDeltaDays)) return { error: 'sellDeltaDays must be below buyDeltaDays.' }
+      const parsedModel = parseModel(args.model)
+      if (parsedModel.error) return { error: parsedModel.error }
+      const competition = asBool(args.competition)
+      const market = asset.toUpperCase()
+      if (competition && !competitionAllows(market)) {
+        return { error: `competition only trades ${['NVDA', 'US100', 'US500', 'WTI', 'ANT', 'GOLD', 'XAU'].join(', ')}.` }
+      }
+      const percent = Number(args.percent) > 0 ? Number(args.percent) : 50
+      const settings = args.analysisSettings && typeof args.analysisSettings === 'object' ? { ...args.analysisSettings } : {}
+      let candles
+      try {
+        const fetched = await derive.deriveFetchOhlcvSummary({
+          currency: market,
+          marketKind: 'index',
+          interval,
+          lookbackDays: lookbackDays(interval, candleCount),
+        })
+        const extracted = typeof ohlcv.extractOhlcvBarsFromUnknown === 'function'
+          ? ohlcv.extractOhlcvBarsFromUnknown(fetched)
+          : null
+        const raw = Array.isArray(extracted) && extracted.length
+          ? extracted
+          : (fetched && fetched.ohlcv && fetched.ohlcv.candles)
+        candles = candleRows(raw).slice(-candleCount)
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) }
+      }
+      if (candles.length < candleCount) {
+        return { error: `Derive returned ${candles.length} candles; candleCount is ${candleCount}.` }
+      }
+      const snapshots = readSnapshots(userFolder, market)
+      if (mode === 'backtest') {
+        if (!snapshots) return { error: 'Backtest needs stored Derive snapshots, and the options database is missing.' }
+        const result = await walkBacktest({
+          snapshots,
+          candles,
+          buyDeltaDays,
+          sellDeltaDays,
+          percent,
+          model: parsedModel.model,
+          competition,
+          analysisType,
+          underlying: market,
+          initialBalanceUsdc: args.initialBalanceUsdc || String(PAPER_COLLATERAL),
+          analysisAt: async (_index, slice) => runAnalysis(pi, ideas, analysisType, slice, settings),
+        })
+        if (result.error) return { error: result.error, span: result.span, market, analysisType }
+        return { ...result, market, analysisType, competition }
+      }
+
+      const state = await readPositionState(stateFile)
+      const book = state[market] && typeof state[market] === 'object' ? state[market] : {}
+      const last = candles[candles.length - 1]
+      const spot = num(last.close)
+      const nowSec = last.timestampMs != null ? last.timestampMs / 1000 : Date.now() / 1000
+      let collateral = Number(args.initialBalanceUsdc) > 0 ? Number(args.initialBalanceUsdc) : PAPER_COLLATERAL
+      let subaccountId = null
+      if (mode === 'live') {
+        let wallet = ''
+        try {
+          if (args.keygen) {
+            const resolved = await pi.keyGenEthereumAddress(String(args.keygen))
+            wallet = resolved && resolved.address
+          } else if (typeof pi.preferredKeyGenAddress === 'function') {
+            wallet = pi.preferredKeyGenAddress()
+          }
+        } catch (err) {
+          return { error: err instanceof Error ? err.message : String(err) }
+        }
+        if (!wallet) return { decision: 'nothing', reason: 'Collateral cannot be read without a KeyGen address.' }
+        const account = await readLiveCollateral(derive, wallet)
+        if (account.error) return { decision: 'nothing', reason: account.error }
+        collateral = account.collateral
+        subaccountId = account.subaccountId
+      }
+
+      const chain = decisionChain(
+        snapshots,
+        parsedModel.model,
+        market,
+        spot,
+        nowSec,
+        buyDeltaDays,
+        candles.map((bar) => bar.close),
+        interval,
+      )
+      if (chain.error) return { error: chain.error }
+
+      if (book.open) {
+        const priced = chain.pricedRows
+          ? { rows: chain.pricedRows, source: chain.priceSource }
+          : priceSnapshotChain(chain.snapshot, parsedModel.model, book.open.expiry)
+        if (!priced.error) {
+          const liveLegs = book.open.legs.map((leg) => {
+            const quote = (priced.rows || []).find((row) => row.instrumentName === leg.instrumentName
+              || (row.type === leg.type && num(row.strike) === num(leg.strike) && num(row.expiry) === num(leg.expiry)))
+            return quote ? { ...leg, bid: num(quote.bid), ask: num(quote.ask), modelPrice: num(quote.modelPrice), side: quote.side } : { ...leg, bid: null, ask: null, modelPrice: null }
+          })
+          const level = underlyingExit({ ...book.open, ...liveBook(book.open) }, last)
+          const timed = calendarExit(book.open, nowSec, closeIsFavourable(liveLegs))
+          const reason = level || timed
+          if (reason) {
+            const closed = { ...book.open, legs: liveLegs }
+            const payload = payloadFor('close', closed, book.open.qty)
+            const next = { ...state, [market]: { ...book, open: null } }
+            await writePositionState(stateFile, next)
+            return {
+              mode,
+              market,
+              decision: 'close',
+              reason,
+              structure: book.open.structure,
+              model: parsedModel.model,
+              priceSource: priced.source || chain.priceSource,
+              payload,
+              subaccountId,
+            }
+          }
+        }
+        return {
+          mode,
+          market,
+          decision: 'nothing',
+          reason: 'An open spread is still held.',
+          structure: book.open.structure,
+          model: parsedModel.model,
+        }
+      }
+
+      const primary = await runAnalysis(pi, ideas, analysisType, candles, settings)
+      if (primary.error) return { error: primary.error }
+      const route = routeStructure({ analysisType, analysis: primary.analysis, idea: primary.idea, spot })
+      if (route.skip) {
+        if (book.consumedEpisode) {
+          await writePositionState(stateFile, { ...state, [market]: { ...book, consumedEpisode: null } })
+        }
+        return { mode, market, decision: 'nothing', reason: route.reason, model: parsedModel.model }
+      }
+      const key = episodeKey({ analysisType, pattern: route.pattern, side: route.side })
+      if (book.consumedEpisode === key) {
+        return { mode, market, decision: 'nothing', reason: 'This pattern episode was already traded.', model: parsedModel.model }
+      }
+      let opened = tryOpen({
+        route,
+        snapshot: chain.snapshot,
+        pricedRows: chain.pricedRows,
+        priceSource: chain.priceSource,
+        spot,
+        nowSec,
+        model: parsedModel.model,
+        competition,
+        percent,
+        collateral,
+        underlying: market,
+        buyDeltaDays,
+      })
+      if (opened.error && chain.priceSource === 'snapshot' && /not listed|No listed expiry|No call|No put|No higher|No lower|wings/i.test(opened.error)) {
+        const vol = realizedVol(candles.map((bar) => bar.close), periodsPerYear(interval))
+        if (vol > 0 && spot > 0) {
+          const expiry = utcDayStart(nowSec) + buyDeltaDays * DAY_SECONDS + 8 * 3600
+          const fallback = fallbackChain({ underlying: market, spot, nowSec, expiry, vol })
+          opened = tryOpen({
+            route,
+            snapshot: { ts: nowSec, tickers: fallback.rows },
+            pricedRows: fallback.rows,
+            priceSource: 'black-scholes-fallback',
+            spot,
+            nowSec,
+            model: 'black-scholes',
+            competition,
+            percent,
+            collateral,
+            underlying: market,
+            buyDeltaDays,
+          })
+        }
+      }
+      if (opened.error) {
+        return { mode, market, decision: 'nothing', reason: opened.error, model: parsedModel.model, priceSource: chain.priceSource }
+      }
+      if (!(collateral > 0)) {
+        return { mode, market, decision: 'nothing', reason: 'No collateral is available.', model: parsedModel.model }
+      }
+      const open = {
+        structure: opened.structure,
+        side: opened.side,
+        pattern: opened.pattern,
+        target: opened.target,
+        invalidation: opened.invalidation,
+        rangeLow: opened.rangeLow,
+        rangeHigh: opened.rangeHigh,
+        expiry: opened.expiry,
+        legs: opened.legs,
+        qty: opened.qty,
+        netPremium: opened.netPremium,
+        openedAtSec: nowSec,
+        sellDeltaDays,
+      }
+      await writePositionState(stateFile, { ...state, [market]: { open, consumedEpisode: key } })
+      const bought = optionList(opened.legs.filter((leg) => leg.action === 'buy'), opened.qty, (leg) => leg.ask)
+      const sold = optionList(opened.legs.filter((leg) => leg.action === 'sell'), opened.qty, (leg) => leg.bid)
+      return {
+        mode,
+        market,
+        decision: 'open',
+        reason: 'A new pattern episode is clear.',
+        structure: opened.structure,
+        side: opened.side,
+        target: opened.target,
+        invalidation: opened.invalidation,
+        rangeLow: opened.rangeLow,
+        rangeHigh: opened.rangeHigh,
+        pattern: opened.pattern,
+        qty: opened.qty,
+        netPremium: opened.netPremium,
+        bought,
+        sold,
+        model: parsedModel.model,
+        priceSource: opened.priceSource,
+        expiryShifted: opened.expiryShifted,
+        ...(mode === 'live' ? { payload: payloadFor('open', opened, opened.qty), subaccountId } : {}),
+      }
+    },
+  })
+}
+
+function liveBook(open) {
+  return {
+    side: open.side,
+    invalidation: open.invalidation,
+    target: open.target,
+  }
+}
+
+export {
+  ANALYSIS_TYPES,
+  INTERVALS,
+}

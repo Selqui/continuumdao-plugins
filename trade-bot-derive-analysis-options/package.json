@@ -1,0 +1,12 @@
+{
+  "name": "trade-bot-derive-analysis-options",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "dependencies": {
+    "@continuumdao/quantlib": "file:../lib/quantlib"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

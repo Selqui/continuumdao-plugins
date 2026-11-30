@@ -1,0 +1,284 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { blackScholesMerton, yearFraction } from '@continuumdao/quantlib'
+import { walkBacktest } from '../extension/backtest.js'
+import {
+  calendarExit,
+  episodeKey,
+  legsArePriced,
+  parseModel,
+  routeStructure,
+  selectLegs,
+  sizeContracts,
+  spanCoversBuyWindow,
+  snapshotSpan,
+} from '../extension/select.js'
+import { tryOpen } from '../extension/backtest.js'
+
+const expiry = Date.UTC(2026, 0, 20, 8) / 1000
+const now = Date.UTC(2026, 0, 10, 12) / 1000
+
+function contract(type, strike, extra) {
+  return {
+    instrumentName: `ETH-20260120-${strike}-${type === 'call' ? 'C' : 'P'}`,
+    type,
+    strike,
+    expiry,
+    bid: 1,
+    ask: 1,
+    modelPrice: 1,
+    side: 'inside',
+    delta: type === 'call' ? 0.4 : -0.4,
+    ...extra,
+  }
+}
+
+function chain() {
+  return [
+    contract('call', 105, { ask: 2, modelPrice: 3, side: 'cheap', delta: 0.45 }),
+    contract('call', 110, { bid: 1, ask: 1.2, modelPrice: 1, side: 'inside', delta: 0.3 }),
+    contract('call', 120, { bid: 0.4, ask: 0.5, modelPrice: 0.4, side: 'inside', delta: 0.15 }),
+    contract('put', 95, { ask: 2, modelPrice: 3, side: 'cheap', delta: -0.45 }),
+    contract('put', 90, { bid: 1, ask: 1.2, modelPrice: 1, side: 'inside', delta: -0.3 }),
+    contract('put', 80, { bid: 0.4, ask: 0.5, modelPrice: 0.4, side: 'inside', delta: -0.12 }),
+    contract('call', 100, { ask: 4, modelPrice: 5, side: 'cheap', delta: 0.5 }),
+    contract('put', 100, { ask: 4, modelPrice: 5, side: 'cheap', delta: -0.5 }),
+  ]
+}
+
+test('parseModel defaults to Black-Scholes', () => {
+  assert.equal(parseModel().model, 'black-scholes')
+  assert.equal(parseModel('Heston').model, 'heston')
+  assert.equal(parseModel('Binomial').model, 'binomial')
+  assert.ok(parseModel('svi').error)
+})
+
+test('bull call steps to the next strike when the target maps onto the long strike', () => {
+  const picked = selectLegs({ structure: 'bull-call', expiry, target: 105 }, chain(), 100)
+  assert.deepEqual(picked.legs.map((leg) => leg.strike), [105, 110])
+  assert.equal(picked.legs[0].action, 'buy')
+  assert.equal(picked.legs[1].action, 'sell')
+})
+
+test('bear put sells a lower strike than the long put', () => {
+  const picked = selectLegs({ structure: 'bear-put', expiry, target: 88 }, chain(), 100)
+  assert.deepEqual(picked.legs.map((leg) => leg.strike), [95, 90])
+})
+
+test('a missing target does nothing and a non-chart type never builds a condor', () => {
+  const missing = routeStructure({
+    analysisType: 'supertrend',
+    analysis: {},
+    idea: { status: 'clear', side: 'long', invalidation: { price: 90 } },
+    spot: 100,
+  })
+  assert.equal(missing.skip, true)
+  assert.match(missing.reason, /target/)
+  const trend = routeStructure({
+    analysisType: 'supertrend',
+    analysis: { patternName: 'channel' },
+    idea: { status: 'clear', side: 'long', target: { price: 120 }, invalidation: { price: 90 } },
+    spot: 100,
+  })
+  assert.equal(trend.structure, 'bull-call')
+})
+
+test('chart channel and symmetrical triangle route to condor and straddle', () => {
+  const condor = routeStructure({
+    analysisType: 'chart_patterns',
+    analysis: {
+      patternName: 'channel up',
+      keyLevels: [{ price: 90 }, { price: 110 }],
+    },
+    idea: {},
+    spot: 100,
+  })
+  assert.equal(condor.structure, 'iron-condor')
+  const triangle = routeStructure({
+    analysisType: 'chart_patterns',
+    analysis: { chartPatternTradeSetup: { patternId: 'symmetrical_triangle', patternName: 'Symmetrical triangle' } },
+    idea: {},
+    spot: 100,
+  })
+  assert.equal(triangle.structure, 'straddle')
+})
+
+test('a rich call refuses the pair', () => {
+  const legs = [
+    contract('call', 105, { action: 'buy', ask: 4, modelPrice: 3, side: 'rich' }),
+    contract('call', 110, { action: 'sell', bid: 1, modelPrice: 1, side: 'inside' }),
+  ]
+  const result = legsArePriced(legs)
+  assert.equal(result.ok, false)
+  assert.match(result.reason, /rich/)
+})
+
+test('competition drops a leg outside absolute delta 0.10 to 0.60', () => {
+  const rows = chain().map((row) => (row.strike === 120 ? { ...row, delta: 0.05 } : row))
+  const snapshot = { ts: now, tickers: rows }
+  const route = {
+    structure: 'bull-call',
+    side: 'long',
+    target: 120,
+    invalidation: 90,
+    pattern: null,
+  }
+  const opened = tryOpen({
+    route,
+    snapshot,
+    pricedRows: rows,
+    spot: 100,
+    nowSec: now,
+    model: 'black-scholes',
+    competition: true,
+    percent: 50,
+    collateral: 1000,
+    underlying: 'ETH',
+    buyDeltaDays: 10,
+  })
+  assert.deepEqual(opened.legs.map((leg) => leg.strike), [105, 110])
+})
+
+test('collateral that cannot buy one contract does not trade', () => {
+  const sized = sizeContracts({
+    structure: 'bull-call',
+    legs: [
+      { action: 'buy', type: 'call', strike: 105, ask: 10, bid: 9 },
+      { action: 'sell', type: 'call', strike: 110, ask: 2, bid: 1 },
+    ],
+    percent: 50,
+    collateral: 10,
+  })
+  assert.equal(sized.qty, 0)
+})
+
+test('straddle shares a strike and a refused straddle becomes a strangle', () => {
+  const straddle = selectLegs({ structure: 'straddle', expiry }, chain(), 100)
+  assert.equal(straddle.legs[0].strike, straddle.legs[1].strike)
+  assert.notEqual(straddle.legs[0].type, straddle.legs[1].type)
+  const richAtm = chain().map((row) => (row.strike === 100 ? { ...row, side: 'rich', ask: 9, modelPrice: 4 } : row))
+  const opened = tryOpen({
+    route: { structure: 'straddle', side: 'neutral', allowStrangle: true, pattern: 'symmetrical triangle' },
+    snapshot: { ts: now, tickers: richAtm },
+    pricedRows: richAtm,
+    spot: 100,
+    nowSec: now,
+    model: 'black-scholes',
+    competition: false,
+    percent: 50,
+    collateral: 1000,
+    underlying: 'ETH',
+    buyDeltaDays: 10,
+  })
+  assert.equal(opened.structure, 'strangle')
+  assert.notEqual(opened.legs[0].strike, opened.legs[1].strike)
+})
+
+test('sell day waits for a favourable quote and the next day closes anyway', () => {
+  const openedAtSec = Date.UTC(2026, 0, 10) / 1000
+  const position = { openedAtSec, sellDeltaDays: 2 }
+  assert.equal(calendarExit(position, openedAtSec + 2 * 86400, false), null)
+  assert.equal(calendarExit(position, openedAtSec + 2 * 86400, true), 'sell-delta')
+  assert.equal(calendarExit(position, openedAtSec + 3 * 86400, false), 'force-exit')
+})
+
+test('a backtest refuses a tape shorter than buy-delta-days', async () => {
+  const span = snapshotSpan([{ ts: 1_000 }, { ts: 1_000 + 86400 }])
+  assert.equal(spanCoversBuyWindow(span, 3), false)
+  const refused = await walkBacktest({
+    snapshots: [{ ts: 1_000, tickers: [] }, { ts: 1_000 + 86400, tickers: [] }],
+    candles: [],
+    buyDeltaDays: 3,
+    sellDeltaDays: 1,
+    percent: 50,
+    model: 'black-scholes',
+    analysisType: 'supertrend',
+    underlying: 'ETH',
+    analysisAt() { return { analysis: {}, idea: null } },
+  })
+  assert.match(refused.error, /3 days/)
+})
+
+test('an iron condor uses four different strikes', () => {
+  const picked = selectLegs({
+    structure: 'iron-condor',
+    expiry,
+    rangeLow: 90,
+    rangeHigh: 110,
+  }, chain(), 100)
+  assert.deepEqual(picked.legs.map((leg) => leg.strike), [80, 90, 110, 120])
+})
+
+test('a long pattern opens once and the ledger names the spread, the options, and the balance', async () => {
+  const day = Date.UTC(2026, 0, 10) / 1000
+  function tapeRow(type, strike, ts, quote) {
+    const time = yearFraction(ts, expiry)
+    const model = blackScholesMerton({ type, spot: 100, strike, vol: 0.2, time, rate: 0, dividend: 0 }).price
+    return {
+      instrumentName: `ETH-20260120-${strike}-${type === 'call' ? 'C' : 'P'}`,
+      type,
+      strike,
+      expiry,
+      index: 100,
+      forward: 100,
+      iv: 0.2,
+      mark: model,
+      delta: type === 'call' ? 0.4 : -0.4,
+      bid: quote === 'entry' ? (strike === 105 ? model * 0.8 : model) : (strike === 105 ? model + 1 : model * 0.5),
+      ask: quote === 'entry' ? (strike === 105 ? model * 0.9 : model * 1.1) : (strike === 105 ? model + 1.2 : model * 0.6),
+    }
+  }
+  function tape(ts, quote) {
+    return [tapeRow('call', 105, ts, quote), tapeRow('call', 110, ts, quote)]
+  }
+  const snapshots = [
+    { ts: day - 3 * 86400, spot: 100, tickers: tape(day - 3 * 86400, 'entry') },
+    { ts: day + 3600, spot: 100, tickers: tape(day + 3600, 'entry') },
+    { ts: day + 2 * 86400 + 3600, spot: 100, tickers: tape(day + 2 * 86400 + 3600, 'exit') },
+  ]
+  const candles = [0, 1, 2].map((index) => ({
+    timestampMs: (day + index * 86400 + 3600) * 1000,
+    open: 100,
+    high: index === 2 ? 112 : 101,
+    low: 99,
+    close: 100,
+  }))
+  const idea = { status: 'clear', side: 'long', target: { price: 110 }, invalidation: { price: 90 } }
+  const result = await walkBacktest({
+    snapshots,
+    candles,
+    buyDeltaDays: 2,
+    sellDeltaDays: 1,
+    percent: 50,
+    model: 'black-scholes',
+    competition: false,
+    analysisType: 'supertrend',
+    underlying: 'ETH',
+    initialBalanceUsdc: 1000,
+    startIndex: 0,
+    analysisAt() {
+      return { analysis: {}, idea }
+    },
+  })
+  assert.equal(result.error, undefined)
+  const opened = result.ledger.filter((row) => row.status === 'opened')
+  const closed = result.ledger.filter((row) => row.status === 'closed')
+  assert.equal(opened.length, 1)
+  assert.equal(closed.length, 1)
+  assert.equal(opened[0].structure, 'bull-call')
+  assert.equal(opened[0].candle, 1)
+  assert.equal(opened[0].target, 110)
+  assert.equal(opened[0].invalidation, 90)
+  assert.equal(opened[0].bought.length, 1)
+  assert.equal(opened[0].sold.length, 1)
+  assert.equal(opened[0].bought[0].strike, 105)
+  assert.equal(opened[0].sold[0].strike, 110)
+  assert.equal(opened[0].pnl, 0)
+  assert.equal(opened[0].balanceUsdc, 1000)
+  assert.equal(closed[0].reason, 'target')
+  assert.equal(closed[0].sold[0].type, 'call')
+  assert.equal(closed[0].bought[0].strike, 110)
+  assert.ok(closed[0].pnl !== 0)
+  assert.notEqual(closed[0].balanceUsdc, 1000)
+  assert.equal(episodeKey({ analysisType: 'supertrend', pattern: null, side: 'long' }), 'supertrend||long')
+})
