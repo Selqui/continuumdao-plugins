@@ -1,6 +1,6 @@
 # trade-bot-derive-analysis-options
 
-Decides a Derive option spread from a market name, a candle window, and one technical analysis. A clear long or short idea that also has an invalidation price and a target price becomes a bull call or a bear put. When the analysis is `chart_patterns`, a channel can become an iron condor, and a symmetrical triangle can become a long straddle or a long strangle.
+Decides Derive option spreads from one or more market names, a candle window, and one technical analysis. The underlyings run one after another, in the order written. A clear long or short idea that also has an invalidation price and a target price becomes a bull call or a bear put. When the analysis is `chart_patterns`, a channel can become an iron condor, and a symmetrical triangle can become a long straddle or a long strangle. Each underlying can hold one open entry for each chart pattern.
 
 Dry-run and backtest use a paper balance of 1000 USDC. Live reads the Derive collateral on the selected KeyGen and returns an unsigned order for each leg. The plugin does not sign those orders.
 
@@ -9,10 +9,10 @@ Fair value is the selected model's price of the stored Derive snapshot. Dry-run 
 Chat command:
 
 ```text
-/trade-bot-derive-analysis-options <market> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [keygen <KeyGen id>]
+/trade-bot-derive-analysis-options <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [keygen <KeyGen id>]
 ```
 
-The first four words are the market, the interval, the candle count, and the analysis. The rest may follow in any order. `buy-delta-days` and `sell-delta-days` are required.
+The first word is one market, or several markets separated by commas. Then come the interval, the candle count, and the analysis. The rest may follow in any order. `buy-delta-days` and `sell-delta-days` are required.
 
 ## How a run decides
 
@@ -34,15 +34,15 @@ flowchart TD
   budget -->|yes| order[Unsigned legs or paper fill]
 ```
 
-The plugin loads the Derive index candles for the named market, runs the one analysis over that window, and turns the result into a Trade Idea. Only `chart_patterns` can leave the vertical path. A channel, range, or rectangle with spot strictly inside the bounds is an iron condor. A symmetrical triangle is a long straddle, and a strangle when that straddle is refused. Every other pattern, and every other analysis type, needs a side plus both prices. A missing invalidation or a missing target is named in the result, and nothing is opened.
+The plugin loads the Derive index candles for each named market, in order, runs the one analysis over that window, and turns the result into a Trade Idea. Only `chart_patterns` can leave the vertical path. A channel, range, or rectangle with spot strictly inside the bounds is an iron condor. A symmetrical triangle is a long straddle, and a strangle when that straddle is refused. Every other pattern, and every other analysis type, needs a side plus both prices. A missing invalidation or a missing target is named in the result, and nothing is opened for that pattern.
 
 The chosen legs are then priced. A buy is taken when the ask is at or below fair. A sell is taken when the bid is at or above fair. A rich call refuses the whole structure. Size is a percent of collateral. Fewer than one contract means the run does nothing.
 
-One underlying holds one structure. The same analysis type, pattern name, and side is one episode and is bought once, including after that structure has closed. A different signal, or a bar with no structure, ends the episode. The next signal may buy once, and only when the book is flat.
+Each underlying can hold one open entry per chart pattern, so a channel and a triangle can both be open on ETH while BTC is decided next. A second entry for the same chart pattern does nothing. A non-chart analysis, such as supertrend, has one entry of its own on that underlying. The same analysis type, pattern name, and side is bought once, including after that entry has closed. A bar with no structure ends that episode. The next signal for a free pattern may buy once.
 
 ## Arguments
 
-- `market` — the Derive underlying, such as `ETH` or `NVDA`. A `0x` contract address is rejected. The candles are the Derive index for that name.
+- `market` — one or more Derive underlyings, comma-separated, such as `ETH` or `ETH,BTC,NVDA`. They are analysed in that order. A `0x` contract address is rejected. The candles are the Derive index for each name.
 - `interval` — `1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `1d`, or `1w`. These are the intervals Derive charts.
 - `candles` — how many candles to analyse. An integer of at least 2. The newest candles in the fetched window are kept.
 - `analysisType` — one analysis. The fifteen ids are listed below.
@@ -106,31 +106,39 @@ The preferred source is the newest Derive snapshot in `user_folder/data/database
 
 A structure is refused when any call leg is rich. A buy is taken only when the ask is at or below fair. A sell is taken only when the bid is at or above fair. One refused leg refuses the structure. A rich short put on an iron condor is allowed, because that leg is a sale and its bid is above fair.
 
-Collateral is the budget. Dry-run and backtest use 1000 USDC of paper collateral. Live reads the free collateral on the Derive account. The default budget is half of that collateral. The contract count is the budget divided by the risk of one structure, rounded down. The risk of a debit structure is the net debit. The risk of an iron condor is the larger wing width minus the credit. A budget that cannot buy one contract, or collateral that cannot be read, leaves the book unchanged.
+Collateral is the budget. Dry-run and backtest use 1000 USDC of paper collateral. On a dry-run the underlyings share that balance, and each new entry is sized from what is still free. Each backtest tape starts again from 1000 USDC. Live reads the free collateral on the Derive account once, then spends it in underlying order. The default budget is half of the collateral still free. The contract count is the budget divided by the risk of one structure, rounded down. The risk of a debit structure is the net debit. The risk of an iron condor is the larger wing width minus the credit. A budget that cannot buy one contract, or collateral that cannot be read, leaves that entry unchanged.
 
-The open structure is stored in `.position-state.json` in the plugin directory on the node. On the sell day the close still has to be favourable: long legs sold at a bid at or above fair, short legs bought back at an ask at or below fair. When that day cannot close, the next UTC day closes at the market. An invalidation or a target touch closes at the market on the run that sees it.
+Open entries are stored in `.position-state.json` in the plugin directory on the node, one slot per chart pattern on each underlying. On the sell day the close still has to be favourable: long legs sold at a bid at or above fair, short legs bought back at an ask at or below fair. When that day cannot close, the next UTC day closes at the market. An invalidation or a target touch closes at the market on the run that sees it.
 
 ## Modes
 
 **Dry-run** is the default. It prices the idea, writes the paper structure when one qualifies, and returns the legs and the limit prices. It does not return an order payload.
 
-**Backtest** replays stored Derive snapshots for this underlying. It reads the earliest and latest snapshot times. When that span is shorter than `buy-delta-days`, or the database is missing, the tool returns that reason and does not walk the candles. It does not invent Black-Scholes quotes for gaps. A candle with no snapshot yet, or a structure whose strikes are absent from that snapshot, is skipped and counted. Buys pay the stored ask. Sells receive the stored bid. A Heston backtest refits the selected expiry on each snapshot and is allowed to run longer than a cron job. The walk finishes the stored span.
+**Backtest** replays stored Derive snapshots for each underlying, one tape after another. Each tape starts from the same paper collateral. It reads the earliest and latest snapshot times. When that span is shorter than `buy-delta-days`, or the database is missing, that underlying returns the reason and is not walked. It does not invent Black-Scholes quotes for gaps. A candle with no snapshot yet, or a structure whose strikes are absent from that snapshot, is skipped and counted. Buys pay the stored ask. Sells receive the stored bid. A Heston backtest refits the selected expiry on each snapshot and is allowed to run longer than a cron job. The walk finishes the stored span. Different chart patterns on the same tape can be open together.
 
 The ledger follows the perpetual bot. `candle` is 1-based, and 1 is the oldest candle. Each row names the structure (`bull-call`, `bear-put`, `iron-condor`, `straddle`, or `strangle`), the side, the target and invalidation or the channel bounds, the options bought, the options sold, the reason, the profit or loss, and the balance. An opened row reserves the risk and keeps the balance at equity. A closed row returns the reserve and applies the realised premium. A final `open` row is the structure still held, marked to the last snapshot, with the reserved collateral still unrealised. Paper collateral starts at 1000 USDC. `skipped` counts the bars that did not open, and why.
 
-**Live** reads real collateral. A trade returns `payload` with `kind` `derive-spread`, one order per leg: instrument, buy or sell, limit price, and size. Each leg is sent with `ctm_derive_build_place_order_multisign`, in that order, and the next leg waits until the previous request is broadcast. The plugin does not sign.
+**Live** reads real collateral once, then spends it across the underlyings in order. Each open or close is an action with `payload` of `kind` `derive-spread`, one order per leg: instrument, buy or sell, limit price, and size. Each leg is sent with `ctm_derive_build_place_order_multisign`, in that order, and the next leg waits until the previous request is broadcast. One underlying's actions finish before the next underlying starts. The plugin does not sign.
+
+The tool returns `results`, one object per underlying, in the order given. A failure on one underlying is that result's `error`. The later underlyings still run.
 
 Before the decision, the catalog server `options-analysis` is loaded. Pricing still runs inside the plugin, using the same quantlib code that server uses. If that server cannot be loaded, the agent stops and does not call the decision.
 
 ## Examples
 
-A dry-run is the default. This reads 200 four-hour ETH candles with supertrend, targets the listed expiry about 14 days out, and plans to close seven days after entry:
+A dry-run is the default. This reads ETH, then BTC, each on 200 four-hour candles with supertrend, targets the listed expiry about 14 days out, and plans to close seven days after entry. The second market is sized from the collateral left after the first:
+
+```text
+/trade-bot-derive-analysis-options ETH,BTC 4h 200 supertrend buy-delta-days 14 sell-delta-days 7
+```
+
+One market is the same command with a single name. This reads 200 four-hour ETH candles:
 
 ```text
 /trade-bot-derive-analysis-options ETH 4h 200 supertrend buy-delta-days 14 sell-delta-days 7
 ```
 
-A backtest replays chart patterns across the stored tape. A channel can open an iron condor. A symmetrical triangle can open a straddle or a strangle. The bare `25` is 25 percent of the 1000 USDC paper collateral:
+A backtest replays chart patterns across each stored tape. A channel can open an iron condor while a different pattern on that same underlying still has its own entry. The bare `25` is 25 percent of that tape's 1000 USDC paper collateral:
 
 ```text
 /trade-bot-derive-analysis-options BTC 1h 400 chart_patterns backtest buy-delta-days 21 sell-delta-days 10 25

@@ -7,6 +7,7 @@ import { priceSnapshotChain } from './price.js'
 import {
   calendarExit,
   closeIsFavourable,
+  entrySlot,
   episodeKey,
   legsArePriced,
   num,
@@ -119,8 +120,8 @@ export async function walkBacktest(input) {
   const start = Number.isInteger(input.startIndex) ? input.startIndex : Math.min(40, Math.max(10, Math.floor(rows.length / 5)))
   let cash = initial
   let reserved = 0
-  let position = null
-  let consumed = null
+  const positions = new Map()
+  const consumed = new Map()
   const ledger = []
   const balanceSeries = []
   const reasonCounts = new Map()
@@ -159,38 +160,40 @@ export async function walkBacktest(input) {
       balanceUsdc: money(equity(0)),
       bought: fills.bought,
       sold: fills.sold,
+      underlying: input.underlying,
       ...(built.pattern ? { pattern: built.pattern } : {}),
     })
   }
-  function pushClose(index, reason, bar, pnl) {
-    const quotes = position.quotes
-    const exitLegs = position.legs.map((leg) => {
+  function pushClose(index, reason, bar, pnl, held) {
+    const quotes = held.quotes
+    const exitLegs = held.legs.map((leg) => {
       const quote = quotes.get(legKey(leg))
       const price = leg.action === 'buy' ? quote.bid : quote.ask
-      return optionFill(leg, position.qty, price)
+      return optionFill(leg, held.qty, price)
     })
-    const bought = exitLegs.filter((_, i) => position.legs[i].action === 'sell')
-    const sold = exitLegs.filter((_, i) => position.legs[i].action === 'buy')
+    const bought = exitLegs.filter((_, i) => held.legs[i].action === 'sell')
+    const sold = exitLegs.filter((_, i) => held.legs[i].action === 'buy')
     ledger.push({
       status: 'closed',
       candle: candleNumber(index),
       reason,
-      structure: position.structure,
-      side: position.side,
-      target: position.target,
-      invalidation: position.invalidation,
-      rangeLow: position.rangeLow,
-      rangeHigh: position.rangeHigh,
-      entryTimeMs: position.entryTimeMs,
+      structure: held.structure,
+      side: held.side,
+      target: held.target,
+      invalidation: held.invalidation,
+      rangeLow: held.rangeLow,
+      rangeHigh: held.rangeHigh,
+      entryTimeMs: held.entryTimeMs,
       exitTimeMs: bar.timestampMs ?? null,
-      barsHeld: index - position.openedAt,
-      qty: position.qty,
+      barsHeld: index - held.openedAt,
+      qty: held.qty,
       netPremium: money(pnl),
       pnl: money(pnl),
       balanceUsdc: money(cash),
       bought,
       sold,
-      ...(position.pattern ? { pattern: position.pattern } : {}),
+      underlying: input.underlying,
+      ...(held.pattern ? { pattern: held.pattern } : {}),
     })
   }
   for (let i = start; i < rows.length; i += 1) {
@@ -199,133 +202,139 @@ export async function walkBacktest(input) {
     if (ts == null || ts < gate.span.earliest || ts > gate.span.latest) continue
     const snapshot = snapshotAt(input.snapshots, ts)
     walked += 1
-    const flatAtStart = !position
+    const flatAtStart = positions.size === 0
     if (!snapshot) {
       if (flatAtStart) noteSkip('No stored snapshot at this candle.')
       balanceSeries.push(money(equity(0)))
       continue
     }
-    let mark = 0
-    if (position) {
-      const chain = priceSnapshotChain(snapshot, input.model, position.expiry)
+    for (const [slot, held] of [...positions]) {
+      const chain = priceSnapshotChain(snapshot, input.model, held.expiry)
       if (chain.error) {
         noteSkip(chain.error)
+        continue
+      }
+      const live = refreshLegs(held.legs, chain.rows)
+      const quotes = quoteMap(live)
+      held.quotes = quotes
+      const level = underlyingExit(held, bar)
+      const favourable = closeIsFavourable(live)
+      const timed = calendarExit(held, ts, favourable)
+      const reason = level || timed
+      if (reason && closeCash(held.legs, held.qty, quotes) != null) {
+        const proceeds = closeCash(held.legs, held.qty, quotes)
+        const pnl = held.structure === 'iron-condor'
+          ? held.entryCredit + proceeds
+          : proceeds - held.debit
+        cash += held.reserved + pnl
+        reserved -= held.reserved
+        pushClose(i, reason, bar, pnl, held)
+        positions.delete(slot)
+      } else if (utcDayStart(ts) >= utcDayStart(held.openedAtSec) + held.sellDeltaDays * 86400 && !favourable) {
+        held.awaitingForce = true
+      }
+    }
+    const slice = rows.slice(0, i + 1)
+    const analyzed = await input.analysisAt(i, slice)
+    if (analyzed && analyzed.error) {
+      if (flatAtStart) noteAnalysis(analyzed.error)
+    } else if (analyzed) {
+      const spot = num(bar.close)
+      const route = routeStructure({
+        analysisType: input.analysisType,
+        analysis: analyzed.analysis,
+        idea: analyzed.idea,
+        spot,
+      })
+      if (route.skip) {
+        for (const [slot, key] of [...consumed]) {
+          if (key && !positions.has(slot)) consumed.delete(slot)
+        }
+        if (flatAtStart) noteSkip(route.reason)
       } else {
-        const live = refreshLegs(position.legs, chain.rows)
-        const quotes = quoteMap(live)
-        position.quotes = quotes
-        const level = underlyingExit(position, bar)
-        const favourable = closeIsFavourable(live)
-        const timed = calendarExit(position, ts, favourable)
-        const reason = level || timed
-        if (reason && closeCash(position.legs, position.qty, quotes) != null) {
-          const proceeds = closeCash(position.legs, position.qty, quotes)
-          const pnl = position.structure === 'iron-condor'
-            ? position.entryCredit + proceeds
-            : proceeds - position.debit
-          cash += reserved + pnl
-          reserved = 0
-          pushClose(i, reason, bar, pnl)
-          position = null
-        } else if (utcDayStart(ts) >= utcDayStart(position.openedAtSec) + position.sellDeltaDays * 86400 && !favourable) {
-          position.awaitingForce = true
-        }
-      }
-    }
-    if (!position) {
-      const slice = rows.slice(0, i + 1)
-      const analyzed = await input.analysisAt(i, slice)
-      if (analyzed && analyzed.error) {
-        if (flatAtStart) noteAnalysis(analyzed.error)
-      } else if (analyzed) {
-        const spot = num(bar.close)
-        const route = routeStructure({
+        const slot = entrySlot({ analysisType: input.analysisType, pattern: route.pattern })
+        const key = episodeKey({
           analysisType: input.analysisType,
-          analysis: analyzed.analysis,
-          idea: analyzed.idea,
-          spot,
+          pattern: route.pattern,
+          side: route.side,
         })
-        if (route.skip) {
-          if (consumed) consumed = null
-          if (flatAtStart) noteSkip(route.reason)
+        if (positions.has(slot)) {
+          noteSkip(input.analysisType === 'chart_patterns'
+            ? 'This chart pattern already has an entry.'
+            : 'This analysis already has an entry.')
+        } else if (consumed.get(slot) === key) {
+          noteSkip('This pattern episode was already traded.')
         } else {
-          const key = episodeKey({
-            analysisType: input.analysisType,
-            pattern: route.pattern,
-            side: route.side,
+          if (consumed.has(slot)) consumed.delete(slot)
+          const opened = tryOpen({
+            route,
+            snapshot,
+            spot,
+            nowSec: ts,
+            model: input.model,
+            competition: input.competition,
+            percent: input.percent,
+            collateral: cash,
+            underlying: input.underlying,
+            buyDeltaDays: input.buyDeltaDays,
           })
-          if (consumed === key) {
-            noteSkip('This pattern episode was already traded.')
-          } else if (consumed && consumed !== key) {
-            consumed = null
-          }
-          if (consumed !== key) {
-            const opened = tryOpen({
-              route,
-              snapshot,
-              spot,
-              nowSec: ts,
-              model: input.model,
-              competition: input.competition,
-              percent: input.percent,
-              collateral: cash,
-              underlying: input.underlying,
-              buyDeltaDays: input.buyDeltaDays,
+          if (opened.error) noteSkip(opened.error)
+          else {
+            const unit = opened.netPremium
+            const debit = opened.structure === 'iron-condor' ? 0 : -unit * opened.qty
+            const credit = opened.structure === 'iron-condor' ? unit * opened.qty : 0
+            const risk = opened.risk * opened.qty
+            reserved += risk
+            cash -= risk
+            positions.set(slot, {
+              ...opened,
+              qty: opened.qty,
+              debit,
+              entryCredit: credit,
+              reserved: risk,
+              openedAt: i,
+              openedAtSec: ts,
+              entryTimeMs: bar.timestampMs ?? null,
+              sellDeltaDays: input.sellDeltaDays,
+              expiry: opened.expiry,
+              quotes: quoteMap(opened.legs),
             })
-            if (opened.error) noteSkip(opened.error)
-            else {
-              const unit = opened.netPremium
-              const debit = opened.structure === 'iron-condor' ? 0 : -unit * opened.qty
-              const credit = opened.structure === 'iron-condor' ? unit * opened.qty : 0
-              const risk = opened.risk * opened.qty
-              reserved = risk
-              cash -= risk
-              position = {
-                ...opened,
-                qty: opened.qty,
-                debit,
-                entryCredit: credit,
-                openedAt: i,
-                openedAtSec: ts,
-                entryTimeMs: bar.timestampMs ?? null,
-                sellDeltaDays: input.sellDeltaDays,
-                expiry: opened.expiry,
-                quotes: quoteMap(opened.legs),
-              }
-              consumed = key
-              pushOpen(i, opened, bar)
-            }
+            consumed.set(slot, key)
+            pushOpen(i, opened, bar)
           }
         }
       }
     }
-    if (position && position.quotes) mark = markToMarket(position, position.quotes)
-    balanceSeries.push(money(equity(position ? mark : 0)))
+    let mark = 0
+    for (const held of positions.values()) {
+      if (held.quotes) mark += markToMarket(held, held.quotes)
+    }
+    balanceSeries.push(money(equity(mark)))
   }
-  if (position) {
-    const last = rows[rows.length - 1]
-    const mark = position.quotes ? markToMarket(position, position.quotes) : 0
-    const held = splitFills(position.legs, position.qty, (leg) => (leg.action === 'buy' ? leg.ask : leg.bid))
+  for (const held of positions.values()) {
+    const mark = held.quotes ? markToMarket(held, held.quotes) : 0
+    const still = splitFills(held.legs, held.qty, (leg) => (leg.action === 'buy' ? leg.ask : leg.bid))
     ledger.push({
       status: 'open',
       candle: rows.length,
       reason: null,
-      structure: position.structure,
-      side: position.side,
-      target: position.target,
-      invalidation: position.invalidation,
-      rangeLow: position.rangeLow,
-      rangeHigh: position.rangeHigh,
-      entryTimeMs: position.entryTimeMs,
+      structure: held.structure,
+      side: held.side,
+      target: held.target,
+      invalidation: held.invalidation,
+      rangeLow: held.rangeLow,
+      rangeHigh: held.rangeHigh,
+      entryTimeMs: held.entryTimeMs,
       exitTimeMs: null,
-      barsHeld: rows.length - 1 - position.openedAt,
-      qty: position.qty,
-      netPremium: money(position.netPremium * position.qty),
+      barsHeld: rows.length - 1 - held.openedAt,
+      qty: held.qty,
+      netPremium: money(held.netPremium * held.qty),
       pnl: money(mark),
       balanceUsdc: money(cash),
-      bought: held.bought,
-      sold: held.sold,
-      ...(position.pattern ? { pattern: position.pattern } : {}),
+      bought: still.bought,
+      sold: still.sold,
+      underlying: input.underlying,
+      ...(held.pattern ? { pattern: held.pattern } : {}),
     })
   }
   const finalBalance = balanceSeries.length ? balanceSeries[balanceSeries.length - 1] : initial

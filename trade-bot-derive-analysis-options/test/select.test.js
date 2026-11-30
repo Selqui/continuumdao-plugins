@@ -3,8 +3,11 @@ import test from 'node:test'
 import { blackScholesMerton, yearFraction } from '@continuumdao/quantlib'
 import { walkBacktest } from '../extension/backtest.js'
 import {
+  bookEntries,
   calendarExit,
+  entrySlot,
   episodeKey,
+  parseUnderlyings,
   legsArePriced,
   parseModel,
   routeStructure,
@@ -281,4 +284,77 @@ test('a long pattern opens once and the ledger names the spread, the options, an
   assert.ok(closed[0].pnl !== 0)
   assert.notEqual(closed[0].balanceUsdc, 1000)
   assert.equal(episodeKey({ analysisType: 'supertrend', pattern: null, side: 'long' }), 'supertrend||long')
+})
+
+test('underlyings keep the supplied order and a chart pattern has its own slot', () => {
+  assert.deepEqual(parseUnderlyings('eth, btc NVDA,eth'), ['ETH', 'BTC', 'NVDA'])
+  assert.deepEqual(parseUnderlyings(['sol', 'btc, ETH']), ['SOL', 'BTC', 'ETH'])
+  assert.equal(entrySlot({ analysisType: 'chart_patterns', pattern: 'Channel Up' }), 'chart:channel up')
+  assert.equal(entrySlot({ analysisType: 'chart_patterns', pattern: 'Symmetrical triangle' }), 'chart:symmetrical triangle')
+  assert.equal(entrySlot({ analysisType: 'supertrend', pattern: null }), 'analysis:supertrend')
+  const entries = bookEntries({
+    open: { analysisType: 'chart_patterns', pattern: 'Channel Up', structure: 'iron-condor' },
+    consumedEpisode: 'chart_patterns|Channel Up|neutral',
+  })
+  assert.equal(entries['chart:channel up'].open.structure, 'iron-condor')
+})
+
+test('two chart patterns on one underlying can both be open', async () => {
+  const day = Date.UTC(2026, 0, 10) / 1000
+  function tape(ts) {
+    return [105, 110].map((strike) => {
+      const time = yearFraction(ts, expiry)
+      const model = blackScholesMerton({ type: 'call', spot: 100, strike, vol: 0.2, time, rate: 0, dividend: 0 }).price
+      return {
+        instrumentName: `ETH-20260120-${strike}-C`,
+        type: 'call',
+        strike,
+        expiry,
+        index: 100,
+        forward: 100,
+        iv: 0.2,
+        mark: model,
+        delta: 0.4,
+        bid: strike === 105 ? model * 0.8 : model,
+        ask: strike === 105 ? model * 0.9 : model * 1.1,
+      }
+    })
+  }
+  const snapshots = [
+    { ts: day - 3 * 86400, spot: 100, tickers: tape(day - 3 * 86400) },
+    { ts: day + 3 * 3600, spot: 100, tickers: tape(day + 3 * 3600) },
+  ]
+  const candles = [1, 2, 3].map((hour) => ({
+    timestampMs: (day + hour * 3600) * 1000,
+    open: 100,
+    high: 101,
+    low: 99,
+    close: 100,
+  }))
+  const names = ['double bottom', 'double bottom', 'cup and handle']
+  const result = await walkBacktest({
+    snapshots,
+    candles,
+    buyDeltaDays: 2,
+    sellDeltaDays: 1,
+    percent: 50,
+    model: 'black-scholes',
+    competition: false,
+    analysisType: 'chart_patterns',
+    underlying: 'ETH',
+    initialBalanceUsdc: 1000,
+    startIndex: 0,
+    analysisAt(index) {
+      return {
+        analysis: { patternName: names[index] },
+        idea: { status: 'clear', side: 'long', target: { price: 110 }, invalidation: { price: 90 } },
+      }
+    },
+  })
+  const opened = result.ledger.filter((row) => row.status === 'opened')
+  const still = result.ledger.filter((row) => row.status === 'open')
+  assert.deepEqual(opened.map((row) => row.pattern), ['double bottom', 'cup and handle'])
+  assert.deepEqual(still.map((row) => row.pattern), ['double bottom', 'cup and handle'])
+  assert.equal(opened[0].underlying, 'ETH')
+  assert.equal(opened[1].underlying, 'ETH')
 })

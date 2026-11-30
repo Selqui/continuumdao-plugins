@@ -1,6 +1,6 @@
 ---
-description: Derive option spread from a market name and one analysis type
-argument-hint: <market> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [keygen <KeyGen id>]
+description: Derive option spreads for one or more markets and one analysis type
+argument-hint: <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [keygen <KeyGen id>]
 ---
 
 Load the `trade-bot-derive-analysis-options` skill, then call `derive_options_decision` once.
@@ -9,13 +9,13 @@ Load the catalog MCP server `options-analysis` with `agent_load_mcp_server` befo
 
 The plugin runs the analysis itself. Do not call an `analyze_` chart tool in this turn. Do not draw a chart from this result.
 
-- Market name: ${1:-}
+- Markets: ${1:-}
 - Candle interval: ${2:-4h}
 - Number of candles: ${3:-200}
 - Analysis type id: ${4:-}
 - Remainder: ${@:5}
 
-The market name is a Derive underlying such as `ETH` or `NVDA`. If it is empty, stop and ask. If it is a contract address, stop and ask for the market name.
+The first argument is one or more Derive underlyings, separated by commas, such as `ETH` or `ETH,BTC,NVDA`. Keep that order. Pass the list as `underlyings`. If it is empty, stop and ask. If any name is a contract address, stop and ask for the market name.
 
 The analysis type must be one of the fifteen ids in the skill. If it is empty, stop and ask which id to use.
 
@@ -31,6 +31,8 @@ Read the remainder from the left.
 - The word `competition` turns that switch on. Leave it off when the word is absent.
 - `keygen` takes the next token, the KeyGen id. Pass it as `keygen`. Omit it to use the preferred KeyGen for this chat.
 
-Only `live` may be followed by a multi-sign request, and only when the tool returns an unsigned payload. Each leg is one `ctm_derive_build_place_order_multisign` call, in the payload order. Wait until each request is broadcast before the next. The plugin does not sign. A result of do nothing is finished. Do not invent an order for it.
+The tool returns `results` in the same order as `underlyings`. Report each result before the next. A result with `error` is reported and the later results still stand.
 
-On a backtest, report `ledger` and `skipped`. Quote `candle`, the structure, `target` and `invalidation` or `rangeLow` and `rangeHigh`, every option bought, every option sold, `pnl`, and `balanceUsdc` on each row. If `analysisError` is set, quote it. Use the `reasons` counts as the explanation.
+Only `live` may be followed by a multi-sign request. Walk `results` in order. For each result, walk `actions` in order. Each action with a payload is one structure. Each leg of that payload is one `ctm_derive_build_place_order_multisign` call, in the payload order. Wait until each request is broadcast before the next leg, and finish that structure before the next action. The plugin does not sign. An action of do nothing is finished. Do not invent an order for it.
+
+On a backtest, each result has its own `ledger` and `skipped`. Report them in underlying order. Quote the underlying, `candle`, the structure, the pattern, `target` and `invalidation` or `rangeLow` and `rangeHigh`, every option bought, every option sold, `pnl`, and `balanceUsdc` on each row. If `analysisError` is set, quote it. Use the `reasons` counts as the explanation.

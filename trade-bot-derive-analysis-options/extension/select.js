@@ -191,6 +191,47 @@ export function episodeKey({ analysisType, pattern, side }) {
   return [analysisType || '', pattern || '', side || ''].join('|')
 }
 
+/** Keep the first occurrence of each underlying, in the order supplied. */
+export function parseUnderlyings(value) {
+  const source = Array.isArray(value) ? value : [value]
+  const out = []
+  const seen = new Set()
+  for (const item of source) {
+    if (item == null) continue
+    for (const part of String(item).split(/[\s,]+/)) {
+      const name = part.trim().toUpperCase()
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      out.push(name)
+    }
+  }
+  return out
+}
+
+/** One slot per chart pattern. Other analysis types have one slot each. */
+export function entrySlot({ analysisType, pattern }) {
+  if (analysisType === 'chart_patterns') {
+    return `chart:${String(pattern || '').trim().toLowerCase()}`
+  }
+  return `analysis:${analysisType || ''}`
+}
+
+/** Read the per-pattern book. A legacy single `open` becomes one slot. */
+export function bookEntries(book) {
+  if (!book || typeof book !== 'object') return {}
+  if (book.entries && typeof book.entries === 'object' && !Array.isArray(book.entries)) return book.entries
+  if (!book.open && !book.consumedEpisode) return {}
+  const parts = String(book.consumedEpisode || '').split('|')
+  const analysisType = (book.open && book.open.analysisType) || parts[0] || ''
+  const pattern = (book.open && book.open.pattern) || parts[1] || ''
+  return {
+    [entrySlot({ analysisType, pattern })]: {
+      open: book.open || null,
+      consumedEpisode: book.consumedEpisode || null,
+    },
+  }
+}
+
 export function selectExpiry(chain, nowSec, buyDeltaDays) {
   const targetDay = utcDayStart(nowSec) + buyDeltaDays * DAY_SECONDS
   const expiries = [...new Set(chain.map((row) => num(row.expiry)).filter((expiry) => expiry != null))].sort((a, b) => a - b)

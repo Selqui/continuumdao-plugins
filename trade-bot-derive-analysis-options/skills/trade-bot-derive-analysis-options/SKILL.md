@@ -1,6 +1,6 @@
 ---
 name: trade-bot-derive-analysis-options
-description: Decide a Derive option spread from a market name and one technical-analysis type. Load before a dry-run, a backtest, or a live decision. A contract address is rejected.
+description: Decide Derive option spreads for one or more underlyings and one technical-analysis type. Load before a dry-run, a backtest, or a live decision. A contract address is rejected.
 ---
 
 # trade-bot-derive-analysis-options
@@ -13,7 +13,7 @@ Call only `derive_options_decision` for this decision. Do not call an `analyze_`
 
 ## Arguments
 
-- `asset` is the Derive underlying, such as `ETH` or `NVDA`. A `0x` contract address is an error.
+- `underlyings` is one or more Derive underlyings in the order to run them, such as `ETH` or `ETH, BTC`. A list is the same thing. A `0x` contract address is an error. `asset` is accepted as that same list.
 - `interval` is a Derive candle interval: `1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `1d`, `1w`.
 - `candleCount` is at least 2.
 - `analysisType` is one of: `trend_structure`, `elliott_waves`, `key_levels`, `key_level_fibonacci`, `divergence`, `range_volatility`, `bollinger_bands`, `donchian_breakout`, `supertrend`, `ichimoku`, `z_score`, `moving_averages`, `chart_patterns`, `momentum`, `candlestick_patterns`.
@@ -33,7 +33,9 @@ An iron condor, a long straddle, or a long strangle is used only when `analysisT
 
 A bull call, a bear put, an iron condor, and a strangle each use a different strike on every leg. A long straddle buys the call and the put at one strike.
 
-The plugin buys once per pattern episode. A later bar with the same analysis type, pattern name, and side does nothing, including after the spread has closed. A different signal, or a bar with no structure, ends the episode.
+The plugin runs the underlyings one after another, in the order supplied. Each underlying can hold one open entry for each chart pattern, so a channel and a symmetrical triangle can both be open. A second entry for the same chart pattern does nothing. A non-chart analysis has one entry of its own. The same analysis type, pattern name, and side does not open again after that entry has closed, until a bar with no structure ends the episode.
+
+Report `results` in order. Each result is one underlying. Dry-run and live put closes and opens in `actions`. A backtest puts the ledger on that result. Live signs each action's payload before the next action, and each leg before the next leg.
 
 A buy is taken only at or below the fair price. A sell is taken only at or above the fair price. A rich call refuses the structure. On the sell day the close must still be favourable. The next UTC day closes at the market.
 
@@ -45,4 +47,4 @@ Report `ledger` and `skipped`. `candle` is 1-based. 1 is the oldest candle. An `
 
 ## Live
 
-Live returns `payload` with `kind` `derive-spread`. Pass each leg to `ctm_derive_build_place_order_multisign` in order. Wait until each request is broadcast before the next. This plugin does not sign. A decision of nothing is finished.
+Live puts `payload` on each open or close action, with `kind` `derive-spread`. Pass each leg to `ctm_derive_build_place_order_multisign` in order. Wait until each request is broadcast before the next. Finish one underlying's actions before the next underlying. This plugin does not sign. A decision of nothing is finished.

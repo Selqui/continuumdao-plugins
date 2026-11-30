@@ -20,12 +20,15 @@ import {
   ANALYSIS_TYPES,
   DAY_SECONDS,
   PAPER_COLLATERAL,
+  bookEntries,
   calendarExit,
   closeIsFavourable,
   competitionAllows,
+  entrySlot,
   episodeKey,
   num,
   parseModel,
+  parseUnderlyings,
   routeStructure,
   underlyingExit,
   utcDayStart,
@@ -186,6 +189,21 @@ function payloadFor(action, built, quantity) {
   }
 }
 
+function reservedOf(open) {
+  const stored = num(open && open.reserved)
+  return stored != null && stored > 0 ? stored : 0
+}
+
+function reservedTotal(state) {
+  let total = 0
+  for (const book of Object.values(state || {})) {
+    for (const entry of Object.values(bookEntries(book))) {
+      if (entry && entry.open) total += reservedOf(entry.open)
+    }
+  }
+  return total
+}
+
 async function readLiveCollateral(derive, wallet) {
   let subs
   try {
@@ -213,9 +231,10 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'derive_options_decision',
-    description: 'Decide a Derive option spread from a market name and one technical-analysis type. A side with an invalidation and a target becomes a bull call or a bear put. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live returns an unsigned spread. Does not sign and does not draw a chart.',
+    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Each underlying can hold one entry per chart pattern. A side with an invalidation and a target becomes a bull call or a bear put. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live returns an unsigned spread. Does not sign and does not draw a chart.',
     parameters: {
-      asset: { type: 'string', description: 'Derive underlying, such as ETH or NVDA. A contract address is rejected.' },
+      underlyings: { type: 'string', description: 'Derive underlyings in order, such as ETH, BTC or ["ETH", "BTC"]. A contract address is rejected.' },
+      asset: { type: 'string', description: 'One Derive underlying, or several separated by commas. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval. Derive candles: 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w.' },
       candleCount: { type: 'number', description: 'Number of candles to keep. At least 2.' },
       analysisType: { type: 'string', description: 'Library analysis id, underscores.' },
@@ -230,9 +249,11 @@ export default async function plugin(pi) {
       initialBalanceUsdc: { type: 'string', description: 'Paper collateral for dry-run and backtest. Default 1000.' },
     },
     async execute(args) {
-      const asset = String(args.asset || args.market || '').trim()
-      if (!asset) return { error: 'Pass a market name, such as ETH or NVDA.' }
-      if (isAddress(asset)) return { error: 'A contract address is rejected. Pass the market name, such as ETH or NVDA.' }
+      const markets = parseUnderlyings(args.underlyings ?? args.assets ?? args.asset ?? args.market)
+      if (!markets.length) return { error: 'Pass a market name, such as ETH or NVDA. Several names keep their order, such as ETH, BTC.' }
+      if (markets.some((market) => isAddress(market))) {
+        return { error: 'A contract address is rejected. Pass the market name, such as ETH or NVDA.' }
+      }
       const interval = String(args.interval || '4h')
       if (!INTERVALS.includes(interval)) {
         return { error: `interval must be one Derive can chart: ${INTERVALS.join(', ')}.` }
@@ -255,58 +276,9 @@ export default async function plugin(pi) {
       const parsedModel = parseModel(args.model)
       if (parsedModel.error) return { error: parsedModel.error }
       const competition = asBool(args.competition)
-      const market = asset.toUpperCase()
-      if (competition && !competitionAllows(market)) {
-        return { error: `competition only trades ${['NVDA', 'US100', 'US500', 'WTI', 'ANT', 'GOLD', 'XAU'].join(', ')}.` }
-      }
       const percent = Number(args.percent) > 0 ? Number(args.percent) : 50
       const settings = args.analysisSettings && typeof args.analysisSettings === 'object' ? { ...args.analysisSettings } : {}
-      let candles
-      try {
-        const fetched = await derive.deriveFetchOhlcvSummary({
-          currency: market,
-          marketKind: 'index',
-          interval,
-          lookbackDays: lookbackDays(interval, candleCount),
-        })
-        const extracted = typeof ohlcv.extractOhlcvBarsFromUnknown === 'function'
-          ? ohlcv.extractOhlcvBarsFromUnknown(fetched)
-          : null
-        const raw = Array.isArray(extracted) && extracted.length
-          ? extracted
-          : (fetched && fetched.ohlcv && fetched.ohlcv.candles)
-        candles = candleRows(raw).slice(-candleCount)
-      } catch (err) {
-        return { error: err instanceof Error ? err.message : String(err) }
-      }
-      if (candles.length < candleCount) {
-        return { error: `Derive returned ${candles.length} candles; candleCount is ${candleCount}.` }
-      }
-      const snapshots = readSnapshots(userFolder, market)
-      if (mode === 'backtest') {
-        if (!snapshots) return { error: 'Backtest needs stored Derive snapshots, and the options database is missing.' }
-        const result = await walkBacktest({
-          snapshots,
-          candles,
-          buyDeltaDays,
-          sellDeltaDays,
-          percent,
-          model: parsedModel.model,
-          competition,
-          analysisType,
-          underlying: market,
-          initialBalanceUsdc: args.initialBalanceUsdc || String(PAPER_COLLATERAL),
-          analysisAt: async (_index, slice) => runAnalysis(pi, ideas, analysisType, slice, settings),
-        })
-        if (result.error) return { error: result.error, span: result.span, market, analysisType }
-        return { ...result, market, analysisType, competition }
-      }
-
-      const state = await readPositionState(stateFile)
-      const book = state[market] && typeof state[market] === 'object' ? state[market] : {}
-      const last = candles[candles.length - 1]
-      const spot = num(last.close)
-      const nowSec = last.timestampMs != null ? last.timestampMs / 1000 : Date.now() / 1000
+      const state = mode === 'backtest' ? {} : await readPositionState(stateFile)
       let collateral = Number(args.initialBalanceUsdc) > 0 ? Number(args.initialBalanceUsdc) : PAPER_COLLATERAL
       let subaccountId = null
       if (mode === 'live') {
@@ -326,156 +298,269 @@ export default async function plugin(pi) {
         if (account.error) return { decision: 'nothing', reason: account.error }
         collateral = account.collateral
         subaccountId = account.subaccountId
+      } else if (mode === 'dry-run') {
+        collateral = Math.max(0, collateral - reservedTotal(state))
       }
 
-      const chain = decisionChain(
-        snapshots,
-        parsedModel.model,
-        market,
-        spot,
-        nowSec,
-        buyDeltaDays,
-        candles.map((bar) => bar.close),
-        interval,
-      )
-      if (chain.error) return { error: chain.error }
-
-      if (book.open) {
-        const priced = chain.pricedRows
-          ? { rows: chain.pricedRows, source: chain.priceSource }
-          : priceSnapshotChain(chain.snapshot, parsedModel.model, book.open.expiry)
-        if (!priced.error) {
-          const liveLegs = book.open.legs.map((leg) => {
-            const quote = (priced.rows || []).find((row) => row.instrumentName === leg.instrumentName
-              || (row.type === leg.type && num(row.strike) === num(leg.strike) && num(row.expiry) === num(leg.expiry)))
-            return quote ? { ...leg, bid: num(quote.bid), ask: num(quote.ask), modelPrice: num(quote.modelPrice), side: quote.side } : { ...leg, bid: null, ask: null, modelPrice: null }
-          })
-          const level = underlyingExit({ ...book.open, ...liveBook(book.open) }, last)
-          const timed = calendarExit(book.open, nowSec, closeIsFavourable(liveLegs))
-          const reason = level || timed
-          if (reason) {
-            const closed = { ...book.open, legs: liveLegs }
-            const payload = payloadFor('close', closed, book.open.qty)
-            const next = { ...state, [market]: { ...book, open: null } }
-            await writePositionState(stateFile, next)
-            return {
-              mode,
-              market,
-              decision: 'close',
-              reason,
-              structure: book.open.structure,
-              model: parsedModel.model,
-              priceSource: priced.source || chain.priceSource,
-              payload,
-              subaccountId,
-            }
-          }
-        }
-        return {
-          mode,
+      const budget = { collateral }
+      const results = []
+      for (const market of markets) {
+        results.push(await decideMarket({
           market,
-          decision: 'nothing',
-          reason: 'An open spread is still held.',
-          structure: book.open.structure,
+          interval,
+          candleCount,
+          analysisType,
+          mode,
+          buyDeltaDays,
+          sellDeltaDays,
           model: parsedModel.model,
-        }
+          competition,
+          percent,
+          settings,
+          state,
+          stateFile,
+          userFolder,
+          budget,
+          subaccountId,
+          pi,
+          ideas,
+          ohlcv,
+          derive,
+          initialBalanceUsdc: args.initialBalanceUsdc || String(PAPER_COLLATERAL),
+        }))
       }
+      return { mode, analysisType, competition, markets, results }
+    },
+  })
+}
 
-      const primary = await runAnalysis(pi, ideas, analysisType, candles, settings)
-      if (primary.error) return { error: primary.error }
-      const route = routeStructure({ analysisType, analysis: primary.analysis, idea: primary.idea, spot })
-      if (route.skip) {
-        if (book.consumedEpisode) {
-          await writePositionState(stateFile, { ...state, [market]: { ...book, consumedEpisode: null } })
-        }
-        return { mode, market, decision: 'nothing', reason: route.reason, model: parsedModel.model }
+async function decideMarket(input) {
+  const {
+    market, interval, candleCount, analysisType, mode, buyDeltaDays, sellDeltaDays, model,
+    competition, percent, settings, state, stateFile, userFolder, budget, subaccountId, pi, ideas, ohlcv, derive,
+  } = input
+  if (competition && !competitionAllows(market)) {
+    return { market, error: `competition only trades ${['NVDA', 'US100', 'US500', 'WTI', 'ANT', 'GOLD', 'XAU'].join(', ')}.` }
+  }
+  let candles
+  try {
+    const fetched = await derive.deriveFetchOhlcvSummary({
+      currency: market,
+      marketKind: 'index',
+      interval,
+      lookbackDays: lookbackDays(interval, candleCount),
+    })
+    const extracted = typeof ohlcv.extractOhlcvBarsFromUnknown === 'function'
+      ? ohlcv.extractOhlcvBarsFromUnknown(fetched)
+      : null
+    const raw = Array.isArray(extracted) && extracted.length
+      ? extracted
+      : (fetched && fetched.ohlcv && fetched.ohlcv.candles)
+    candles = candleRows(raw).slice(-candleCount)
+  } catch (err) {
+    return { market, error: err instanceof Error ? err.message : String(err) }
+  }
+  if (candles.length < candleCount) {
+    return { market, error: `Derive returned ${candles.length} candles; candleCount is ${candleCount}.` }
+  }
+  const snapshots = readSnapshots(userFolder, market)
+  if (mode === 'backtest') {
+    if (!snapshots) return { market, error: 'Backtest needs stored Derive snapshots, and the options database is missing.' }
+    const result = await walkBacktest({
+      snapshots,
+      candles,
+      buyDeltaDays,
+      sellDeltaDays,
+      percent,
+      model,
+      competition,
+      analysisType,
+      underlying: market,
+      initialBalanceUsdc: input.initialBalanceUsdc,
+      analysisAt: async (_index, slice) => runAnalysis(pi, ideas, analysisType, slice, settings),
+    })
+    if (result.error) return { market, error: result.error, span: result.span, analysisType }
+    return { ...result, market, analysisType, competition }
+  }
+
+  const entries = bookEntries(state[market])
+  state[market] = { entries }
+  const last = candles[candles.length - 1]
+  const spot = num(last.close)
+  const nowSec = last.timestampMs != null ? last.timestampMs / 1000 : Date.now() / 1000
+  const chain = decisionChain(
+    snapshots,
+    model,
+    market,
+    spot,
+    nowSec,
+    buyDeltaDays,
+    candles.map((bar) => bar.close),
+    interval,
+  )
+  if (chain.error) return { market, error: chain.error }
+
+  const actions = []
+  let dirty = false
+  for (const [slot, entry] of Object.entries(entries)) {
+    if (!entry || !entry.open) continue
+    const priced = chain.pricedRows
+      ? { rows: chain.pricedRows, source: chain.priceSource }
+      : priceSnapshotChain(chain.snapshot, model, entry.open.expiry)
+    if (priced.error) continue
+    const liveLegs = entry.open.legs.map((leg) => {
+      const quote = (priced.rows || []).find((row) => row.instrumentName === leg.instrumentName
+        || (row.type === leg.type && num(row.strike) === num(leg.strike) && num(row.expiry) === num(leg.expiry)))
+      return quote ? { ...leg, bid: num(quote.bid), ask: num(quote.ask), modelPrice: num(quote.modelPrice), side: quote.side } : { ...leg, bid: null, ask: null, modelPrice: null }
+    })
+    const level = underlyingExit({ ...entry.open, ...liveBook(entry.open) }, last)
+    const timed = calendarExit(entry.open, nowSec, closeIsFavourable(liveLegs))
+    const reason = level || timed
+    if (!reason) continue
+    const closed = { ...entry.open, legs: liveLegs }
+    if (mode !== 'live') budget.collateral += reservedOf(entry.open)
+    entry.open = null
+    dirty = true
+    actions.push({
+      market,
+      decision: 'close',
+      reason,
+      structure: closed.structure,
+      pattern: closed.pattern || null,
+      slot,
+      model,
+      priceSource: priced.source || chain.priceSource,
+      ...(mode === 'live' ? { payload: payloadFor('close', closed, closed.qty), subaccountId } : {}),
+    })
+  }
+
+  const primary = await runAnalysis(pi, ideas, analysisType, candles, settings)
+  if (primary.error) {
+    if (dirty) await writePositionState(stateFile, state)
+    return { market, error: primary.error, actions }
+  }
+  const route = routeStructure({ analysisType, analysis: primary.analysis, idea: primary.idea, spot })
+  const slot = entrySlot({ analysisType, pattern: route.pattern })
+  const current = entries[slot] || { open: null, consumedEpisode: null }
+  if (route.skip) {
+    for (const entry of Object.values(entries)) {
+      if (entry && !entry.open && entry.consumedEpisode) {
+        entry.consumedEpisode = null
+        dirty = true
       }
-      const key = episodeKey({ analysisType, pattern: route.pattern, side: route.side })
-      if (book.consumedEpisode === key) {
-        return { mode, market, decision: 'nothing', reason: 'This pattern episode was already traded.', model: parsedModel.model }
-      }
-      let opened = tryOpen({
+    }
+    if (dirty) await writePositionState(stateFile, state)
+    if (!actions.length) {
+      actions.push({ market, decision: 'nothing', reason: route.reason, model })
+    }
+    return { market, actions }
+  }
+  const key = episodeKey({ analysisType, pattern: route.pattern, side: route.side })
+  if (current.open) {
+    if (dirty) await writePositionState(stateFile, state)
+    actions.push({
+      market,
+      decision: 'nothing',
+      reason: analysisType === 'chart_patterns' ? 'This chart pattern already has an entry.' : 'This analysis already has an entry.',
+      structure: current.open.structure,
+      pattern: current.open.pattern || route.pattern,
+      model,
+    })
+    return { market, actions }
+  }
+  if (current.consumedEpisode && current.consumedEpisode !== key) {
+    current.consumedEpisode = null
+    dirty = true
+  }
+  if (current.consumedEpisode === key) {
+    if (dirty) await writePositionState(stateFile, state)
+    actions.push({ market, decision: 'nothing', reason: 'This pattern episode was already traded.', pattern: route.pattern, model })
+    return { market, actions }
+  }
+  let opened = tryOpen({
+    route,
+    snapshot: chain.snapshot,
+    pricedRows: chain.pricedRows,
+    priceSource: chain.priceSource,
+    spot,
+    nowSec,
+    model,
+    competition,
+    percent,
+    collateral: budget.collateral,
+    underlying: market,
+    buyDeltaDays,
+  })
+  if (opened.error && chain.priceSource === 'snapshot' && /not listed|No listed expiry|No call|No put|No higher|No lower|wings/i.test(opened.error)) {
+    const vol = realizedVol(candles.map((bar) => bar.close), periodsPerYear(interval))
+    if (vol > 0 && spot > 0) {
+      const expiry = utcDayStart(nowSec) + buyDeltaDays * DAY_SECONDS + 8 * 3600
+      const fallback = fallbackChain({ underlying: market, spot, nowSec, expiry, vol })
+      opened = tryOpen({
         route,
-        snapshot: chain.snapshot,
-        pricedRows: chain.pricedRows,
-        priceSource: chain.priceSource,
+        snapshot: { ts: nowSec, tickers: fallback.rows },
+        pricedRows: fallback.rows,
+        priceSource: 'black-scholes-fallback',
         spot,
         nowSec,
-        model: parsedModel.model,
+        model: 'black-scholes',
         competition,
         percent,
-        collateral,
+        collateral: budget.collateral,
         underlying: market,
         buyDeltaDays,
       })
-      if (opened.error && chain.priceSource === 'snapshot' && /not listed|No listed expiry|No call|No put|No higher|No lower|wings/i.test(opened.error)) {
-        const vol = realizedVol(candles.map((bar) => bar.close), periodsPerYear(interval))
-        if (vol > 0 && spot > 0) {
-          const expiry = utcDayStart(nowSec) + buyDeltaDays * DAY_SECONDS + 8 * 3600
-          const fallback = fallbackChain({ underlying: market, spot, nowSec, expiry, vol })
-          opened = tryOpen({
-            route,
-            snapshot: { ts: nowSec, tickers: fallback.rows },
-            pricedRows: fallback.rows,
-            priceSource: 'black-scholes-fallback',
-            spot,
-            nowSec,
-            model: 'black-scholes',
-            competition,
-            percent,
-            collateral,
-            underlying: market,
-            buyDeltaDays,
-          })
-        }
-      }
-      if (opened.error) {
-        return { mode, market, decision: 'nothing', reason: opened.error, model: parsedModel.model, priceSource: chain.priceSource }
-      }
-      if (!(collateral > 0)) {
-        return { mode, market, decision: 'nothing', reason: 'No collateral is available.', model: parsedModel.model }
-      }
-      const open = {
-        structure: opened.structure,
-        side: opened.side,
-        pattern: opened.pattern,
-        target: opened.target,
-        invalidation: opened.invalidation,
-        rangeLow: opened.rangeLow,
-        rangeHigh: opened.rangeHigh,
-        expiry: opened.expiry,
-        legs: opened.legs,
-        qty: opened.qty,
-        netPremium: opened.netPremium,
-        openedAtSec: nowSec,
-        sellDeltaDays,
-      }
-      await writePositionState(stateFile, { ...state, [market]: { open, consumedEpisode: key } })
-      const bought = optionList(opened.legs.filter((leg) => leg.action === 'buy'), opened.qty, (leg) => leg.ask)
-      const sold = optionList(opened.legs.filter((leg) => leg.action === 'sell'), opened.qty, (leg) => leg.bid)
-      return {
-        mode,
-        market,
-        decision: 'open',
-        reason: 'A new pattern episode is clear.',
-        structure: opened.structure,
-        side: opened.side,
-        target: opened.target,
-        invalidation: opened.invalidation,
-        rangeLow: opened.rangeLow,
-        rangeHigh: opened.rangeHigh,
-        pattern: opened.pattern,
-        qty: opened.qty,
-        netPremium: opened.netPremium,
-        bought,
-        sold,
-        model: parsedModel.model,
-        priceSource: opened.priceSource,
-        expiryShifted: opened.expiryShifted,
-        ...(mode === 'live' ? { payload: payloadFor('open', opened, opened.qty), subaccountId } : {}),
-      }
-    },
+    }
+  }
+  if (opened.error) {
+    if (dirty) await writePositionState(stateFile, state)
+    actions.push({ market, decision: 'nothing', reason: opened.error, model, priceSource: chain.priceSource })
+    return { market, actions }
+  }
+  const reserved = opened.risk * opened.qty
+  const open = {
+    analysisType,
+    structure: opened.structure,
+    side: opened.side,
+    pattern: opened.pattern,
+    target: opened.target,
+    invalidation: opened.invalidation,
+    rangeLow: opened.rangeLow,
+    rangeHigh: opened.rangeHigh,
+    expiry: opened.expiry,
+    legs: opened.legs,
+    qty: opened.qty,
+    netPremium: opened.netPremium,
+    reserved,
+    openedAtSec: nowSec,
+    sellDeltaDays,
+  }
+  entries[slot] = { open, consumedEpisode: key }
+  budget.collateral = Math.max(0, budget.collateral - reserved)
+  await writePositionState(stateFile, state)
+  const bought = optionList(opened.legs.filter((leg) => leg.action === 'buy'), opened.qty, (leg) => leg.ask)
+  const sold = optionList(opened.legs.filter((leg) => leg.action === 'sell'), opened.qty, (leg) => leg.bid)
+  actions.push({
+    market,
+    decision: 'open',
+    reason: 'A new pattern episode is clear.',
+    structure: opened.structure,
+    side: opened.side,
+    target: opened.target,
+    invalidation: opened.invalidation,
+    rangeLow: opened.rangeLow,
+    rangeHigh: opened.rangeHigh,
+    pattern: opened.pattern,
+    qty: opened.qty,
+    netPremium: opened.netPremium,
+    bought,
+    sold,
+    model,
+    priceSource: opened.priceSource,
+    expiryShifted: opened.expiryShifted,
+    ...(mode === 'live' ? { payload: payloadFor('open', opened, opened.qty), subaccountId } : {}),
   })
+  return { market, actions }
 }
 
 function liveBook(open) {
