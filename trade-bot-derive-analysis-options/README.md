@@ -1,21 +1,163 @@
 # trade-bot-derive-analysis-options
 
-Decides a Derive option spread from one technical-analysis type. A clear side with an invalidation and a target becomes a bull call or a bear put. `chart_patterns` may also open an iron condor, a long straddle, or a long strangle. The plugin does not sign.
+Decides a Derive option spread from a market name, a candle window, and one technical analysis. A clear long or short idea that also has an invalidation price and a target price becomes a bull call or a bear put. When the analysis is `chart_patterns`, a channel can become an iron condor, and a symmetrical triangle can become a long straddle or a long strangle.
 
-Fair value comes from the stored options database through the same pricing code as the `options-analysis` MCP server. Dry-run and live fall back to Black-Scholes when that snapshot or strike is missing. A backtest uses only the stored tape, and it refuses to start when the tape is shorter than `buy-delta-days`.
+Dry-run and backtest use a paper balance of 1000 USDC. Live reads the Derive collateral on the selected KeyGen and returns an unsigned order for each leg. The plugin does not sign those orders.
 
-## Command
+Fair value is the selected model's price of the stored Derive snapshot. Dry-run and live fall back to Black-Scholes-Merton when that snapshot, or the strike the structure needs, is missing. A backtest uses only the stored tape.
+
+Chat command:
 
 ```text
-/trade-bot-derive-analysis-options <market> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [keygen <id>]
+/trade-bot-derive-analysis-options <market> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [keygen <KeyGen id>]
 ```
 
-`interval` is `1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `1d`, or `1w`. `model` defaults to Black-Scholes. `percent` defaults to 50. `competition` keeps the trade on `NVDA`, `US100`, `US500`, `WTI`, `ANT`, `GOLD`, or `XAU`, with absolute delta from 0.10 to 0.60.
+The first four words are the market, the interval, the candle count, and the analysis. The rest may follow in any order. `buy-delta-days` and `sell-delta-days` are required.
 
-A pattern episode is bought once. The same analysis type, pattern name, and side does not open a second spread.
+## How a run decides
 
-## Backtest ledger
+```mermaid
+flowchart TD
+  candles[OHLCV window] --> analysis[One analysis type]
+  analysis --> chart{chart_patterns}
+  chart -->|channel or range, spot inside| condor[Iron condor]
+  chart -->|symmetrical triangle| straddle[Long straddle else strangle]
+  chart -->|breakout or other pattern| levels[Side, invalidation, and target]
+  analysis -->|any other analysis type| levels
+  levels -->|both prices present| vertical[Bull call or bear put]
+  levels -->|either price missing| skip[Do not trade]
+  vertical --> price[Fair price and richness]
+  condor --> price
+  straddle --> price
+  price --> budget{Collateral covers one contract}
+  budget -->|no| skip
+  budget -->|yes| order[Unsigned legs or paper fill]
+```
 
-Each row has `candle`, the structure, `target` and `invalidation` or the channel bounds, the options `bought` and `sold`, `pnl`, and `balanceUsdc`. Paper collateral starts at 1000 USDC.
+The plugin loads the Derive index candles for the named market, runs the one analysis over that window, and turns the result into a Trade Idea. Only `chart_patterns` can leave the vertical path. A channel, range, or rectangle with spot strictly inside the bounds is an iron condor. A symmetrical triangle is a long straddle, and a strangle when that straddle is refused. Every other pattern, and every other analysis type, needs a side plus both prices. A missing invalidation or a missing target is named in the result, and nothing is opened.
+
+The chosen legs are then priced. A buy is taken when the ask is at or below fair. A sell is taken when the bid is at or above fair. A rich call refuses the whole structure. Size is a percent of collateral. Fewer than one contract means the run does nothing.
+
+One underlying holds one structure. The same analysis type, pattern name, and side is one episode and is bought once, including after that structure has closed. A different signal, or a bar with no structure, ends the episode. The next signal may buy once, and only when the book is flat.
+
+## Arguments
+
+- `market` — the Derive underlying, such as `ETH` or `NVDA`. A `0x` contract address is rejected. The candles are the Derive index for that name.
+- `interval` — `1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `1d`, or `1w`. These are the intervals Derive charts.
+- `candles` — how many candles to analyse. An integer of at least 2. The newest candles in the fetched window are kept.
+- `analysisType` — one analysis. The fifteen ids are listed below.
+- `mode` — `dry-run` (the default), `backtest`, or `live`.
+- `buy-delta-days` — a whole number of at least 1. Both legs share the listed Derive expiry on UTC today plus this many days. A weekend or a holiday uses the next listed expiry, and the result says the date moved.
+- `sell-delta-days` — a whole number of at least 0, and lower than `buy-delta-days`. On the UTC day of entry plus this many days, the structure is closed when every leg can be closed at a favourable price. The next UTC day closes at the market, so the book is not held into later time decay.
+- `model` — `Black-Scholes` (the default), `Binomial`, or `Heston`. This is the fair-price engine on a stored snapshot. Heston fits only the selected expiry. A thin smile is skipped and is left as a refusal, so that run is not quietly repriced with Black-Scholes.
+- `competition` — omit it, or include the word. With the word, the underlying must be `NVDA`, `US100`, `US500`, `WTI`, `ANT`, `GOLD`, or `XAU`, and every leg's absolute delta at entry must sit from 0.10 to 0.60. Gold is `GOLD`. `XAU` is accepted when that is the Derive currency.
+- `percent` — a positive number, default `50`. The share of Derive collateral the structure may use. A debit structure is sized so the net debit stays inside that budget. An iron condor is sized so the larger wing width minus the credit stays inside that budget. A number written with `%` is the same argument.
+- `keygen` — omit it to use the preferred KeyGen for this chat, or pass a KeyGen id. Live only. That KeyGen supplies the wallet whose Derive collateral is read, and the unsigned payload is built for that wallet.
+
+The analysis periods and the chart-pattern confidence come from `trade-desk.yaml` on the node. The plugin does not read that file. The agent passes the desk lines in with the call.
+
+### Analysis types
+
+| Id | What it reads |
+| --- | --- |
+| `trend_structure` | Swing structure and the trend side |
+| `elliott_waves` | Elliott wave count |
+| `key_levels` | Horizontal levels |
+| `key_level_fibonacci` | Fibonacci levels |
+| `divergence` | Price and oscillator divergence |
+| `range_volatility` | Range and volatility state |
+| `bollinger_bands` | Bollinger band position |
+| `donchian_breakout` | Donchian channel break |
+| `supertrend` | Supertrend side |
+| `ichimoku` | Ichimoku cloud |
+| `z_score` | Distance from the mean |
+| `moving_averages` | Moving-average alignment |
+| `chart_patterns` | Classic chart patterns, including channels and symmetrical triangles |
+| `momentum` | Momentum side |
+| `candlestick_patterns` | Candlestick patterns |
+
+`chart_patterns` is the only id that can open an iron condor, a long straddle, or a long strangle. The others open a bull call or a bear put when they produce a side, an invalidation, and a target.
+
+## Structures
+
+Every leg of one structure uses the same expiry.
+
+A **bull call** buys the nearest listed call above spot and sells the listed call nearest the target. The short strike is strictly above the long strike. When the target lands on the long strike, the short leg steps to the next listed call above it.
+
+A **bear put** buys the nearest listed put below spot and sells the listed put nearest the target. The short strike is strictly below the long strike. When the target lands on the long strike, the short leg steps to the next listed put below it.
+
+The invalidation is an exit on the underlying, not a strike. A later run closes the spread at the market when spot trades through the invalidation. A touch of the target closes the same way.
+
+An **iron condor** sells the call nearest the upper channel bound and the put nearest the lower bound, and buys one further out-of-the-money wing on each side. The four strikes stay strictly ordered: long put, short put, short call, long call. Spot has to sit strictly inside the channel.
+
+A **long straddle** buys the call and the put at the strike nearest spot. That shared strike is the one case where two legs may use the same number, because one is a call and the other is a put.
+
+A **long strangle** is the fallback when the straddle is refused. It buys the nearest listed call above spot and the nearest listed put below spot. Those two strikes differ.
+
+A bull call, a bear put, an iron condor, and a strangle each use a different strike on every leg. When a target, a bound, or a wing maps onto a strike another leg already uses, the plugin takes the next listed strike further out of the money. When the chain has no such strike, the structure is not opened.
+
+## Fair price, size, and the close
+
+The preferred source is the newest Derive snapshot in `user_folder/data/databases/options.sqlite`. Fair value is that snapshot's model price. A quote is cheap when the model sits above the ask, and rich when the model sits below the bid.
+
+- Black-Scholes and Binomial price each candidate leg from the stored implied volatility. Binomial is a European tree with 128 steps.
+- Heston fits the smile of the one selected expiry, then prices the candidate legs. The fit needs at least five usable strikes on that expiry.
+- On dry-run and live, a missing snapshot or a missing strike is priced with Black-Scholes-Merton. Spot is the latest close, volatility is the annualized close-to-close volatility of the candle window, and the rate is 0. The result records that source.
+
+A structure is refused when any call leg is rich. A buy is taken only when the ask is at or below fair. A sell is taken only when the bid is at or above fair. One refused leg refuses the structure. A rich short put on an iron condor is allowed, because that leg is a sale and its bid is above fair.
+
+Collateral is the budget. Dry-run and backtest use 1000 USDC of paper collateral. Live reads the free collateral on the Derive account. The default budget is half of that collateral. The contract count is the budget divided by the risk of one structure, rounded down. The risk of a debit structure is the net debit. The risk of an iron condor is the larger wing width minus the credit. A budget that cannot buy one contract, or collateral that cannot be read, leaves the book unchanged.
+
+The open structure is stored in `.position-state.json` in the plugin directory on the node. On the sell day the close still has to be favourable: long legs sold at a bid at or above fair, short legs bought back at an ask at or below fair. When that day cannot close, the next UTC day closes at the market. An invalidation or a target touch closes at the market on the run that sees it.
+
+## Modes
+
+**Dry-run** is the default. It prices the idea, writes the paper structure when one qualifies, and returns the legs and the limit prices. It does not return an order payload.
+
+**Backtest** replays stored Derive snapshots for this underlying. It reads the earliest and latest snapshot times. When that span is shorter than `buy-delta-days`, or the database is missing, the tool returns that reason and does not walk the candles. It does not invent Black-Scholes quotes for gaps. A candle with no snapshot yet, or a structure whose strikes are absent from that snapshot, is skipped and counted. Buys pay the stored ask. Sells receive the stored bid. A Heston backtest refits the selected expiry on each snapshot and is allowed to run longer than a cron job. The walk finishes the stored span.
+
+The ledger follows the perpetual bot. `candle` is 1-based, and 1 is the oldest candle. Each row names the structure (`bull-call`, `bear-put`, `iron-condor`, `straddle`, or `strangle`), the side, the target and invalidation or the channel bounds, the options bought, the options sold, the reason, the profit or loss, and the balance. An opened row reserves the risk and keeps the balance at equity. A closed row returns the reserve and applies the realised premium. A final `open` row is the structure still held, marked to the last snapshot, with the reserved collateral still unrealised. Paper collateral starts at 1000 USDC. `skipped` counts the bars that did not open, and why.
+
+**Live** reads real collateral. A trade returns `payload` with `kind` `derive-spread`, one order per leg: instrument, buy or sell, limit price, and size. Each leg is sent with `ctm_derive_build_place_order_multisign`, in that order, and the next leg waits until the previous request is broadcast. The plugin does not sign.
+
+Before the decision, the catalog server `options-analysis` is loaded. Pricing still runs inside the plugin, using the same quantlib code that server uses. If that server cannot be loaded, the agent stops and does not call the decision.
+
+## Examples
+
+A dry-run is the default. This reads 200 four-hour ETH candles with supertrend, targets the listed expiry about 14 days out, and plans to close seven days after entry:
+
+```text
+/trade-bot-derive-analysis-options ETH 4h 200 supertrend buy-delta-days 14 sell-delta-days 7
+```
+
+A backtest replays chart patterns across the stored tape. A channel can open an iron condor. A symmetrical triangle can open a straddle or a strangle. The bare `25` is 25 percent of the 1000 USDC paper collateral:
+
+```text
+/trade-bot-derive-analysis-options BTC 1h 400 chart_patterns backtest buy-delta-days 21 sell-delta-days 10 25
+```
+
+`competition` keeps the book on an RWA underlying and inside absolute delta 0.10 to 0.60. This dry-run prices NVDA with the binomial tree and uses the default half of paper collateral:
+
+```text
+/trade-bot-derive-analysis-options NVDA 1d 120 supertrend competition buy-delta-days 30 sell-delta-days 14 model Binomial
+```
+
+Heston fits the smile of the one expiry. This live run asks for that fit on US500, still inside the competition band:
+
+```text
+/trade-bot-derive-analysis-options US500 4h 200 ichimoku competition live buy-delta-days 10 sell-delta-days 3 model Heston
+```
+
+Live with an explicit KeyGen. Omit `keygen` when the chat's preferred KeyGen is the one that should trade:
+
+```text
+/trade-bot-derive-analysis-options ETH 15m 300 donchian_breakout live buy-delta-days 7 sell-delta-days 2 keygen <KeyGen id>
+```
+
+A shorter hold on a one-week window. The sell day is two days after entry, and the day after that is the market close if the sell day was not favourable:
+
+```text
+/trade-bot-derive-analysis-options ETH 4h 200 key_levels dry-run buy-delta-days 7 sell-delta-days 2 40
+```
 
 Version **v0.1.0**.
