@@ -27,6 +27,7 @@ import {
   entrySlot,
   episodeKey,
   num,
+  positionIsInside,
   parseModel,
   parseUnderlyings,
   routeStructure,
@@ -231,7 +232,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'derive_options_decision',
-    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Each underlying can hold one entry per chart pattern. A side with an invalidation and a target becomes a bull call or a bear put. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live returns an unsigned spread. Does not sign and does not draw a chart.',
+    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Each underlying can hold one entry per chart pattern. A breakout closes the inside spread and opens the new one. A side with an invalidation and a target becomes a bull call or a bear put. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live returns an unsigned spread. Does not sign and does not draw a chart.',
     parameters: {
       underlyings: { type: 'string', description: 'Derive underlyings in order, such as ETH, BTC or ["ETH", "BTC"]. A contract address is rejected.' },
       asset: { type: 'string', description: 'One Derive underlying, or several separated by commas. A contract address is rejected.' },
@@ -402,21 +403,17 @@ async function decideMarket(input) {
 
   const actions = []
   let dirty = false
-  for (const [slot, entry] of Object.entries(entries)) {
-    if (!entry || !entry.open) continue
+  function closeEntry(slot, entry, reason) {
+    if (!entry || !entry.open) return false
     const priced = chain.pricedRows
       ? { rows: chain.pricedRows, source: chain.priceSource }
       : priceSnapshotChain(chain.snapshot, model, entry.open.expiry)
-    if (priced.error) continue
+    if (priced.error) return false
     const liveLegs = entry.open.legs.map((leg) => {
       const quote = (priced.rows || []).find((row) => row.instrumentName === leg.instrumentName
         || (row.type === leg.type && num(row.strike) === num(leg.strike) && num(row.expiry) === num(leg.expiry)))
       return quote ? { ...leg, bid: num(quote.bid), ask: num(quote.ask), modelPrice: num(quote.modelPrice), side: quote.side } : { ...leg, bid: null, ask: null, modelPrice: null }
     })
-    const level = underlyingExit({ ...entry.open, ...liveBook(entry.open) }, last)
-    const timed = calendarExit(entry.open, nowSec, closeIsFavourable(liveLegs))
-    const reason = level || timed
-    if (!reason) continue
     const closed = { ...entry.open, legs: liveLegs }
     if (mode !== 'live') budget.collateral += reservedOf(entry.open)
     entry.open = null
@@ -432,6 +429,24 @@ async function decideMarket(input) {
       priceSource: priced.source || chain.priceSource,
       ...(mode === 'live' ? { payload: payloadFor('close', closed, closed.qty), subaccountId } : {}),
     })
+    return true
+  }
+  for (const [slot, entry] of Object.entries(entries)) {
+    if (!entry || !entry.open) continue
+    const priced = chain.pricedRows
+      ? { rows: chain.pricedRows }
+      : priceSnapshotChain(chain.snapshot, model, entry.open.expiry)
+    if (priced.error) continue
+    const liveLegs = entry.open.legs.map((leg) => {
+      const quote = (priced.rows || []).find((row) => row.instrumentName === leg.instrumentName
+        || (row.type === leg.type && num(row.strike) === num(leg.strike) && num(row.expiry) === num(leg.expiry)))
+      return quote ? { ...leg, bid: num(quote.bid), ask: num(quote.ask), modelPrice: num(quote.modelPrice), side: quote.side } : { ...leg, bid: null, ask: null, modelPrice: null }
+    })
+    const level = underlyingExit({ ...entry.open, ...liveBook(entry.open) }, last)
+    const timed = calendarExit(entry.open, nowSec, closeIsFavourable(liveLegs))
+    const reason = level || timed
+    if (!reason) continue
+    closeEntry(slot, entry, reason)
   }
 
   const primary = await runAnalysis(pi, ideas, analysisType, candles, settings)
@@ -442,6 +457,20 @@ async function decideMarket(input) {
   const route = routeStructure({ analysisType, analysis: primary.analysis, idea: primary.idea, spot })
   const slot = entrySlot({ analysisType, pattern: route.pattern })
   const current = entries[slot] || { open: null, consumedEpisode: null }
+  if (route.phase === 'breakout' && positionIsInside(current.open)) {
+    const closed = closeEntry(slot, current, 'breakout')
+    if (!closed) {
+      if (dirty) await writePositionState(stateFile, state)
+      actions.push({
+        market,
+        decision: 'nothing',
+        reason: 'The inside spread could not be priced for the breakout close.',
+        pattern: route.pattern,
+        model,
+      })
+      return { market, actions }
+    }
+  }
   if (route.skip) {
     for (const entry of Object.values(entries)) {
       if (entry && !entry.open && entry.consumedEpisode) {
@@ -450,8 +479,8 @@ async function decideMarket(input) {
       }
     }
     if (dirty) await writePositionState(stateFile, state)
-    if (!actions.length) {
-      actions.push({ market, decision: 'nothing', reason: route.reason, model })
+    if (!actions.length || actions.some((row) => row.reason === 'breakout')) {
+      actions.push({ market, decision: 'nothing', reason: route.reason, pattern: route.pattern, model })
     }
     return { market, actions }
   }
@@ -523,6 +552,7 @@ async function decideMarket(input) {
     structure: opened.structure,
     side: opened.side,
     pattern: opened.pattern,
+    phase: opened.phase || null,
     target: opened.target,
     invalidation: opened.invalidation,
     rangeLow: opened.rangeLow,

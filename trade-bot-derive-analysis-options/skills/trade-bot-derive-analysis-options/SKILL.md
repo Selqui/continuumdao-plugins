@@ -29,11 +29,11 @@ Do not call an `analyze_` chart tool in the same turn, and do not draw a chart f
 
 A bull call or a bear put needs a clear side and both an invalidation price and a target price. If either price is missing, the result names it and does nothing. That gate applies to every analysis type.
 
-An iron condor, a long straddle, or a long strangle is used only when `analysisType` is `chart_patterns`. A channel with spot inside it is an iron condor. A symmetrical triangle is a long straddle, or a strangle when that straddle is refused. A breakout with both prices is a bull call or a bear put.
+An iron condor, a long straddle, or a long strangle is used only when `analysisType` is `chart_patterns`. A channel with spot inside it is an iron condor. A symmetrical triangle is a long straddle, or a strangle when that straddle is refused. A breakout closes that inside spread, then a bull call or a bear put is opened when both prices are present.
 
 A bull call, a bear put, an iron condor, and a strangle each use a different strike on every leg. A long straddle buys the call and the put at one strike.
 
-The plugin runs the underlyings one after another, in the order supplied. Each underlying can hold one open entry for each chart pattern, so a channel and a symmetrical triangle can both be open. A second entry for the same chart pattern does nothing. A non-chart analysis has one entry of its own. The same analysis type, pattern name, and side does not open again after that entry has closed, until a bar with no structure ends the episode.
+The plugin runs the underlyings one after another, in the order supplied. Each underlying can hold one open entry for each chart pattern, so a channel and a symmetrical triangle can both be open. A breakout closes the inside spread on that pattern and opens the new one. A second entry for the same phase does nothing. A non-chart analysis has one entry of its own. The same analysis type, pattern name, and side does not open again after that entry has closed, until a bar with no structure ends the episode.
 
 Report `results` in order. Each result is one underlying. Dry-run and live put closes and opens in `actions`. A backtest puts the ledger on that result. Live signs each action's payload before the next action, and each leg before the next leg.
 

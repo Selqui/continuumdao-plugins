@@ -11,6 +11,7 @@ import {
   episodeKey,
   legsArePriced,
   num,
+  positionIsInside,
   routeStructure,
   selectExpiry,
   selectLegs,
@@ -208,6 +209,22 @@ export async function walkBacktest(input) {
       balanceSeries.push(money(equity(0)))
       continue
     }
+    function closeHeld(reason, held) {
+      const chain = priceSnapshotChain(snapshot, input.model, held.expiry)
+      if (chain.error) return chain.error
+      const live = refreshLegs(held.legs, chain.rows)
+      const quotes = quoteMap(live)
+      const proceeds = closeCash(held.legs, held.qty, quotes)
+      if (proceeds == null) return 'A close quote is missing.'
+      const pnl = held.structure === 'iron-condor'
+        ? held.entryCredit + proceeds
+        : proceeds - held.debit
+      cash += held.reserved + pnl
+      reserved -= held.reserved
+      held.quotes = quotes
+      pushClose(i, reason, bar, pnl, held)
+      return null
+    }
     for (const [slot, held] of [...positions]) {
       const chain = priceSnapshotChain(snapshot, input.model, held.expiry)
       if (chain.error) {
@@ -222,14 +239,9 @@ export async function walkBacktest(input) {
       const timed = calendarExit(held, ts, favourable)
       const reason = level || timed
       if (reason && closeCash(held.legs, held.qty, quotes) != null) {
-        const proceeds = closeCash(held.legs, held.qty, quotes)
-        const pnl = held.structure === 'iron-condor'
-          ? held.entryCredit + proceeds
-          : proceeds - held.debit
-        cash += held.reserved + pnl
-        reserved -= held.reserved
-        pushClose(i, reason, bar, pnl, held)
-        positions.delete(slot)
+        const failed = closeHeld(reason, held)
+        if (failed) noteSkip(failed)
+        else positions.delete(slot)
       } else if (utcDayStart(ts) >= utcDayStart(held.openedAtSec) + held.sellDeltaDays * 86400 && !favourable) {
         held.awaitingForce = true
       }
@@ -246,13 +258,25 @@ export async function walkBacktest(input) {
         idea: analyzed.idea,
         spot,
       })
-      if (route.skip) {
+      const slotForRoute = entrySlot({ analysisType: input.analysisType, pattern: route.pattern })
+      let breakoutCloseFailed = false
+      if (route.phase === 'breakout') {
+        const held = positions.get(slotForRoute)
+        if (held && positionIsInside(held)) {
+          const failed = closeHeld('breakout', held)
+          if (failed) {
+            noteSkip(failed)
+            breakoutCloseFailed = true
+          } else positions.delete(slotForRoute)
+        }
+      }
+      if (!breakoutCloseFailed && route.skip) {
         for (const [slot, key] of [...consumed]) {
           if (key && !positions.has(slot)) consumed.delete(slot)
         }
-        if (flatAtStart) noteSkip(route.reason)
-      } else {
-        const slot = entrySlot({ analysisType: input.analysisType, pattern: route.pattern })
+        if (flatAtStart || route.phase === 'breakout') noteSkip(route.reason)
+      } else if (!breakoutCloseFailed) {
+        const slot = slotForRoute
         const key = episodeKey({
           analysisType: input.analysisType,
           pattern: route.pattern,
@@ -288,6 +312,7 @@ export async function walkBacktest(input) {
             cash -= risk
             positions.set(slot, {
               ...opened,
+              phase: opened.phase || null,
               qty: opened.qty,
               debit,
               entryCredit: credit,

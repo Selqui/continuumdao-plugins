@@ -138,53 +138,89 @@ function directionalLevels(idea, analysis) {
   return { target, invalidation, side: ideaSide || setupSide }
 }
 
-/** Route one analysis to a structure, or a skip reason. */
+/** Analyzer phase. Absent when the setup does not say inside or breakout. */
+function explicitPhase(analysis) {
+  const phase = analysis && analysis.chartPatternTradeSetup && analysis.chartPatternTradeSetup.entryPhase
+  if (phase === 'inside_pattern') return 'inside'
+  if (phase === 'post_breakout_retest' || phase === 'post_breakout_immediate') return 'breakout'
+  return null
+}
+
+function directionalRoute({ analysisType, analysis, idea, phase }) {
+  const pattern = readPattern(analysis)
+  const patternName = analysisType === 'chart_patterns' ? (pattern.name || pattern.id || null) : null
+  const levels = directionalLevels(idea, analysis)
+  if (!levels.side) return { skip: true, phase, reason: 'No clear trade idea.', pattern: patternName }
+  if (levels.target == null && levels.invalidation == null) {
+    return { skip: true, phase, reason: 'The analysis did not produce an invalidation price or a target price.', pattern: patternName }
+  }
+  if (levels.target == null) return { skip: true, phase, reason: 'The analysis did not produce a target price.', pattern: patternName }
+  if (levels.invalidation == null) return { skip: true, phase, reason: 'The analysis did not produce an invalidation price.', pattern: patternName }
+  return {
+    structure: levels.side === 'long' ? 'bull-call' : 'bear-put',
+    side: levels.side,
+    pattern: patternName,
+    target: levels.target,
+    invalidation: levels.invalidation,
+    rangeLow: null,
+    rangeHigh: null,
+    phase,
+  }
+}
+
+/** Route one analysis to a structure, or a skip reason. A breakout phase closes an inside spread. */
 export function routeStructure({ analysisType, analysis, idea, spot }) {
   const pattern = readPattern(analysis)
+  const phase = explicitPhase(analysis)
   if (analysisType === 'chart_patterns' && patternFamily(analysis) === 'channel') {
     const bounds = channelBounds(analysis)
-    if (!bounds) return { skip: true, reason: 'Channel has no bounds.' }
-    if (!(spot > bounds.rangeLow && spot < bounds.rangeHigh)) {
-      return { skip: true, reason: 'Spot is outside the channel.' }
+    const name = pattern.name || pattern.id
+    if (!bounds) return { skip: true, phase: phase || 'inside', reason: 'Channel has no bounds.', pattern: name }
+    const insideSpot = spot > bounds.rangeLow && spot < bounds.rangeHigh
+    const broken = phase === 'breakout' || (phase !== 'inside' && !insideSpot)
+    if (!broken) {
+      return {
+        structure: 'iron-condor',
+        side: 'neutral',
+        pattern: name,
+        target: null,
+        invalidation: null,
+        rangeLow: bounds.rangeLow,
+        rangeHigh: bounds.rangeHigh,
+        phase: 'inside',
+      }
     }
-    return {
-      structure: 'iron-condor',
-      side: 'neutral',
-      pattern: pattern.name || pattern.id,
-      target: null,
-      invalidation: null,
-      rangeLow: bounds.rangeLow,
-      rangeHigh: bounds.rangeHigh,
-    }
+    return directionalRoute({ analysisType, analysis, idea, phase: 'breakout' })
   }
   if (analysisType === 'chart_patterns' && patternFamily(analysis) === 'triangle') {
+    const name = pattern.name || pattern.id
+    if (phase === 'breakout') return directionalRoute({ analysisType, analysis, idea, phase: 'breakout' })
     return {
       structure: 'straddle',
       side: 'neutral',
-      pattern: pattern.name || pattern.id,
+      pattern: name,
       target: null,
       invalidation: null,
       rangeLow: null,
       rangeHigh: null,
       allowStrangle: true,
+      phase: 'inside',
     }
   }
-  const levels = directionalLevels(idea, analysis)
-  if (!levels.side) return { skip: true, reason: 'No clear trade idea.' }
-  if (levels.target == null && levels.invalidation == null) {
-    return { skip: true, reason: 'The analysis did not produce an invalidation price or a target price.' }
-  }
-  if (levels.target == null) return { skip: true, reason: 'The analysis did not produce a target price.' }
-  if (levels.invalidation == null) return { skip: true, reason: 'The analysis did not produce an invalidation price.' }
-  return {
-    structure: levels.side === 'long' ? 'bull-call' : 'bear-put',
-    side: levels.side,
-    pattern: analysisType === 'chart_patterns' ? (pattern.name || pattern.id) : null,
-    target: levels.target,
-    invalidation: levels.invalidation,
-    rangeLow: null,
-    rangeHigh: null,
-  }
+  return directionalRoute({
+    analysisType,
+    analysis,
+    idea,
+    phase: analysisType === 'chart_patterns' ? phase : null,
+  })
+}
+
+/** An iron condor, straddle, or strangle, or a position stored as inside. */
+export function positionIsInside(open) {
+  if (!open) return false
+  if (open.phase === 'breakout') return false
+  if (open.phase === 'inside') return true
+  return open.structure === 'iron-condor' || open.structure === 'straddle' || open.structure === 'strangle'
 }
 
 export function episodeKey({ analysisType, pattern, side }) {

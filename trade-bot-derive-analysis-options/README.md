@@ -1,6 +1,6 @@
 # trade-bot-derive-analysis-options
 
-Decides Derive option spreads from one or more market names, a candle window, and one technical analysis. The underlyings run one after another, in the order written. A clear long or short idea that also has an invalidation price and a target price becomes a bull call or a bear put. When the analysis is `chart_patterns`, a channel can become an iron condor, and a symmetrical triangle can become a long straddle or a long strangle. Each underlying can hold one open entry for each chart pattern.
+Decides Derive option spreads from one or more market names, a candle window, and one technical analysis. The underlyings run one after another, in the order written. A clear long or short idea that also has an invalidation price and a target price becomes a bull call or a bear put. When the analysis is `chart_patterns`, a channel can become an iron condor, and a symmetrical triangle can become a long straddle or a long strangle. A breakout of that pattern closes the inside spread and opens the new one. Each underlying can hold one open entry for each chart pattern.
 
 Dry-run and backtest use a paper balance of 1000 USDC. Live reads the Derive collateral on the selected KeyGen and returns an unsigned order for each leg. The plugin does not sign those orders.
 
@@ -36,11 +36,11 @@ flowchart TD
   budget -->|yes| order[Unsigned legs or paper fill]
 ```
 
-The plugin loads the Derive index candles for each named market, in order, runs the one analysis over that window, and turns the result into a Trade Idea. Only `chart_patterns` can leave the vertical path. A channel, range, or rectangle with spot strictly inside the bounds is an iron condor. A symmetrical triangle is a long straddle, and a strangle when that straddle is refused. Every other pattern, and every other analysis type, needs a side plus both prices. A missing invalidation or a missing target is named in the result, and nothing is opened for that pattern.
+The plugin loads the Derive index candles for each named market, in order, runs the one analysis over that window, and turns the result into a Trade Idea. Only `chart_patterns` can leave the vertical path. A channel, range, or rectangle with spot strictly inside the bounds is an iron condor. A symmetrical triangle is a long straddle, and a strangle when that straddle is refused. A breakout, from the setup phase or from spot leaving the channel, closes that inside spread and becomes a bull call or a bear put when it has a side and both prices. Every other pattern, and every other analysis type, needs a side plus both prices. A missing invalidation or a missing target is named in the result, and nothing new is opened. The inside spread is still closed when the breakout is clear.
 
 The chosen legs are then priced. A buy is taken when the ask is at or below fair. A sell is taken when the bid is at or above fair. A rich call refuses the whole structure. Size is a percent of collateral. Fewer than one contract means the run does nothing.
 
-Each underlying can hold one open entry per chart pattern, so a channel and a triangle can both be open on ETH while BTC is decided next. A second entry for the same chart pattern does nothing. A non-chart analysis, such as supertrend, has one entry of its own on that underlying. The same analysis type, pattern name, and side is bought once, including after that entry has closed. A bar with no structure ends that episode. The next signal for a free pattern may buy once.
+Each underlying can hold one open entry per chart pattern, so a channel and a triangle can both be open on ETH while BTC is decided next. A breakout replaces the inside entry on that same pattern. A second entry for the same phase does nothing. A non-chart analysis, such as supertrend, has one entry of its own on that underlying. The same analysis type, pattern name, and side is bought once, including after that entry has closed. A bar with no structure ends that episode. The next signal for a free pattern may buy once.
 
 ## Arguments
 
@@ -110,7 +110,7 @@ A structure is refused when any call leg is rich. A buy is taken only when the a
 
 Collateral is the budget. Dry-run and backtest use 1000 USDC of paper collateral. On a dry-run the underlyings share that balance, and each new entry is sized from what is still free. Each backtest tape starts again from 1000 USDC. Live reads the free collateral on the Derive account once, then spends it in underlying order. The default budget is 5 percent of the collateral still free. The contract count is the budget divided by the risk of one structure, rounded down. The risk of a debit structure is the net debit. The risk of an iron condor is the larger wing width minus the credit. A budget that cannot buy one contract, or collateral that cannot be read, leaves that entry unchanged.
 
-Open entries are stored in `.position-state.json` in the plugin directory on the node, one slot per chart pattern on each underlying. On the sell day the close still has to be favourable: long legs sold at a bid at or above fair, short legs bought back at an ask at or below fair. When that day cannot close, the next UTC day closes at the market. An invalidation or a target touch closes at the market on the run that sees it.
+Open entries are stored in `.position-state.json` in the plugin directory on the node, one slot per chart pattern on each underlying. A breakout closes the inside spread in that slot before the new structure is opened. On the sell day the close still has to be favourable: long legs sold at a bid at or above fair, short legs bought back at an ask at or below fair. When that day cannot close, the next UTC day closes at the market. An invalidation or a target touch closes at the market on the run that sees it.
 
 ## Modes
 

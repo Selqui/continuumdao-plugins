@@ -97,6 +97,18 @@ test('chart channel and symmetrical triangle route to condor and straddle', () =
     spot: 100,
   })
   assert.equal(condor.structure, 'iron-condor')
+  assert.equal(condor.phase, 'inside')
+  const broken = routeStructure({
+    analysisType: 'chart_patterns',
+    analysis: {
+      patternName: 'channel up',
+      keyLevels: [{ price: 90 }, { price: 110 }],
+    },
+    idea: { status: 'clear', side: 'long', target: { price: 130 }, invalidation: { price: 108 } },
+    spot: 115,
+  })
+  assert.equal(broken.structure, 'bull-call')
+  assert.equal(broken.phase, 'breakout')
   const triangle = routeStructure({
     analysisType: 'chart_patterns',
     analysis: { chartPatternTradeSetup: { patternId: 'symmetrical_triangle', patternName: 'Symmetrical triangle' } },
@@ -104,6 +116,25 @@ test('chart channel and symmetrical triangle route to condor and straddle', () =
     spot: 100,
   })
   assert.equal(triangle.structure, 'straddle')
+  assert.equal(triangle.phase, 'inside')
+  const brokenTriangle = routeStructure({
+    analysisType: 'chart_patterns',
+    analysis: {
+      chartPatternTradeSetup: {
+        patternId: 'symmetrical_triangle',
+        patternName: 'Symmetrical triangle',
+        entryPhase: 'post_breakout_immediate',
+        status: 'clear',
+        side: 'short',
+        targetPrice: 80,
+        invalidationPrice: 105,
+      },
+    },
+    idea: {},
+    spot: 95,
+  })
+  assert.equal(brokenTriangle.structure, 'bear-put')
+  assert.equal(brokenTriangle.phase, 'breakout')
 })
 
 test('a rich call refuses the pair', () => {
@@ -357,4 +388,74 @@ test('two chart patterns on one underlying can both be open', async () => {
   assert.deepEqual(still.map((row) => row.pattern), ['double bottom', 'cup and handle'])
   assert.equal(opened[0].underlying, 'ETH')
   assert.equal(opened[1].underlying, 'ETH')
+})
+
+test('a breakout closes the inside spread and opens the new one', async () => {
+  const day = Date.UTC(2026, 0, 10) / 1000
+  const strikes = [80, 90, 100, 110, 120, 130, 140]
+  function tape(ts, spot) {
+    const rows = []
+    for (const type of ['call', 'put']) {
+      for (const strike of strikes) {
+        const time = yearFraction(ts, expiry)
+        const model = blackScholesMerton({ type, spot, strike, vol: 0.5, time, rate: 0, dividend: 0 }).price
+        rows.push({
+          instrumentName: `ETH-20260120-${strike}-${type === 'call' ? 'C' : 'P'}`,
+          type,
+          strike,
+          expiry,
+          index: spot,
+          forward: spot,
+          iv: 0.5,
+          mark: model,
+          delta: type === 'call' ? 0.4 : -0.4,
+          bid: model,
+          ask: model * 0.9,
+        })
+      }
+    }
+    return rows
+  }
+  const snapshots = [
+    { ts: day - 3 * 86400, spot: 100, tickers: tape(day - 3 * 86400, 100) },
+    { ts: day + 3600, spot: 100, tickers: tape(day + 3600, 100) },
+    { ts: day + 7200, spot: 115, tickers: tape(day + 7200, 115) },
+  ]
+  const candles = [
+    { timestampMs: (day + 3600) * 1000, open: 100, high: 101, low: 99, close: 100 },
+    { timestampMs: (day + 7200) * 1000, open: 112, high: 116, low: 111, close: 115 },
+  ]
+  const channel = {
+    patternName: 'channel up',
+    keyLevels: [{ price: 90 }, { price: 110 }],
+  }
+  const result = await walkBacktest({
+    snapshots,
+    candles,
+    buyDeltaDays: 2,
+    sellDeltaDays: 1,
+    percent: 50,
+    model: 'black-scholes',
+    competition: false,
+    analysisType: 'chart_patterns',
+    underlying: 'ETH',
+    initialBalanceUsdc: 1000,
+    startIndex: 0,
+    analysisAt(index) {
+      if (index === 0) return { analysis: channel, idea: {} }
+      return {
+        analysis: channel,
+        idea: { status: 'clear', side: 'long', target: { price: 140 }, invalidation: { price: 108 } },
+      }
+    },
+  })
+  assert.equal(result.error, undefined, JSON.stringify(result.skipped || result.reasons || result))
+  const opened = result.ledger.filter((row) => row.status === 'opened')
+  const closed = result.ledger.filter((row) => row.status === 'closed')
+  assert.deepEqual(opened.map((row) => row.structure), ['iron-condor', 'bull-call'])
+  assert.equal(closed.length, 1)
+  assert.equal(closed[0].structure, 'iron-condor')
+  assert.equal(closed[0].reason, 'breakout')
+  assert.equal(closed[0].candle, 2)
+  assert.equal(opened[1].candle, 2)
 })
