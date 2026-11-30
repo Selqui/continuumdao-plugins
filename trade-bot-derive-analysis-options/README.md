@@ -14,6 +14,8 @@ Chat command:
 
 The first word is one market, or several markets separated by commas. Then come the interval, the candle count, and the analysis. The rest may follow in any order. `buy-delta-days` and `sell-delta-days` are required.
 
+The node registers the decision as `plugin_trade_bot_derive_analysis_options_derive_options_decision` when the skill loads. That name is not in the Continuum catalog.
+
 ## How a run decides
 
 ```mermaid

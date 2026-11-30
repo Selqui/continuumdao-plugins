@@ -3,9 +3,11 @@ description: Derive option spreads for one or more markets and one analysis type
 argument-hint: <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [keygen <KeyGen id>]
 ---
 
-Load the `trade-bot-derive-analysis-options` skill, then call `derive_options_decision` once.
+Load the `trade-bot-derive-analysis-options` skill once, then follow it. Do not load that skill a second time.
 
-Load the catalog MCP server `options-analysis` with `agent_load_mcp_server` before that call. If the load fails, stop and say so. Do not call the decision tool.
+Load the catalog MCP server `options-analysis` with `agent_load_mcp_server` before the decision. If that load fails, stop and say so. Do not call the decision tool.
+
+The decision tool is `plugin_trade_bot_derive_analysis_options_derive_options_decision`. Loading the skill puts that name on the tool list. Call it once. It is not a Continuum catalog tool. Do not search the catalog for it. Do not load this plugin as an MCP server.
 
 The plugin runs the analysis itself. Do not call an `analyze_` chart tool in this turn. Do not draw a chart from this result.
 

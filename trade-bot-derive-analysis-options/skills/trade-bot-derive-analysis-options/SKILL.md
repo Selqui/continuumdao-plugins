@@ -5,11 +5,11 @@ description: Decide Derive option spreads for one or more underlyings and one te
 
 # trade-bot-derive-analysis-options
 
-One tool, `derive_options_decision`. **This plugin never signs and never posts a multi-sign request.** An open or a close returns an unsigned payload. The agent opens the sign request.
+The tool is `plugin_trade_bot_derive_analysis_options_derive_options_decision`. Loading this skill puts that name on the tool list. Call it once, after `options-analysis` has loaded. It is not a Continuum catalog tool, so do not search the catalog and do not activate a tool group. Do not load this plugin as an MCP server. If this skill is already in the turn, do not call `agent_load_skill` again. A second identical load ends the turn before the decision runs. **This plugin never signs and never posts a multi-sign request.** An open or a close returns an unsigned payload. The agent opens the sign request.
 
-The tools of the catalog MCP server `options-analysis` must be loaded with `agent_load_mcp_server` before this decision. If that load fails, stop. Do not call `derive_options_decision`.
+The catalog MCP server `options-analysis` must be loaded with `agent_load_mcp_server` before this decision. If that load fails, stop. Do not call the decision tool.
 
-Call only `derive_options_decision` for this decision. Do not call an `analyze_` chart tool in the same turn, and do not draw a chart from this result. The plugin returns the decision or the backtest ledger.
+Do not call an `analyze_` chart tool in the same turn, and do not draw a chart from this result. The plugin returns the decision or the backtest ledger.
 
 ## Arguments
 
