@@ -243,7 +243,7 @@ export default async function plugin(pi) {
       buyDeltaDays: { type: 'number', description: 'Expiry is the listed date this many UTC days from today. Both legs share it.' },
       sellDeltaDays: { type: 'number', description: 'Close on this many UTC days after entry. Must be below buyDeltaDays.' },
       model: { type: 'string', description: 'Black-Scholes, Binomial, or Heston. Default Black-Scholes.' },
-      percent: { type: 'number', description: 'Percent of Derive collateral the structure may use. Default 50.' },
+      percent: { type: 'number', description: 'Percent of Derive collateral the structure may use. Default 5.' },
       analysisSettings: { type: 'object', description: 'Desk settings passed in by the caller. This plugin does not read trade-desk.yaml.' },
       keygen: { type: 'string', description: 'KeyGen id for a live collateral read. Omit it for the preferred KeyGen.' },
       initialBalanceUsdc: { type: 'string', description: 'Paper collateral for dry-run and backtest. Default 1000.' },
@@ -276,7 +276,7 @@ export default async function plugin(pi) {
       const parsedModel = parseModel(args.model)
       if (parsedModel.error) return { error: parsedModel.error }
       const competition = asBool(args.competition)
-      const percent = Number(args.percent) > 0 ? Number(args.percent) : 50
+      const percent = Number(args.percent) > 0 ? Number(args.percent) : 5
       const settings = args.analysisSettings && typeof args.analysisSettings === 'object' ? { ...args.analysisSettings } : {}
       const state = mode === 'backtest' ? {} : await readPositionState(stateFile)
       let collateral = Number(args.initialBalanceUsdc) > 0 ? Number(args.initialBalanceUsdc) : PAPER_COLLATERAL

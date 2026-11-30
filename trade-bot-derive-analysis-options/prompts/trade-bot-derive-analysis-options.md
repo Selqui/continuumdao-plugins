@@ -28,7 +28,7 @@ Read the remainder from the left.
 - `buy-delta-days` takes the next whole number. Pass it as `buyDeltaDays`. It is required.
 - `sell-delta-days` takes the next whole number. Pass it as `sellDeltaDays`. It is required and must be below `buyDeltaDays`.
 - `model` takes the next token: `Black-Scholes`, `Binomial`, or `Heston`. Pass it as `model`. When the word is absent, the plugin uses Black-Scholes.
-- A remaining number, or a number with `%`, is `percent`. Otherwise `percent` is 50. The day counts and the model token are not `percent`.
+- A remaining number, or a number with `%`, is `percent`. Otherwise `percent` is 5. The day counts and the model token are not `percent`.
 - `backtest`, `dry-run`, and `live` choose `mode`. If none is present, use `dry-run`.
 - The word `competition` turns that switch on. Leave it off when the word is absent.
 - `keygen` takes the next token, the KeyGen id. Pass it as `keygen`. Omit it to use the preferred KeyGen for this chat.

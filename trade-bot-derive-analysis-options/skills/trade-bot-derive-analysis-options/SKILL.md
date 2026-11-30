@@ -22,7 +22,7 @@ Do not call an `analyze_` chart tool in the same turn, and do not draw a chart f
 - `buyDeltaDays` and `sellDeltaDays` are required. `sellDeltaDays` is below `buyDeltaDays`. Both legs share the listed expiry on UTC today plus `buyDeltaDays`. The close is attempted on UTC entry day plus `sellDeltaDays`.
 - `model` is `Black-Scholes`, `Binomial`, or `Heston`. The default is Black-Scholes. Heston fits only the selected expiry. A thin smile is skipped and is not repriced with Black-Scholes.
 - `competition` limits the book to `NVDA`, `US100`, `US500`, `WTI`, `ANT`, `GOLD`, and `XAU`, and to absolute delta 0.10 to 0.60 on every leg. Gold is `GOLD`. `XAU` is accepted when that is the Derive currency.
-- `percent` is the share of collateral the structure may use. The default is 50. Fewer than one contract means do not trade.
+- `percent` is the share of collateral the structure may use. The default is 5. Fewer than one contract means do not trade.
 - `keygen` is optional and used on `live`. Omit it for the preferred KeyGen.
 
 ## Decision
