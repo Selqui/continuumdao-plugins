@@ -23,7 +23,17 @@ Do not call an `analyze_` chart tool in the same turn, and do not draw a chart f
 - `model` is `Black-Scholes`, `Binomial`, or `Heston`. The default is Black-Scholes. Heston fits only the selected expiry. A thin smile is skipped and is not repriced with Black-Scholes.
 - `competition` limits the book to `NVDA`, `US100`, `US500`, `WTI`, `ANT`, `GOLD`, and `XAU`, and to absolute delta 0.10 to 0.60 on every leg. Gold is `GOLD`. `XAU` is accepted when that is the Derive currency.
 - `percent` is the share of collateral the structure may use. The default is 5. Fewer than one contract means do not trade.
-- `keygen` is optional and used on `live`. Omit it for the preferred KeyGen.
+- `keygen` is optional. Omit it for the preferred KeyGen. Dry-run and live check that address. Backtest does not. Live also reads its Derive collateral.
+
+## Registration
+
+Dry-run and live check whether the KeyGen Ethereum address is registered with Derive. Backtest does not. A registration lasts about 7 days. The plugin does not sign.
+
+When the result `decision` is `login`, call `tool` once with `toolArguments`. That is `ctm_derive_build_owner_login_multisign`. Open that one sign request and stop. Do not call the register tool in this turn. The owner login lasts 30 minutes and is only used to register the address.
+
+When the result `decision` is `register`, the owner login has already been saved. Call `tool` once with `toolArguments`. That is `ctm_derive_build_set_session_key_multisign`. Open that sign request and stop. Call this decision tool again after the broadcast completes.
+
+Either return has no `results`. A registered address continues into the decision.
 
 ## Decision
 

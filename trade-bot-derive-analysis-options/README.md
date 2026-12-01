@@ -54,7 +54,7 @@ Each underlying can hold one open entry per chart pattern, so a channel and a tr
 - `model` — `Black-Scholes` (the default), `Binomial`, or `Heston`. This is the fair-price engine on a stored snapshot. Heston fits only the selected expiry. A thin smile is skipped and is left as a refusal, so that run is not quietly repriced with Black-Scholes.
 - `competition` — omit it, or include the word. With the word, the underlying must be `NVDA`, `US100`, `US500`, `WTI`, `ANT`, `GOLD`, or `XAU`, and every leg's absolute delta at entry must sit from 0.10 to 0.60. Gold is `GOLD`. `XAU` is accepted when that is the Derive currency.
 - `percent` — a positive number, default `5`. The share of Derive collateral the structure may use. A debit structure is sized so the net debit stays inside that budget. An iron condor is sized so the larger wing width minus the credit stays inside that budget. A number written with `%` is the same argument.
-- `keygen` — omit it to use the preferred KeyGen for this chat, or pass a KeyGen id. Live only. That KeyGen supplies the wallet whose Derive collateral is read, and the unsigned payload is built for that wallet.
+- `keygen` — omit it to use the preferred KeyGen for this chat, or pass a KeyGen id. Dry-run and live check whether that Ethereum address is registered with Derive. Backtest does not. Registration lasts about 7 days. An unregistered address returns a login signature first. After that broadcast is saved, the next run returns the registration signature. The plugin does not sign either one. Live also reads that address for collateral.
 
 The analysis periods and the chart-pattern confidence come from `trade-desk.yaml` on the node. The plugin does not read that file. The agent passes the desk lines in with the call.
 

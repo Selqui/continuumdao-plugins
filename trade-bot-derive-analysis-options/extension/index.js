@@ -5,6 +5,8 @@
  * and a target becomes a bull call or a bear put. Only chart_patterns may
  * open an iron condor, a long straddle, or a long strangle.
  * The plugin never signs and does not check instant auto-broadcast.
+ * Dry-run and live check Derive registration. Backtest does not. Login is one signature.
+ * Register is the next signature, after that login has been saved.
  */
 
 import { fallbackChain, priceSnapshotChain, realizedVol } from './price.js'
@@ -30,6 +32,7 @@ import {
   positionIsInside,
   parseModel,
   parseUnderlyings,
+  registrationStep,
   routeStructure,
   underlyingExit,
   utcDayStart,
@@ -205,6 +208,55 @@ function reservedTotal(state) {
   return total
 }
 
+async function resolveKeyGen(pi, keygen, mode) {
+  try {
+    if (keygen) {
+      const resolved = await pi.keyGenEthereumAddress(String(keygen))
+      return {
+        wallet: String((resolved && resolved.address) || ''),
+        keyGenId: String((resolved && resolved.keyGenId) || keygen),
+      }
+    }
+    if (typeof pi.preferredKeyGenAddress === 'function') {
+      return { wallet: String(pi.preferredKeyGenAddress() || ''), keyGenId: '' }
+    }
+    return { wallet: '', keyGenId: '' }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    if (!keygen && mode !== 'live' && /no preferred KeyGen/i.test(message)) return { wallet: '', keyGenId: '' }
+    return { error: message }
+  }
+}
+
+async function registrationFor(derive, keyGen) {
+  if (typeof derive.deriveLoginRegistrationStatus !== 'function') {
+    return { error: 'This node cannot check Derive registration. Update the DeFi library.' }
+  }
+  let status
+  try {
+    status = derive.deriveLoginRegistrationStatus(keyGen.wallet)
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) }
+  }
+  const step = registrationStep(status)
+  if (!step) return { pending: null }
+  return {
+    pending: {
+      decision: step.decision,
+      reason: step.reason,
+      wallet: keyGen.wallet,
+      ...(keyGen.keyGenId ? { keyGenId: keyGen.keyGenId } : {}),
+      tool: step.tool,
+      toolArguments: {
+        executorAddress: keyGen.wallet,
+        purposeText: step.purposeText,
+        chainId: 1,
+      },
+      ...(status && status.ownerLoginExpiresAtMs != null ? { ownerLoginExpiresAtMs: status.ownerLoginExpiresAtMs } : {}),
+    },
+  }
+}
+
 async function readLiveCollateral(derive, wallet) {
   let subs
   try {
@@ -232,7 +284,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'derive_options_decision',
-    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Each underlying can hold one entry per chart pattern. A breakout closes the inside spread and opens the new one. A side with an invalidation and a target becomes a bull call or a bear put. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live returns an unsigned spread. Does not sign and does not draw a chart.',
+    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Dry-run and live check that the KeyGen address is registered with Derive. Backtest does not. An unregistered address returns a login signature, then a register signature after that login is saved. Each underlying can hold one entry per chart pattern. A breakout closes the inside spread and opens the new one. A side with an invalidation and a target becomes a bull call or a bear put. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live returns an unsigned spread. Does not sign and does not draw a chart.',
     parameters: {
       underlyings: { type: 'string', description: 'Derive underlyings in order, such as ETH, BTC or ["ETH", "BTC"]. A contract address is rejected.' },
       asset: { type: 'string', description: 'One Derive underlying, or several separated by commas. A contract address is rejected.' },
@@ -246,7 +298,7 @@ export default async function plugin(pi) {
       model: { type: 'string', description: 'Black-Scholes, Binomial, or Heston. Default Black-Scholes.' },
       percent: { type: 'number', description: 'Percent of Derive collateral the structure may use. Default 5.' },
       analysisSettings: { type: 'object', description: 'Desk settings passed in by the caller. This plugin does not read trade-desk.yaml.' },
-      keygen: { type: 'string', description: 'KeyGen id for a live collateral read. Omit it for the preferred KeyGen.' },
+      keygen: { type: 'string', description: 'KeyGen id whose Ethereum address is checked for Derive registration. Omit it for the preferred KeyGen. Live also reads that address for collateral.' },
       initialBalanceUsdc: { type: 'string', description: 'Paper collateral for dry-run and backtest. Default 1000.' },
     },
     async execute(args) {
@@ -282,20 +334,20 @@ export default async function plugin(pi) {
       const state = mode === 'backtest' ? {} : await readPositionState(stateFile)
       let collateral = Number(args.initialBalanceUsdc) > 0 ? Number(args.initialBalanceUsdc) : PAPER_COLLATERAL
       let subaccountId = null
-      if (mode === 'live') {
-        let wallet = ''
-        try {
-          if (args.keygen) {
-            const resolved = await pi.keyGenEthereumAddress(String(args.keygen))
-            wallet = resolved && resolved.address
-          } else if (typeof pi.preferredKeyGenAddress === 'function') {
-            wallet = pi.preferredKeyGenAddress()
-          }
-        } catch (err) {
-          return { error: err instanceof Error ? err.message : String(err) }
+      let keyGen = { wallet: '', keyGenId: '' }
+      if (mode !== 'backtest') {
+        keyGen = await resolveKeyGen(pi, args.keygen, mode)
+        if (keyGen.error) return { error: keyGen.error }
+        if (keyGen.wallet) {
+          const registration = await registrationFor(derive, keyGen)
+          if (registration.error) return { error: registration.error }
+          if (registration.pending) return registration.pending
+        } else if (mode === 'live') {
+          return { decision: 'nothing', reason: 'Collateral cannot be read without a KeyGen address.' }
         }
-        if (!wallet) return { decision: 'nothing', reason: 'Collateral cannot be read without a KeyGen address.' }
-        const account = await readLiveCollateral(derive, wallet)
+      }
+      if (mode === 'live') {
+        const account = await readLiveCollateral(derive, keyGen.wallet)
         if (account.error) return { decision: 'nothing', reason: account.error }
         collateral = account.collateral
         subaccountId = account.subaccountId

@@ -505,3 +505,26 @@ export function calendarExit(position, nowSec, favourable) {
   if (today >= sellDay && favourable) return 'sell-delta'
   return null
 }
+
+/**
+ * The next Derive signature when this KeyGen is not registered.
+ * Login is one signature. Register is the next, and only after that login is saved.
+ * A registered key lasts about 7 days, so a null result means the decision can run.
+ */
+export function registrationStep(status) {
+  if (status && status.registered) return null
+  if (status && status.ownerLoginFresh) {
+    return {
+      decision: 'register',
+      tool: 'ctm_derive_build_set_session_key_multisign',
+      purposeText: 'Derive: register login key',
+      reason: 'The owner login is saved. Sign the registration now. The login key lasts about 7 days.',
+    }
+  }
+  return {
+    decision: 'login',
+    tool: 'ctm_derive_build_owner_login_multisign',
+    purposeText: 'Derive: sign owner login',
+    reason: 'The KeyGen address is not registered with Derive. Sign the owner login. After that broadcast completes, the next run can register the address.',
+  }
+}

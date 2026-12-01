@@ -10,6 +10,7 @@ import {
   parseUnderlyings,
   legsArePriced,
   parseModel,
+  registrationStep,
   routeStructure,
   selectLegs,
   sizeContracts,
@@ -458,4 +459,14 @@ test('a breakout closes the inside spread and opens the new one', async () => {
   assert.equal(closed[0].reason, 'breakout')
   assert.equal(closed[0].candle, 2)
   assert.equal(opened[1].candle, 2)
+})
+
+test('an unregistered KeyGen asks for the owner login before registration', () => {
+  const login = registrationStep({ registered: false, ownerLoginFresh: false })
+  assert.equal(login.decision, 'login')
+  assert.equal(login.tool, 'ctm_derive_build_owner_login_multisign')
+  const register = registrationStep({ registered: false, ownerLoginFresh: true })
+  assert.equal(register.decision, 'register')
+  assert.equal(register.tool, 'ctm_derive_build_set_session_key_multisign')
+  assert.equal(registrationStep({ registered: true, ownerLoginFresh: false }), null)
 })
