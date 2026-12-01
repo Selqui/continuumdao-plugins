@@ -278,11 +278,16 @@ async function readLiveCollateral(derive, wallet) {
 }
 
 export default async function plugin(pi) {
+  const userFolder = userFolderFromEntrypoint(import.meta.url)
+  // Same as fetch-ohlcv-candles: the candle loader then checks data/databases/ohlcv.sqlite.
+  // A missing file fetches the venue and does not create the database.
+  if (userFolder && !(process.env.MPC_AUTH_USER_FOLDER || '').trim()) {
+    process.env.MPC_AUTH_USER_FOLDER = userFolder
+  }
   const derive = await pi.importDefi('protocols/evm/derive')
   const ideas = await pi.importMarket('trade-ideas')
   const ohlcv = await pi.importMarket('ohlcv')
   const stateFile = positionStateFile(import.meta.url)
-  const userFolder = userFolderFromEntrypoint(import.meta.url)
 
   pi.registerTool({
     name: 'derive_options_decision',

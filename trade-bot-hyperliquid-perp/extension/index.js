@@ -11,7 +11,7 @@
  */
 
 import { readFile, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const CHAIN_ID = 999
@@ -832,7 +832,21 @@ function orderPayload(action, coin, side, limitPx, size, szDecimals) {
   }
 }
 
+function userFolderFromEntrypoint(entrypointUrl) {
+  const extensionDir = dirname(fileURLToPath(entrypointUrl))
+  const pluginDir = dirname(extensionDir)
+  const pluginsDir = dirname(pluginDir)
+  if (basename(extensionDir) !== 'extension' || basename(pluginsDir) !== 'plugins') return ''
+  return dirname(pluginsDir)
+}
+
 export default async function plugin(pi) {
+  const userFolder = userFolderFromEntrypoint(import.meta.url)
+  // Same as fetch-ohlcv-candles: the candle loader then checks data/databases/ohlcv.sqlite.
+  // A missing file fetches the venue and does not create the database.
+  if (userFolder && !(process.env.MPC_AUTH_USER_FOLDER || '').trim()) {
+    process.env.MPC_AUTH_USER_FOLDER = userFolder
+  }
   const hl = await pi.importDefi('protocols/evm/hyperliquid')
   const ideas = await pi.importMarket('trade-ideas')
 
