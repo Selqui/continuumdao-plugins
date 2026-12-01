@@ -29,9 +29,9 @@ Do not call an `analyze_` chart tool in the same turn, and do not draw a chart f
 
 Dry-run and live check whether the KeyGen Ethereum address is registered with Derive. Backtest does not. A registration lasts about 7 days. The plugin does not sign. Other nodes auto-agree, and this node auto-broadcasts, so do not stop for a person to sign.
 
-When the result `decision` is `login`, call `tool` once with `toolArguments`. That is `ctm_derive_build_owner_login_multisign`. Then wait `waitSeconds`, which is 2 minutes. Call this decision tool again with the same arguments. Do not open the register tool before that wait.
+When the result `decision` is `login`, call `tool` once with `toolArguments`. That is `ctm_derive_build_owner_login_multisign`. Then wait `waitSeconds`, which is 1 minute. Call this decision tool again with the same arguments. Do not open the register tool before that wait.
 
-When the result `decision` is `register`, the owner login is saved. Call `tool` once with `toolArguments`. That is `ctm_derive_build_set_session_key_multisign`. Then wait `waitSeconds`, which is 2 minutes. Call this decision tool again with the same arguments.
+When the result `decision` is `register`, the owner login is saved. Call `tool` once with `toolArguments`. That is `ctm_derive_build_set_session_key_multisign`. Then wait `waitSeconds`, which is 1 minute. Call this decision tool again with the same arguments.
 
 A result that has `results` is the analysis. Report it. The login key is registered. If a second check is still `login` or `register`, say that step did not finish. Do not open a second copy of the same signature.
 
