@@ -29,7 +29,7 @@ Which contracts get those two orders:
 
 Size uses free collateral, the cash the account can still commit. The argument `percent` is the share of that cash the whole book may use. The default is 5, so 10,000 USDC of free collateral allows 500 USDC across every quoted contract. That 500 is split in equal parts across the contracts that passed the filters. Each part is turned into a number of contracts by dividing by the fair price, then rounded down to the exchange amount step. A result below one step places no order on that name. The bid and the ask on one name use the same size.
 
-After a fill the next quote leans against the inventory. Suppose the bid in the example is hit, so the account is long 1 call. The next ask is lowered, so the long is easier to sell, and the next bid is also lowered, so the account is less willing to buy a second call. A short position does the opposite: the bid moves up and the ask moves up. The shade is one argument, in the same price points as the half-spread, multiplied by the number of contracts held.
+After a fill the next quote leans against the inventory. Suppose the bid in the example is hit, so the account is long 1 call. The next ask is lowered, so the long is easier to sell, and the next bid is also lowered, so the account is less willing to buy a second call. A short position does the opposite: the bid moves up and the ask moves up. The shift is the number of contracts held times a price-point multiplier. This version keeps that multiplier at 0, so a fill does not move the next quote. The perpetual hedge still sees the position.
 
 An order that is already resting is left alone while the new model price stays within the half-spread of the resting price. Once the model price moves by more than that, the resting order is replaced. A replace is one cancel-and-new-order on that same name, side, and size.
 
@@ -71,15 +71,94 @@ The hedge is placed in bands, so a small wobble does not churn the perpetual:
 
 Positions are the live option positions and the live perpetual on the KeyGen's subaccount.
 
-## One pass
+## Cadence
 
-Dry-run and live first check that the KeyGen address is registered with Derive. A registration lasts about 7 days. An unregistered address returns an owner-login signature, waits 1 minute, and is called again. A saved owner login returns the registration signature, waits 1 minute, and is called again. The plugin does not sign either one. Backtest skips this check. Quotes and hedges are produced only once the address is registered.
+The default schedule is a cron every 30 minutes. The pass is not a resident loop, and it is not tied to a 15-minute candle. The quote uses the option chain, the forward, and the fitted volatility.
 
-Each pass then:
+A 15-minute cron is only used with a cap of about 10 signatures in that pass. A 60-minute cron is used when the dead-band is widened. The first posting of a large book takes many passes: the hedge is signed first, then the next unsigned names.
 
-- Loads the listed chain for the named coins, inside the delta band and the expiry window.
-- Builds the fair prices with the steps above, and shades them by inventory.
-- Compares them with the open orders. A new contract is a place. A resting order whose model price has moved by more than the half-spread is a replace. A contract that failed the test is a cancel.
-- Places the perpetual hedge for the band the net delta sits in.
+## Run
 
-Dry-run returns the fits, the tests that failed, the quotes, and the hedge. Backtest replays stored Derive snapshots from `options.sqlite`. Each bar refits the surface, applies the same tests, and fills the stored bids and asks. The ledger splits the result into spread PnL, the path of the Greeks, and the perpetual hedge PnL. Live returns the unsigned place, replace, and cancel payloads, one order at a time, and does not sign them.
+Copy this directory to `user_folder/plugins/options-mm-derive/` on the node. Approve `net:https` and `user_folder:write` before the entrypoint can run. The chat command is `/options-mm-derive`. The tool is `plugin_options_mm_derive_options_mm_decision`. Call it once per pass. It does not sign.
+
+The pricing code is `@continuumdao/quantlib` in this repository at `lib/quantlib`, version 0.3.0. A node that copies only this plugin directory needs that package installed beside it. The copy under `options-mm-derive/node_modules` is that package.
+
+Dry-run and live check that the KeyGen address is registered with Derive. A registration lasts about 7 days. Backtest skips the check. The plugin does not sign the login or the registration.
+
+- An unregistered address returns `decision: login` and `ctm_derive_build_owner_login_multisign`. Wait 1 minute, then call this tool again with the same arguments.
+- A saved owner login returns `decision: register` and `ctm_derive_build_set_session_key_multisign`. Wait 1 minute, then call this tool again.
+- Do not open a second copy of the same signature. Other nodes auto-agree, and this node auto-broadcasts.
+- Live with no KeyGen address returns `Collateral cannot be read without a KeyGen address.`
+
+Each quoting pass then:
+
+- Loads the chain for the named coins, inside the delta band and the expiry window.
+- Fits the surface above. The volatility error cap is 0.02. The option amount step is 0.01. The perpetual amount step is 0.001.
+- Compares the new quotes with the open orders. A new contract is a place. A resting order whose limit has moved by more than the half-spread is a replace. A contract that failed the test is a cancel.
+- Adds the perpetual hedge for the band the net delta sits in.
+
+Dry-run is the default. It uses the latest Derive snapshot in `user_folder/data/databases/options.sqlite` when that file has the coin. Those snapshots come from `options-data-storage`. When the file is missing, the pass reads the public Derive tickers. Paper collateral is 1000 USDC. The result is the fitted model, the contracts that failed a test, the quotes, and the hedge. It does not return an order payload.
+
+Backtest replays every stored Derive snapshot for each coin, in time order. A missing database is an error. Each bar refits the surface, applies the same tests, and fills the stored bids and asks. A stored bid at or above the resting ask sells. A stored ask at or below the resting bid buys. The ledger for each coin is `spreadPnl`, `greekPnl`, and `hedgePnl`. Paper collateral is 1000 USDC.
+
+Live reads free collateral and the subaccount from the KeyGen. It fetches the public chain for the expiry window. Pass `positions` and `openOrders` from `ctm_derive_fetch_positions` and `ctm_derive_fetch_open_orders` when the pass does not already have them. The result is `payloads`, at most 10, with `signed: false`. The hedge is first. `deferred` is the count left for the next pass. Sign one payload, wait 1 minute, then sign the next.
+
+A hedge payload has no limit price. Read the public perpetual ticker. A buy rests at the venue bid. A sell rests at the venue ask. Put that price in `toolArguments.limitPrice`, then call the tool. `maxFee` is `1000`. `timeInForce` is `post_only`. A TWAP also has `ticketKind`, `algoDurationSec`, and `algoNumSlices`.
+
+A cancel calls `ctm_derive_build_cancel_multisign`. A new quote calls `ctm_derive_build_place_order_multisign`. A moved quote calls `ctm_derive_build_replace_order_multisign` with `orderIdToCancel` or `nonceToCancel`.
+
+The result is `results`, one object per coin, in the order given. A failure before that list is `error` and the later coins do not run.
+
+## Arguments
+
+- `underlyings` — one or more Derive names, comma-separated, in the order to run them. `ETH` or `ETH, SOL`. Required.
+- `mode` — `dry-run`, `backtest`, or `live`. Default `dry-run`.
+- `halfSpread` — option price points around fair. Default `1`. The worked example above uses `5`.
+- `percent` — share of free collateral for the whole book, split equally across the contracts that pass. Default `5`. Paper collateral is 1000 USDC, so the default budget is 50 USDC.
+- `minDelta` — absolute delta floor. Default `0.05`. A contract with no published delta is skipped.
+- `maxDelta` — absolute delta cap. Default `0.95`.
+- `expiryStartDays` — nearest expiry, in days from now. Default `1`.
+- `expiryDurationDays` — length of the window after that start. Default `179`, so the window runs through 180 days.
+- `minResidual` — perpetual dead-band, in coin delta. Inside it, no hedge. Default `0`.
+- `outerResidual` — residual above which the hedge is a TWAP. Default is no outer band, so every hedge that trades is one post-only limit.
+- `keygen` — KeyGen id. Omit it for the preferred KeyGen. Dry-run and live check that address. Live also reads its collateral.
+- `positions` — option and perpetual positions for this book. Each row needs `instrumentName` and `amount`. Live uses these when the DeFi library does not return the book.
+- `openOrders` — resting orders. Each row needs `instrumentName`, `side` (`buy` or `sell`), `limitPrice`, and `orderId` or `nonce`.
+
+## Examples
+
+A dry-run is the default. This quotes ETH from the latest stored snapshot, or from the public book when that snapshot is missing, with a half-spread of 1 and 5 percent of 1000 USDC:
+
+```text
+/options-mm-derive ETH
+```
+
+ETH, then SOL. Each coin is its own fit and its own hedge, sized from the full 1000 USDC paper collateral:
+
+```text
+/options-mm-derive ETH, SOL
+```
+
+The worked example: half-spread of 5, so a fair price of 120 quotes 115 and 125. Ten percent of paper collateral, and only contracts from 7 days out through another 30 days:
+
+```text
+/options-mm-derive ETH halfSpread 5 percent 10 expiryStartDays 7 expiryDurationDays 30
+```
+
+A backtest replays the stored ETH tape. The ledger splits spread PnL, the greek path, and the perpetual hedge. Widen the dead-band so a small residual does not trade the perpetual:
+
+```text
+/options-mm-derive ETH backtest minResidual 0.5
+```
+
+Live on the preferred KeyGen. The pass returns at most 10 unsigned orders. The hedge is first. Set the perpetual limit from the public book before signing that payload:
+
+```text
+/options-mm-derive ETH live minResidual 0.1 outerResidual 1
+```
+
+The same live pass on a named KeyGen, with a tighter delta band:
+
+```text
+/options-mm-derive ETH, SOL live keygen <KeyGen id> minDelta 0.1 maxDelta 0.6
+```

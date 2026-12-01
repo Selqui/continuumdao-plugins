@@ -5,3 +5,5 @@ node_modules/
 !options-data-storage/node_modules/**
 !trade-bot-derive-analysis-options/node_modules/
 !trade-bot-derive-analysis-options/node_modules/**
+!options-mm-derive/node_modules/
+!options-mm-derive/node_modules/**

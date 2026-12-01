@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { decideUnderlying, payloadsFor } from '../extension/decide.js'
+import { replayBook } from '../extension/backtest.js'
+import { registrationStep } from '../extension/register.js'
+
+const NOW = 1_700_000_000
+
+function chain() {
+  const strikes = [
+    { strike: 80, delta: -0.25, type: 'put' },
+    { strike: 90, delta: -0.4, type: 'put' },
+    { strike: 100, delta: 0.5, type: 'call' },
+    { strike: 110, delta: 0.25, type: 'call' },
+    { strike: 120, delta: 0.15, type: 'call' },
+    { strike: 130, delta: 0.08, type: 'call' },
+  ]
+  const rows = []
+  for (const days of [40, 80]) {
+    const expiry = NOW + days * 24 * 60 * 60
+    const time = days / 365.25
+    for (const row of strikes) {
+      const side = row.type === 'call' ? 'C' : 'P'
+      rows.push({
+        instrumentName: `ETH-${days}-${row.strike}-${side}`,
+        optionType: side,
+        strike: row.strike,
+        expiry,
+        time,
+        indexPx: 100,
+        forward: 100,
+        bidPx: 1,
+        askPx: 40,
+        greeks: { iv: 0.3, delta: row.delta },
+      })
+    }
+  }
+  return rows
+}
+
+test('registration is login, then register, then done', () => {
+  assert.equal(registrationStep(null).decision, 'login')
+  assert.equal(registrationStep({ ownerLoginFresh: true }).decision, 'register')
+  assert.equal(registrationStep({ registered: true }), null)
+})
+
+test('one pass quotes both sides and signs the hedge before new quotes', () => {
+  const rows = chain()
+  const name = rows.find((row) => row.optionType === 'C').instrumentName
+  const decision = decideUnderlying(rows, {
+    now: NOW,
+    currency: 'ETH',
+    halfSpread: 0.5,
+    errorCap: 0.05,
+    amountStep: 0.01,
+    collateral: 1000,
+    positions: [{ instrumentName: name, amount: 2 }],
+    perpStep: '0.001',
+  })
+  assert.ok(decision.contracts.length > 0, JSON.stringify(decision.failures))
+  assert.equal(decision.actions[0].kind, 'hedge')
+  assert.ok(decision.actions.length <= 10)
+  const payloads = payloadsFor(decision, '1')
+  assert.equal(payloads[0].kind, 'hedge')
+  assert.equal(payloads[0].toolArguments.limitPrice, undefined)
+  const quote = payloads.find((row) => row.kind === 'place')
+  assert.ok(quote)
+  assert.equal(quote.toolArguments.timeInForce, 'post_only')
+  assert.ok(Number(quote.toolArguments.limitPrice) > 0)
+})
+
+test('a replay ledger splits spread, greeks, and the hedge', () => {
+  const first = chain()
+  const second = chain().map((row) => ({ ...row, indexPx: 101, bidPx: 1, askPx: 40 }))
+  const ledger = replayBook([
+    { ts: NOW, index: 100, rows: first },
+    { ts: NOW + 1800, index: 101, rows: second },
+  ], {
+    currency: 'ETH',
+    halfSpread: 0.5,
+    errorCap: 0.05,
+    amountStep: 0.01,
+    collateral: 1000,
+    minResidual: 1_000,
+  })
+  assert.equal(typeof ledger.spreadPnl, 'number')
+  assert.equal(typeof ledger.greekPnl, 'number')
+  assert.equal(typeof ledger.hedgePnl, 'number')
+})

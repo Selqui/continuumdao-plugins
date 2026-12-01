@@ -1,7 +1,7 @@
 {
   "name": "@continuumdao/quantlib",
-  "version": "0.2.0",
-  "description": "Option pricing and snapshot replay for Derive and Rysk. Black-76, binomial trees, smile-gated Heston, and raw SVI.",
+  "version": "0.3.0",
+  "description": "Option pricing and snapshot replay for Derive and Rysk. Black-76, binomial trees, smile-gated Heston, raw SVI, SABR, SSVI, and a tested market-maker surface.",
   "license": "BSD-3-Clause",
   "type": "module",
   "engines": {

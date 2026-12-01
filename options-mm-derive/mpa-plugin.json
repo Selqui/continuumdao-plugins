@@ -1,0 +1,21 @@
+{
+  "name": "options-mm-derive",
+  "version": "v0.1.0",
+  "versionDate": "2026-12-01",
+  "description": "Market maker for listed Derive options. Posts a bid and an ask from a tested volatility surface and hedges net delta with the same-currency perpetual. Dry-run and backtest are paper. Live is unsigned.\n\nunderlyings - names in order, such as ETH, SOL.\nmode - dry-run (default), backtest, or live.\nhalf-spread - option price points. Default 1.\npercent - share of free collateral. Default 5.\nmin-delta - default 0.05.\nmax-delta - default 0.95.\nexpiry-start-days - default 1.\nexpiry-duration-days - default 179.\nkeygen - omit, or a KeyGen id.",
+  "skills": [
+    "skills/options-mm-derive"
+  ],
+  "prompts": [
+    "prompts/options-mm-derive.md"
+  ],
+  "entrypoint": "extension/index.js",
+  "permissions": [
+    "net:https",
+    "user_folder:write"
+  ],
+  "defiModules": [
+    "protocols/evm/derive"
+  ],
+  "marketModules": []
+}
