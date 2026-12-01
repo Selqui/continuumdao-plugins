@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { runOhlcvSync } from '../extension/sync.js'
+
+function fakeHl() {
+  const calls = []
+  return {
+    calls,
+    async ensureOhlcvCandleDatabase() {},
+    clampOhlcvSourceLimits(_source, input) {
+      return {
+        maxCandles: input.maxCandles ?? 10,
+        maxLookbackDays: input.maxLookbackDays ?? null,
+      }
+    },
+    async syncOhlcvSeries(args) {
+      calls.push(args.series.source + ' ' + args.series.market + ' ' + args.series.interval)
+      await args.liveFetch({ startTimeMs: 1, endTimeMs: 2 })
+      return { pages: 1, gaps: [] }
+    },
+    async hyperliquidFetchOhlcvCandlesFromVenue() {
+      return [{ timestampMs: 1, open: '1', high: '1', low: '1', close: '1', volume: '0' }]
+    },
+  }
+}
+
+const yaml = `
+sources:
+  the-graph:
+    intervals: [1h, 4h]
+    markets:
+      - poolPreset: eth-usdc-0-3
+  hyperliquid:
+    intervals: [1h]
+    markets:
+      - coin: ETH
+`
+
+test('a source-wide failure is reported once and the other sources still sync', async () => {
+  const hl = fakeHl()
+  let graphCalls = 0
+  const result = await runOhlcvSync({
+    hl,
+    derive: {},
+    arcus: {},
+    gmx: {},
+    uniswap: {
+      async uniswapV4FetchOhlcvCandlesFromVenue() {
+        graphCalls += 1
+        throw new Error('The Graph rate limit or auth issue — Set THE_GRAPH_API_KEY')
+      },
+    },
+    yamlText: yaml,
+  })
+  assert.equal(graphCalls, 1)
+  assert.equal(result.failures.length, 1)
+  assert.equal(result.failures[0].source, 'the-graph')
+  assert.equal(result.failures[0].series.length, 2)
+  assert.ok(result.failures[0].reason.includes('THE_GRAPH_API_KEY'))
+  assert.equal(
+    result.results.some((row) => row.series.startsWith('hyperliquid') && row.ok),
+    true,
+  )
+  assert.ok(hl.calls.some((row) => row.startsWith('hyperliquid')))
+})
+
+test('one market failure does not skip the next market on that source', async () => {
+  const hl = fakeHl()
+  const result = await runOhlcvSync({
+    hl,
+    derive: {},
+    arcus: {},
+    gmx: {
+      async gmxFetchOhlcvCandlesFromVenue(args) {
+        if (args.symbol.includes('ETH')) throw new Error('Unknown GMX market symbol')
+        return []
+      },
+    },
+    uniswap: {},
+    yamlText: `
+sources:
+  gmx:
+    intervals: [1h]
+    markets:
+      - symbol: ETH/USD [ETH-USDC]
+      - symbol: BTC/USD [WBTC.b-USDC]
+`,
+  })
+  assert.equal(result.failures.length, 1)
+  assert.equal(result.failures[0].series.length, 1)
+  assert.equal(
+    result.results.filter((row) => row.ok).length,
+    1,
+  )
+  assert.ok(hl.calls.some((row) => row.includes('BTC/USD')))
+})
