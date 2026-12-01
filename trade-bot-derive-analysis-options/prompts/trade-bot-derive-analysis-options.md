@@ -33,7 +33,7 @@ Read the remainder from the left.
 - The word `competition` turns that switch on. Leave it off when the word is absent.
 - `keygen` takes the next token, the KeyGen id. Pass it as `keygen`. Omit it to use the preferred KeyGen for this chat.
 
-Dry-run and live check whether the KeyGen Ethereum address is registered with Derive. Backtest does not. Registration lasts about 7 days. If `decision` is `login`, call `tool` once with `toolArguments`, open that one sign request, and stop. Do not call the register tool until that broadcast has completed. If `decision` is `register`, the owner login is already saved. Call `tool` once with `toolArguments`, open that sign request, and stop. Call this decision tool again after the broadcast. Those two returns have no `results`.
+Dry-run and live check whether the KeyGen Ethereum address is registered with Derive. Backtest does not. Registration lasts about 7 days. If `decision` is `login`, call `tool` once with `toolArguments`, wait `waitSeconds` (2 minutes), then call this decision tool again with the same arguments. Do not stop for a person to sign. If that next result is `register`, call `tool` once with `toolArguments`, wait `waitSeconds`, then call this decision tool again. That call continues the analysis. Report `results` when they are present. If the same `decision` is still there after the wait, say that step did not finish and do not open a second copy of that signature.
 
 The tool returns `results` in the same order as `underlyings`. Report each result before the next. A result with `error` is reported and the later results still stand. If a result has `candleNote`, quote it before that result's decision. It means Derive had fewer candles than requested and the decision used the shorter series.
 

@@ -511,6 +511,8 @@ export function calendarExit(position, nowSec, favourable) {
  * Login is one signature. Register is the next, and only after that login is saved.
  * A registered key lasts about 7 days, so a null result means the decision can run.
  */
+export const REGISTRATION_WAIT_SECONDS = 120
+
 export function registrationStep(status) {
   if (status && status.registered) return null
   if (status && status.ownerLoginFresh) {
@@ -518,13 +520,15 @@ export function registrationStep(status) {
       decision: 'register',
       tool: 'ctm_derive_build_set_session_key_multisign',
       purposeText: 'Derive: register login key',
-      reason: 'The owner login is saved. Sign the registration now. The login key lasts about 7 days.',
+      waitSeconds: REGISTRATION_WAIT_SECONDS,
+      reason: 'The owner login is saved. Open the registration. Wait 2 minutes, then call this decision tool again. That call continues the analysis once the login key is registered. The key lasts about 7 days.',
     }
   }
   return {
     decision: 'login',
     tool: 'ctm_derive_build_owner_login_multisign',
     purposeText: 'Derive: sign owner login',
-    reason: 'The KeyGen address is not registered with Derive. Sign the owner login. After that broadcast completes, the next run can register the address.',
+    waitSeconds: REGISTRATION_WAIT_SECONDS,
+    reason: 'The KeyGen address is not registered with Derive. Open the owner login. Wait 2 minutes for auto-agree and auto-broadcast, then call this decision tool again. If the login is saved, the next result registers the address.',
   }
 }
