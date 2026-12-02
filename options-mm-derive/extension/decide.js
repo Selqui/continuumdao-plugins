@@ -2,6 +2,8 @@ import { readDeriveTicker, fitMarket, quoteOrders, perpHedge, selectActions } fr
 
 export const SIGNATURE_CAP = 10
 export const PAPER_COLLATERAL = 1000
+export const EXPIRY_START_DAYS = 7
+export const QUOTE_NAMES = 1
 
 function finite(value) {
   const n = Number(value)
@@ -50,9 +52,49 @@ function bookOf(positions, contracts, currency) {
   return { rows, deltas }
 }
 
+function restingOrders(rows, currency) {
+  const prefix = `${String(currency || '').toUpperCase()}-`
+  const orders = []
+  for (const row of rows ?? []) {
+    const instrumentName = String(row.instrumentName ?? row.instrument_name ?? '').toUpperCase()
+    const side = String(row.side ?? row.direction ?? '').toLowerCase()
+    const limitPrice = finite(row.limitPrice ?? row.limit_price ?? row.price)
+    if (!instrumentName.startsWith(prefix) || instrumentName.endsWith('-PERP')) continue
+    if (side !== 'buy' && side !== 'sell') continue
+    if (limitPrice == null) continue
+    orders.push({
+      instrumentName,
+      side,
+      limitPrice,
+      orderId: row.orderId ?? row.order_id ?? null,
+      nonce: row.nonce ?? null,
+    })
+  }
+  return orders
+}
+
+/** The nearest expiry in the window, then the cheapest contracts that can still be bid. */
+export function chooseContracts(contracts, count, options = {}) {
+  const halfSpread = options.halfSpread ?? 1
+  const minDelta = options.minDelta ?? 0.05
+  const maxDelta = options.maxDelta ?? 0.95
+  const rows = (contracts ?? []).filter((row) => {
+    const delta = Math.abs(Number(row.delta))
+    return row.fair > halfSpread && row.expiry != null && delta >= minDelta && delta <= maxDelta
+  })
+  if (!rows.length) return []
+  const expiry = Math.min(...rows.map((row) => Number(row.expiry)))
+  const names = Math.max(1, Math.floor(count) || 1)
+  return rows
+    .filter((row) => Number(row.expiry) === expiry)
+    .sort((a, b) => a.fair - b.fair)
+    .slice(0, names)
+}
+
 /**
- * One underlying. Returns fits, failures, quotes, the hedge, and at most ten signatures.
- * Hedge first. The rest of the book waits for the next pass.
+ * One underlying. The default quotes one later contract with the whole budget.
+ * fullBook quotes every passing contract, up to ten signatures.
+ * A resting order inside the half-spread is left in place.
  */
 export function decideUnderlying(rows, options = {}) {
   const now = options.now ?? Math.floor(Date.now() / 1000)
@@ -60,21 +102,29 @@ export function decideUnderlying(rows, options = {}) {
   const fitted = fitMarket(tickersFrom(rows, now), {
     now,
     errorCap: options.errorCap ?? 0.02,
-    expiryStartDays: options.expiryStartDays,
+    expiryStartDays: options.expiryStartDays ?? EXPIRY_START_DAYS,
     expiryDurationDays: options.expiryDurationDays,
     minDelta: options.minDelta,
     maxDelta: options.maxDelta,
     rate: 0,
     events: options.events,
   })
+  const halfSpread = options.halfSpread ?? 1
+  const chosen = options.fullBook
+    ? fitted.contracts
+    : chooseContracts(fitted.contracts, options.quoteNames ?? QUOTE_NAMES, {
+      halfSpread,
+      minDelta: options.minDelta,
+      maxDelta: options.maxDelta,
+    })
   const budget = (options.collateral ?? PAPER_COLLATERAL) * ((options.percent ?? 5) / 100)
-  const orders = quoteOrders(fitted.contracts, {
-    halfSpread: options.halfSpread ?? 1,
+  const orders = quoteOrders(chosen, {
+    halfSpread,
     shade: options.shade ?? 0,
     amountStep: options.amountStep ?? 0.01,
     budget,
     inventory: inventoryOf(options.positions, currency),
-    openOrders: options.openOrders ?? [],
+    openOrders: restingOrders(options.openOrders, currency),
   })
   const book = bookOf(options.positions, fitted.contracts, currency)
   const hedge = perpHedge(book.rows, book.deltas, {

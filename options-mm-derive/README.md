@@ -94,14 +94,15 @@ Each quoting pass then:
 
 - Loads the chain for the named coins, inside the delta band and the expiry window.
 - Fits the surface above. The volatility error cap is 0.02. The option amount step is 0.01. The perpetual amount step is 0.001.
-- Compares the new quotes with the open orders. A new contract is a place. A resting order whose limit has moved by more than the half-spread is a replace. A contract that failed the test is a cancel.
+- Keeps the nearest expiry in the window, then the cheapest contract on it. `quoteNames` raises that to two or more. The budget goes to those names. `fullBook` quotes every contract that passes and splits the budget across them, up to 10 signatures.
+- Compares the new quotes with the open orders. A new contract is a place. A resting order whose limit has moved by more than the half-spread is a replace. A contract that is no longer quoted is a cancel. A resting order inside the half-spread is left unsigned.
 - Adds the perpetual hedge for the band the net delta sits in.
 
 Dry-run is the default. It uses the latest Derive snapshot in `user_folder/data/databases/options.sqlite` when that file has the coin. Those snapshots come from `options-data-storage`. When the file is missing, the pass reads the public Derive tickers. Paper collateral is 1000 USDC. The result is the fitted model, the contracts that failed a test, the quotes, and the hedge. It does not return an order payload.
 
 Backtest replays every stored Derive snapshot for each coin, in time order. A missing database is an error. Each bar refits the surface, applies the same tests, and fills the stored bids and asks. A stored bid at or above the resting ask sells. A stored ask at or below the resting bid buys. The ledger for each coin is `spreadPnl`, `greekPnl`, and `hedgePnl`. Paper collateral is 1000 USDC.
 
-Live reads free collateral and the subaccount from the KeyGen. It fetches the public chain for the expiry window. Pass `positions` and `openOrders` from `ctm_derive_fetch_positions` and `ctm_derive_fetch_open_orders` when the pass does not already have them. The quotes and the hedge come back as one `batch` payload, with `signed: false`. When that payload has `signatures`, call `create_compose_eip712_multi_sign_request` once. That is the existing EIP-712 compose request. The group agrees once, and each order keeps its own Derive signature. At most 10 orders are in the batch. `deferred` is the count left for the next pass.
+Live reads free collateral, positions, and open orders for the KeyGen subaccount. It fetches the public chain for the expiry window. The default window starts at 7 days, so the one-day book is left alone. A pass that finds the resting quotes still inside the half-spread returns no batch. When a quote or the hedge has to change, they come back as one `batch` payload, with `signed: false`. When that payload has `signatures`, call `create_compose_eip712_multi_sign_request` once. That is the existing EIP-712 compose request. The group agrees once, and each order keeps its own Derive signature.
 
 A perpetual order with no limit price means `signatures` is absent. Read the public perpetual ticker. A buy rests at the venue bid. A sell rests at the venue ask. Call this tool again with the same arguments and `perpLimitPrice` set to that price, and with one underlying. The next result has `signatures`. If `keyGenId` is empty, set it to the KeyGen id for this pass before the compose call.
 
@@ -114,17 +115,18 @@ The result is `results`, one object per coin, in the order given. A failure befo
 - `underlyings` — one or more Derive names, comma-separated, in the order to run them. `ETH` or `ETH, SOL`. Required.
 - `mode` — `dry-run`, `backtest`, or `live`. Default `dry-run`.
 - `halfSpread` — option price points around fair. Default `1`. The worked example above uses `5`.
-- `percent` — share of free collateral for the whole book, split equally across the contracts that pass. Default `5`. Paper collateral is 1000 USDC, so the default budget is 50 USDC.
+- `percent` — share of free collateral for the quoted contracts. Default `5`. Paper collateral is 1000 USDC, so the default budget is 50 USDC, spent on the one quoted contract.
+- `quoteNames` — how many contracts to quote, both sides, on the nearest expiry in the window. Default `1`.
+- `fullBook` — quote every contract that passes, split the budget across them, and sign at most 10 orders. Set `expiryStartDays` to `1` with this to include near expiries. A resting quote inside the half-spread is still left unsigned.
 - `minDelta` — absolute delta floor. Default `0.05`. A contract with no published delta is skipped.
 - `maxDelta` — absolute delta cap. Default `0.95`.
-- `expiryStartDays` — nearest expiry, in days from now. Default `1`.
-- `expiryDurationDays` — length of the window after that start. Default `179`, so the window runs through 180 days.
+- `expiryStartDays` — nearest expiry, in days from now. Default `7`.
+- `positions` and `openOrders` — live reads these from the KeyGen subaccount. A passed list is used on dry-run.
+- `expiryDurationDays` — length of the window after that start. Default `179`.
 - `minResidual` — perpetual dead-band, in coin delta. Inside it, no hedge. Default `0`.
 - `outerResidual` — residual above which the hedge is a TWAP. Default is no outer band, so every hedge that trades is one post-only limit.
 - `keygen` — KeyGen id. Omit it for the preferred KeyGen. Dry-run and live check that address. Live also reads its collateral.
 - `perpLimitPrice` — public perpetual bid for a buy hedge, or ask for a sell hedge. The first live result omits `signatures` until this is set. Pass it with one underlying.
-- `positions` — option and perpetual positions for this book. Each row needs `instrumentName` and `amount`. Live uses these when the DeFi library does not return the book.
-- `openOrders` — resting orders. Each row needs `instrumentName`, `side` (`buy` or `sell`), `limitPrice`, and `orderId` or `nonce`.
 
 ## Examples
 
@@ -152,10 +154,16 @@ A backtest replays the stored ETH tape. The ledger splits spread PnL, the greek 
 /options-mm-derive ETH backtest minResidual 0.5
 ```
 
-Live on the preferred KeyGen. The pass returns one compose batch of at most 10 orders. The hedge is the first order. When it has no limit price, call again with that price, then open `create_compose_eip712_multi_sign_request` once:
+Live on the preferred KeyGen. The pass quotes one contract. When its limits are still inside the half-spread, there is no batch. When a quote or the hedge changes, open `create_compose_eip712_multi_sign_request` once:
 
 ```text
 /options-mm-derive ETH live minResidual 0.1 outerResidual 1
+```
+
+A larger book, including expiries inside 7 days. The budget is split across every contract that passes, and a pass signs at most 10 orders:
+
+```text
+/options-mm-derive ETH live fullBook expiryStartDays 1
 ```
 
 The same live pass on a named KeyGen, with a tighter delta band:

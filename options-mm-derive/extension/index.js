@@ -69,6 +69,24 @@ async function readAccount(derive, wallet) {
   }
 }
 
+async function liveBook(derive, wallet, subaccountId) {
+  if (typeof derive.deriveFetchOpenOrdersSummary !== 'function' || typeof derive.deriveFetchPositionsSummary !== 'function') {
+    return { error: 'This node cannot read the Derive book. Update the DeFi library.' }
+  }
+  const args = { wallet, subaccountId: Number(subaccountId), chainId: 1 }
+  try {
+    const orders = await derive.deriveFetchOpenOrdersSummary(args)
+    const positions = await derive.deriveFetchPositionsSummary(args)
+    return {
+      orders: orders && (orders.orders ?? orders),
+      positions: positions && (positions.positions ?? positions),
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return { error: `Resting orders cannot be read, so this pass would sign the book again. ${message}` }
+  }
+}
+
 async function rowsFor(mode, userFolder, currency, now, window) {
   if (userFolder && (mode === 'backtest' || mode === 'dry-run')) {
     try {
@@ -93,15 +111,17 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'options_mm_decision',
-    description: 'Quote listed Derive options from a tested volatility surface and hedge net delta with the same-currency perpetual. Dry-run and live check Derive registration. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. Dry-run and backtest are paper. Live returns one unsigned EIP-712 compose batch of at most 10 orders and does not sign.',
+    description: 'Quote Derive options from a tested volatility surface and hedge net delta with the same-currency perpetual. The default quotes one contract from 7 days out and leaves a resting quote unsigned when it is still inside the half-spread. fullBook quotes every passing contract, up to 10 signatures, and expiryStartDays 1 includes the near book. Dry-run and live check Derive registration. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. Dry-run and backtest are paper. Live returns one unsigned EIP-712 compose batch and does not sign.',
     parameters: {
       underlyings: { type: 'string', description: 'Derive underlyings in order, such as ETH, SOL.' },
       mode: { type: 'string', description: 'dry-run, backtest, or live. Default dry-run.' },
       halfSpread: { type: 'number', description: 'Option price points around fair. Default 1.' },
-      percent: { type: 'number', description: 'Percent of free collateral, split across the quoted contracts. Default 5.' },
+      percent: { type: 'number', description: 'Percent of free collateral for the quoted contracts. Default 5.' },
+      quoteNames: { type: 'number', description: 'How many contracts to quote, both sides, on the nearest expiry in the window. Default 1. Ignored when fullBook is set.' },
+      fullBook: { type: 'boolean', description: 'Quote every contract that passes, split the budget across them, and sign at most 10 orders. Set expiryStartDays to 1 to include near expiries.' },
       minDelta: { type: 'number', description: 'Absolute delta floor. Default 0.05.' },
       maxDelta: { type: 'number', description: 'Absolute delta cap. Default 0.95.' },
-      expiryStartDays: { type: 'number', description: 'Nearest expiry, in days. Default 1.' },
+      expiryStartDays: { type: 'number', description: 'Nearest expiry, in days. Default 7, so the one-day book is left alone.' },
       expiryDurationDays: { type: 'number', description: 'Length of the expiry window after the start. Default 179.' },
       minResidual: { type: 'number', description: 'Perp dead-band. Inside it, no hedge.' },
       outerResidual: { type: 'number', description: 'Above this residual the hedge is a TWAP.' },
@@ -118,12 +138,14 @@ export default async function plugin(pi) {
         return { error: 'mode must be dry-run, backtest, or live.' }
       }
       const window = {
-        expiryStartDays: finite(args.expiryStartDays) ?? 1,
+        expiryStartDays: finite(args.expiryStartDays) ?? 7,
         expiryDurationDays: finite(args.expiryDurationDays) ?? 179,
       }
       const shared = {
         halfSpread: finite(args.halfSpread) ?? 1,
         percent: finite(args.percent) ?? 5,
+        quoteNames: finite(args.quoteNames) ?? 1,
+        fullBook: args.fullBook === true || ['true', 'yes', '1'].includes(String(args.fullBook ?? '').trim().toLowerCase()),
         minDelta: finite(args.minDelta) ?? 0.05,
         maxDelta: finite(args.maxDelta) ?? 0.95,
         minResidual: finite(args.minResidual) ?? 0,
@@ -152,6 +174,10 @@ export default async function plugin(pi) {
             if (account.error) return { decision: 'nothing', reason: account.error }
             collateral = account.collateral
             subaccountId = account.subaccountId
+            const book = await liveBook(derive, keyGen.wallet, subaccountId)
+            if (book.error) return { error: book.error }
+            shared.positions = book.positions
+            shared.openOrders = book.orders
           }
         } else if (mode === 'live') {
           return { decision: 'nothing', reason: 'Collateral cannot be read without a KeyGen address.' }

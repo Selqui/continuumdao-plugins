@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { decideUnderlying, payloadsFor } from '../extension/decide.js'
+import { decideUnderlying, payloadsFor, chooseContracts } from '../extension/decide.js'
 import { replayBook } from '../extension/backtest.js'
 import { registrationStep } from '../extension/register.js'
 
@@ -68,13 +68,79 @@ test('one pass quotes both sides and signs the hedge before new quotes', () => {
   const orders = payloads[0].toolArguments.orders
   assert.equal(orders[0].limitPrice, undefined)
   assert.equal(orders[0].instrumentName, 'ETH-PERP')
-  const quote = orders.find((row) => row.limitPrice != null)
-  assert.ok(quote)
-  assert.equal(quote.timeInForce, 'post_only')
-  assert.ok(Number(quote.limitPrice) > 0)
-  assert.ok(orders.length <= 10)
+  const quotes = orders.filter((row) => row.limitPrice != null)
+  assert.equal(quotes.length, 2)
+  assert.equal(quotes[0].instrumentName, quotes[1].instrumentName)
+  assert.equal(quotes[0].timeInForce, 'post_only')
+  assert.ok(Number(quotes[0].limitPrice) > 0)
   const priced = payloadsFor(decision, '1', 2500)
   assert.equal(priced[0].toolArguments.orders[0].limitPrice, '2500')
+  const fair = decision.actions.find((row) => row.kind === 'place').fair
+  assert.ok(Number(quotes[0].amount) * fair > 40)
+})
+
+test('a resting quote inside the half-spread is not signed again', () => {
+  const rows = chain()
+  const first = decideUnderlying(rows, {
+    now: NOW,
+    currency: 'ETH',
+    halfSpread: 0.5,
+    errorCap: 0.05,
+    amountStep: 0.01,
+    collateral: 1000,
+    perpStep: '0.001',
+  })
+  const openOrders = first.actions.filter((row) => row.kind === 'place').map((row) => ({
+    instrumentName: row.instrumentName,
+    side: row.side,
+    limitPrice: row.limitPrice,
+    orderId: 'resting',
+  }))
+  assert.equal(openOrders.length, 2)
+  const second = decideUnderlying(rows, {
+    now: NOW,
+    currency: 'ETH',
+    halfSpread: 0.5,
+    errorCap: 0.05,
+    amountStep: 0.01,
+    collateral: 1000,
+    openOrders,
+    perpStep: '0.001',
+  })
+  assert.equal(second.actions.some((row) => row.kind === 'place' || row.kind === 'replace'), false)
+})
+
+test('fullBook quotes every passing contract up to the signature cap', () => {
+  const rows = chain()
+  const decision = decideUnderlying(rows, {
+    now: NOW,
+    currency: 'ETH',
+    halfSpread: 0.5,
+    errorCap: 0.05,
+    amountStep: 0.01,
+    collateral: 1000,
+    expiryStartDays: 1,
+    fullBook: true,
+  })
+  const names = new Set(decision.actions.filter((row) => row.kind === 'place').map((row) => row.instrumentName))
+  assert.ok(names.size > 1)
+  assert.ok(decision.actions.length <= 10)
+  assert.ok(decision.deferred >= 0)
+})
+
+test('the quoted contract is the cheapest name on the nearest expiry', () => {
+  const rows = chain()
+  const decision = decideUnderlying(rows, {
+    now: NOW,
+    currency: 'ETH',
+    halfSpread: 0.5,
+    errorCap: 0.05,
+    collateral: 1000,
+  })
+  const chosen = chooseContracts(decision.contracts, 1, { halfSpread: 0.5 })
+  const quoted = decision.actions.find((row) => row.kind === 'place')
+  assert.equal(quoted.instrumentName, chosen[0].instrumentName)
+  assert.equal(quoted.expiry ?? decision.contracts.find((row) => row.instrumentName === quoted.instrumentName).expiry, Math.min(...decision.contracts.map((row) => row.expiry)))
 })
 
 test('a replay ledger splits spread, greeks, and the hedge', () => {

@@ -7,19 +7,21 @@ description: Quote listed Derive options from a tested volatility surface and he
 
 The tool is `plugin_options_mm_derive_options_mm_decision`. Loading this skill puts that name on the tool list. Call it once. It is not a Continuum catalog tool, so do not search the catalog and do not activate a tool group. Do not load this plugin as an MCP server. If this skill is already in the turn, do not call `agent_load_skill` again. A second identical load ends the turn before the decision runs. **This plugin never signs and never posts a multi-sign request.** Live returns one batch for the quotes and the hedge. The agent opens that one compose request. A cancel is a second request.
 
-The default schedule is a cron every 30 minutes. Do not run it as a resident loop. Do not wait for a 15-minute candle. A 15-minute cron is only used when this pass is capped at about 10 signatures. A 60-minute cron is used when the dead-band is widened.
+The default schedule is a cron every 30 minutes. Do not run it as a resident loop. Do not wait for a 15-minute candle. A quiet pass leaves the resting quotes up and returns no batch.
 
 ## Arguments
 
 - `underlyings` is one or more Derive names in order, such as `ETH` or `ETH, SOL`.
 - `mode` is `dry-run`, `backtest`, or `live`. Dry-run is the default.
 - `halfSpread` is the option price width around fair. The default is 1.
-- `percent` is the share of free collateral, split equally across the contracts that pass. The default is 5. Paper collateral is 1000 USDC.
+- `percent` is the share of free collateral for the quoted contracts. The default is 5. Paper collateral is 1000 USDC.
+- `quoteNames` is how many contracts to quote, both sides. The default is 1. The budget is split across those names only.
+- `fullBook` quotes every contract that passes, splits the budget across them, and signs at most 10 orders. A resting quote inside the half-spread is still left unsigned. Pair it with `expiryStartDays` 1 to include the near book.
 - `minDelta` and `maxDelta` bound absolute delta. The defaults are 0.05 and 0.95.
-- `expiryStartDays` and `expiryDurationDays` bound the listed expiries. The defaults are 1 and 179.
+- `expiryStartDays` and `expiryDurationDays` bound the listed expiries. The defaults are 7 and 179. The one-day book is left alone unless `expiryStartDays` is set to 1. Without `fullBook`, the pass quotes the nearest expiry inside that window.
 - `minResidual` is the perpetual dead-band. `outerResidual` is the size above which the hedge is a TWAP.
 - `keygen` is optional. Omit it for the preferred KeyGen.
-- `positions` and `openOrders` are the live book. On live, read them with `ctm_derive_fetch_positions` and `ctm_derive_fetch_open_orders` for the KeyGen subaccount and pass them in when the decision tool does not already have them.
+- Live reads positions and open orders for the KeyGen subaccount. A resting quote whose new limit is within the half-spread is not signed again.
 
 ## Registration
 
@@ -37,7 +39,7 @@ Dry-run returns the fitted model, the contracts that failed a test, the quotes, 
 
 Backtest replays `user_folder/data/databases/options.sqlite`. Those snapshots come from `options-data-storage`. The ledger is `spreadPnl`, `greekPnl`, and `hedgePnl`.
 
-Live returns one `batch` payload for the quotes and the hedge. When `toolArguments.signatures` is present, call `create_compose_eip712_multi_sign_request` once with `toolArguments`. That is the existing EIP-712 compose request: one agree, and one Derive signature per order. Leave `ctm_derive_build_place_order_multisign` and `ctm_derive_build_replace_order_multisign` uncalled for these orders. Each of those opens its own sign request. `deferred` is the count left for the next cron run, which is another compose request.
+Live returns one `batch` payload when a quote or the hedge has to be signed. When `payloads` is empty, the resting quotes still stand. Sign nothing. When `toolArguments.signatures` is present, call `create_compose_eip712_multi_sign_request` once with `toolArguments`. That is the existing EIP-712 compose request: one agree, and one Derive signature per order. Leave `ctm_derive_build_place_order_multisign` and `ctm_derive_build_replace_order_multisign` uncalled for these orders. Each of those opens its own sign request.
 
 A perpetual order with no limit price means `signatures` is absent. Read the public perpetual ticker. A buy rests at the venue bid. A sell rests at the venue ask. Call this decision tool again with the same arguments and `perpLimitPrice` set to that price. Pass one underlying on that call. The next result has `signatures`. If `keyGenId` is missing, set it to the KeyGen id for this pass before the compose call.
 
