@@ -23,7 +23,7 @@ Do not call an `analyze_` chart tool in the same turn, and do not draw a chart f
 - `model` is `Black-Scholes`, `Binomial`, or `Heston`. The default is Black-Scholes. Heston fits only the selected expiry. A thin smile is skipped and is not repriced with Black-Scholes.
 - `competition` limits the book to `NVDA`, `US100`, `US500`, `WTI`, `ANT`, `GOLD`, and `XAU`, and to absolute delta 0.10 to 0.60 on every leg. Gold is `GOLD`. `XAU` is accepted when that is the Derive currency.
 - `percent` is the share of collateral the structure may use. The default is 5. Fewer than one contract means do not trade.
-- `keygen` is optional. Omit it for the preferred KeyGen. Dry-run and live check that address. Backtest does not. Live also reads its Derive collateral.
+- `keygen` is optional. Omit it for the preferred KeyGen. Dry-run and live check that address. Backtest does not. Live also reads its Derive collateral. Dry-run reads that same subaccount only for the note.
 
 ## Registration
 
@@ -46,6 +46,12 @@ A bull call, a bear put, an iron condor, and a strangle each use a different str
 The plugin runs the underlyings one after another, in the order supplied. Each underlying can hold one open entry for each chart pattern, so a channel and a symmetrical triangle can both be open. A breakout closes the inside spread on that pattern and opens the new one. A second entry for the same phase does nothing. A non-chart analysis has one entry of its own. The same analysis type, pattern name, and side does not open again after that entry has closed, until a bar with no structure ends the episode.
 
 Report `results` in order. Each result is one underlying. Dry-run and live put closes and opens in `actions`. A backtest puts the ledger on that result. Live signs each action's payload before the next action, and each leg before the next leg.
+
+## Messages
+
+Dry-run and live post after the decision. Backtest does not. Login and register do not. Do not call `send_keygen_message` or `send_telegram_message` for this text.
+
+Every note starts with `trade-bot-derive-analysis-options`, then the Derive free collateral of the subaccount that is trading. An open names the market, the structure, the chart pattern, the quantity, the debit or credit, the strikes, and the target or the channel. A close names those same details and uses the balance read after the close. When a market did not open or close, one note says `No trade` and the reason. The first KeyGen post opens a thread titled `trade-bot-derive-analysis-options`. Later posts reply on that thread. The root id is stored under `keyGenThreads` in `.position-state.json` for that address, and the result names it as `keyGenThreadId`. Quote `messages`. If `telegramSent` is true, say the same text went to Telegram. If `keyGenError` or `telegramError` is set, quote it. The decision still stands.
 
 A buy is taken only at or below the fair price. A sell is taken only at or above the fair price. A rich call refuses the structure. On the sell day the close must still be favourable. The next UTC day closes at the market.
 

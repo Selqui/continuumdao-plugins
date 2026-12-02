@@ -18,6 +18,7 @@ import {
   userFolderFromEntrypoint,
   writePositionState,
 } from './store.js'
+import { publishTradeNotes, tradeNotices } from './notify.js'
 import {
   ANALYSIS_TYPES,
   DAY_SECONDS,
@@ -291,7 +292,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'derive_options_decision',
-    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Dry-run and live check that the KeyGen address is registered with Derive. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. That call continues the analysis. Each underlying can hold one entry per chart pattern. A breakout closes the inside spread and opens the new one. A side with an invalidation and a target becomes a bull call or a bear put. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live returns an unsigned spread. Does not sign and does not draw a chart.',
+    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Dry-run and live check that the KeyGen address is registered with Derive. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. That call continues the analysis. Each underlying can hold one entry per chart pattern. A breakout closes the inside spread and opens the new one. A side with an invalidation and a target becomes a bull call or a bear put. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live returns an unsigned spread. Dry-run and live post the subaccount balance and each open, close, or no-trade note to Telegram and to one KeyGen thread named trade-bot-derive-analysis-options. Backtest does not post. Does not sign and does not draw a chart.',
     parameters: {
       underlyings: { type: 'string', description: 'Derive underlyings in order, such as ETH, BTC or ["ETH", "BTC"]. A contract address is rejected.' },
       asset: { type: 'string', description: 'One Derive underlying, or several separated by commas. A contract address is rejected.' },
@@ -353,13 +354,22 @@ export default async function plugin(pi) {
           return { decision: 'nothing', reason: 'Collateral cannot be read without a KeyGen address.' }
         }
       }
+      let desk = { subaccountId: null, balance: null }
       if (mode === 'live') {
         const account = await readLiveCollateral(derive, keyGen.wallet)
         if (account.error) return { decision: 'nothing', reason: account.error }
         collateral = account.collateral
         subaccountId = account.subaccountId
+        desk = { subaccountId: account.subaccountId, balance: account.collateral }
       } else if (mode === 'dry-run') {
         collateral = Math.max(0, collateral - reservedTotal(state))
+        if (keyGen.wallet) {
+          const account = await readLiveCollateral(derive, keyGen.wallet)
+          if (!account.error) {
+            subaccountId = account.subaccountId
+            desk = { subaccountId: account.subaccountId, balance: account.collateral }
+          }
+        }
       }
 
       const budget = { collateral }
@@ -389,7 +399,36 @@ export default async function plugin(pi) {
           initialBalanceUsdc: args.initialBalanceUsdc || String(PAPER_COLLATERAL),
         }))
       }
-      return { mode, analysisType, competition, markets, results }
+      if (mode === 'backtest') return { mode, analysisType, competition, markets, results }
+      let balanceAfter = desk.balance
+      const closed = results.some((row) => row && Array.isArray(row.actions) && row.actions.some((action) => action && action.decision === 'close'))
+      if (closed && keyGen.wallet) {
+        const again = await readLiveCollateral(derive, keyGen.wallet)
+        if (!again.error) {
+          balanceAfter = again.collateral
+          if (again.subaccountId != null) desk.subaccountId = again.subaccountId
+        }
+      }
+      const notes = await publishTradeNotes(
+        pi,
+        stateFile,
+        keyGen.wallet,
+        keyGen.keyGenId,
+        tradeNotices(results, { subaccountId: desk.subaccountId, balance: desk.balance, balanceAfter }),
+      )
+      return {
+        mode,
+        analysisType,
+        competition,
+        markets,
+        results,
+        messages: notes.messages,
+        telegramSent: notes.telegramSent,
+        ...(notes.threadId ? { keyGenThreadId: notes.threadId } : {}),
+        ...(notes.telegramError ? { telegramError: notes.telegramError } : {}),
+        ...(notes.keyGenError ? { keyGenError: notes.keyGenError } : {}),
+        ...(notes.threadError ? { threadError: notes.threadError } : {}),
+      }
     },
   })
 }
@@ -490,6 +529,8 @@ async function decideMarket(input) {
       structure: closed.structure,
       pattern: closed.pattern || null,
       slot,
+      qty: closed.qty,
+      legs: closed.legs.map((leg) => ({ action: leg.action, type: leg.type, strike: leg.strike })),
       model,
       priceSource: priced.source || chain.priceSource,
       ...(mode === 'live' ? { payload: payloadFor('close', closed, closed.qty), subaccountId } : {}),

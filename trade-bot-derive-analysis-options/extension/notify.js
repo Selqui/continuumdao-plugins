@@ -1,0 +1,281 @@
+/*
+ * Telegram and KeyGen notes for a finished dry-run or live decision.
+ * Backtest does not post. One KeyGen thread per address, titled with the plugin name.
+ */
+
+import { readFile, writeFile } from 'node:fs/promises'
+
+export const BOT_NAME = 'trade-bot-derive-analysis-options'
+
+const threadIds = new Map()
+
+export function threadKey(address) {
+  const key = String(address || '').trim().toLowerCase()
+  return key || 'preferred'
+}
+
+export function formatUsdc(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return 'unavailable'
+  return n.toFixed(2)
+}
+
+export function balanceLine(subaccountId, balance, after) {
+  const id = subaccountId != null && String(subaccountId).trim() !== '' ? String(subaccountId).trim() : 'unknown'
+  const word = after ? 'balance after' : 'balance'
+  return `Subaccount ${id} ${word} ${formatUsdc(balance)} USDC`
+}
+
+export function statusMessage(subaccountId, balance, detail, after) {
+  return `${BOT_NAME}\n${balanceLine(subaccountId, balance, after)}\n${detail}`
+}
+
+function clip(text) {
+  const value = String(text || '').replace(/\s+/g, ' ').trim()
+  if (value.length <= 90) return value
+  return `${value.slice(0, 87)}...`
+}
+
+function sentence(parts) {
+  const text = parts.filter(Boolean).join('. ').replace(/\s+/g, ' ').trim()
+  if (!text) return ''
+  return text.endsWith('.') ? text : `${text}.`
+}
+
+function premiumText(netPremium) {
+  const n = Number(netPremium)
+  if (!Number.isFinite(n)) return ''
+  const amount = Math.abs(n).toFixed(2)
+  return n < 0 ? `debit ${amount}` : `credit ${amount}`
+}
+
+function legText(action) {
+  if (Array.isArray(action && action.legs) && action.legs.length) {
+    return action.legs.map((leg) => `${leg.action} ${leg.type} ${leg.strike}`).join(', ')
+  }
+  const bought = ((action && action.bought) || []).map((leg) => `buy ${leg.type} ${leg.strike}`)
+  const sold = ((action && action.sold) || []).map((leg) => `sell ${leg.type} ${leg.strike}`)
+  return [...bought, ...sold].join(', ')
+}
+
+function levelText(action) {
+  const parts = []
+  if (action && action.target != null) parts.push(`target ${action.target}`)
+  if (action && action.invalidation != null) parts.push(`invalidation ${action.invalidation}`)
+  if (action && action.rangeLow != null && action.rangeHigh != null) parts.push(`range ${action.rangeLow}-${action.rangeHigh}`)
+  return parts.join(', ')
+}
+
+export function openDetail(action) {
+  const pattern = action && action.pattern ? `, ${action.pattern}` : ''
+  const qty = action && action.qty != null ? `, qty ${action.qty}` : ''
+  const premium = premiumText(action && action.netPremium)
+  const cash = premium ? `, ${premium}` : ''
+  return sentence([
+    `Opened ${action.market} ${action.structure}${pattern}${qty}${cash}`,
+    legText(action),
+    levelText(action),
+  ])
+}
+
+export function closeDetail(action) {
+  const pattern = action && action.pattern ? `, ${action.pattern}` : ''
+  const qty = action && action.qty != null ? `, qty ${action.qty}` : ''
+  const reason = action && action.reason ? `, ${action.reason}` : ''
+  return sentence([
+    `Closed ${action.market} ${action.structure}${pattern}${qty}${reason}`,
+    legText(action),
+  ])
+}
+
+export function noTradeDetail(rows) {
+  const bits = (rows || []).map((row) => `${row.market || 'market'}: ${clip(row.reason || 'no setup')}`)
+  return `No trade. ${bits.join(' ')}`.trim()
+}
+
+export function tradeNotices(results, account) {
+  const subaccountId = account && account.subaccountId
+  const balance = account && account.balance
+  const balanceAfter = account && account.balanceAfter != null ? account.balanceAfter : balance
+  const notices = []
+  const idle = []
+  for (const row of results || []) {
+    if (!row || row.error) {
+      idle.push({ market: row && row.market, reason: row && row.error })
+      continue
+    }
+    const actions = Array.isArray(row.actions) ? row.actions : []
+    let traded = false
+    for (const action of actions) {
+      if (action && action.decision === 'close') {
+        traded = true
+        notices.push({
+          kind: 'close',
+          body: statusMessage(subaccountId, balanceAfter, closeDetail(action), true),
+        })
+      } else if (action && action.decision === 'open') {
+        traded = true
+        notices.push({
+          kind: 'open',
+          body: statusMessage(subaccountId, balance, openDetail(action), false),
+        })
+      }
+    }
+    if (!traded) {
+      const nothing = actions.find((action) => action && action.decision === 'nothing')
+      idle.push({ market: row.market, reason: nothing && nothing.reason })
+    }
+  }
+  if (idle.length) {
+    notices.push({
+      kind: 'none',
+      body: statusMessage(subaccountId, balance, noTradeDetail(idle), false),
+    })
+  }
+  return notices
+}
+
+export function keyGenPostForThread(threadId, body, keyGenId) {
+  const replyTo = String(threadId || '').trim()
+  const id = String(keyGenId || '').trim()
+  const selected = id ? { keyGenId: id } : {}
+  if (replyTo) return { replyTo, body, ...selected }
+  return { title: BOT_NAME, body, ...selected }
+}
+
+export function replyTargetMissing(err) {
+  const text = String(err && err.message ? err.message : err).toLowerCase()
+  return text.includes('replyto') && text.includes('not found')
+}
+
+export function telegramIsUnconfigured(err) {
+  const text = String(err && err.message ? err.message : err).toLowerCase()
+  return (
+    text.includes('not available') ||
+    text.includes('hooks disabled') ||
+    text.includes('environment variable') ||
+    text.includes('environment store') ||
+    text.includes('bot token') ||
+    text.includes('chat id') ||
+    (text.includes('webhook') && text.includes('not found'))
+  )
+}
+
+export async function readKeyGenThreadId(file, address) {
+  const key = threadKey(address)
+  if (threadIds.has(key)) return threadIds.get(key)
+  let raw = ''
+  try {
+    raw = await readFile(file, 'utf8')
+  } catch {
+    return ''
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return ''
+  }
+  const threads = parsed && parsed.keyGenThreads
+  const id = threads && typeof threads[key] === 'string' ? threads[key].trim() : ''
+  if (id) threadIds.set(key, id)
+  return id
+}
+
+export async function writeKeyGenThreadId(file, address, threadId) {
+  const key = threadKey(address)
+  const id = String(threadId || '').trim()
+  if (!id) return { ok: false, error: 'A KeyGen thread id is missing.' }
+  threadIds.set(key, id)
+  let parsed = {}
+  try {
+    parsed = JSON.parse(await readFile(file, 'utf8'))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) parsed = {}
+  } catch {
+    parsed = {}
+  }
+  const threads = parsed.keyGenThreads && typeof parsed.keyGenThreads === 'object' ? parsed.keyGenThreads : {}
+  threads[key] = id
+  parsed.keyGenThreads = threads
+  try {
+    await writeFile(file, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8')
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+export async function sendTelegramNote(pi, body) {
+  if (!pi || typeof pi.sendTelegram !== 'function') return { sent: false }
+  try {
+    await pi.sendTelegram(body)
+    return { sent: true }
+  } catch (err) {
+    const text = err instanceof Error ? err.message : String(err)
+    if (telegramIsUnconfigured(text)) return { sent: false }
+    return { sent: false, error: text }
+  }
+}
+
+export async function sendKeyGenNote(pi, file, address, body, keyGenId) {
+  if (!pi || typeof pi.sendKeyGenMessage !== 'function') {
+    return { error: 'This node cannot post a KeyGen message.' }
+  }
+  const rootId = await readKeyGenThreadId(file, address)
+  let posted
+  let savedRoot = rootId
+  try {
+    posted = await pi.sendKeyGenMessage(keyGenPostForThread(rootId, body, keyGenId))
+  } catch (err) {
+    if (!rootId || !replyTargetMissing(err)) {
+      return { error: err instanceof Error ? err.message : String(err) }
+    }
+    try {
+      posted = await pi.sendKeyGenMessage(keyGenPostForThread('', body, keyGenId))
+    } catch (err2) {
+      return { error: err2 instanceof Error ? err2.message : String(err2) }
+    }
+    savedRoot = ''
+  }
+  const threadId = savedRoot || (posted && posted.id) || ''
+  let threadError = ''
+  if (threadId && threadId !== rootId) {
+    const wrote = await writeKeyGenThreadId(file, address, threadId)
+    if (!wrote.ok) threadError = wrote.error || 'The KeyGen thread id was not saved.'
+  }
+  return { posted, threadId, ...(threadError ? { threadError } : {}) }
+}
+
+export async function publishTradeNotes(pi, file, address, keyGenId, notices) {
+  const messages = []
+  let telegramSent = notices.length > 0
+  let telegramError = ''
+  let keyGenError = ''
+  let threadError = ''
+  let threadId = ''
+  for (const notice of notices || []) {
+    const sent = await sendKeyGenNote(pi, file, address, notice.body, keyGenId)
+    if (sent.error) {
+      keyGenError = sent.error
+      break
+    }
+    threadId = sent.threadId || threadId
+    if (sent.threadError) threadError = sent.threadError
+    const telegram = await sendTelegramNote(pi, notice.body)
+    if (!telegram.sent) telegramSent = false
+    if (telegram.error) telegramError = telegram.error
+    messages.push({
+      kind: notice.kind,
+      body: notice.body,
+      ...(sent.posted && sent.posted.id ? { keyGenMessageId: sent.posted.id } : {}),
+    })
+  }
+  return {
+    messages,
+    telegramSent: messages.length > 0 && telegramSent,
+    ...(threadId ? { threadId } : {}),
+    ...(telegramError ? { telegramError } : {}),
+    ...(keyGenError ? { keyGenError } : {}),
+    ...(threadError ? { threadError } : {}),
+  }
+}
