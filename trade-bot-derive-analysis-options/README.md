@@ -9,7 +9,7 @@ Fair value is the selected model's price of the stored Derive snapshot. Dry-run 
 Chat command:
 
 ```text
-/trade-bot-derive-analysis-options <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [keygen <KeyGen id>]
+/trade-bot-derive-analysis-options <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [message] [keygen <KeyGen id>]
 ```
 
 The first word is one market, or several markets separated by commas. Then come the interval, the candle count, and the analysis. The rest may follow in any order. `buy-delta-days` and `sell-delta-days` are required.
@@ -54,6 +54,7 @@ Each underlying can hold one open entry per chart pattern, so a channel and a tr
 - `model` — `Black-Scholes` (the default), `Binomial`, or `Heston`. This is the fair-price engine on a stored snapshot. Heston fits only the selected expiry. A thin smile is skipped and is left as a refusal, so that run is not quietly repriced with Black-Scholes.
 - `competition` — omit it, or include the word. With the word, the underlying must be `NVDA`, `US100`, `US500`, `WTI`, `ANT`, `GOLD`, or `XAU`, and every leg's absolute delta at entry must sit from 0.10 to 0.60. Gold is `GOLD`. `XAU` is accepted when that is the Derive currency.
 - `percent` — a positive number, default `5`. The share of Derive collateral the structure may use. A debit structure is sized so the net debit stays inside that budget. An iron condor is sized so the larger wing width minus the credit stays inside that budget. A number written with `%` is the same argument.
+- `message` — omit it, or include the word. With the word, and when the mode is not backtest, the plugin posts each note to Telegram and to the KeyGen. Without the word, nothing is posted.
 - `keygen` — omit it to use the preferred KeyGen for this chat, or pass a KeyGen id. Dry-run and live check whether that Ethereum address is registered with Derive. Backtest does not. Registration lasts about 7 days. An unregistered address returns a login signature. The caller waits 1 minute, then calls again. A saved login returns the registration signature. After another 1 minute wait, the next call continues the analysis. The plugin does not sign either one. Live also reads that address for collateral.
 
 The analysis periods and the chart-pattern confidence come from `trade-desk.yaml` on the node. The plugin does not read that file. The agent passes the desk lines in with the call.
@@ -110,7 +111,7 @@ A structure is refused when any call leg is rich. A buy is taken only when the a
 
 Collateral is the budget. Dry-run and backtest use 1000 USDC of paper collateral. On a dry-run the underlyings share that balance, and each new entry is sized from what is still free. Each backtest tape starts again from 1000 USDC. Live reads the free collateral on the Derive account once, then spends it in underlying order. The default budget is 5 percent of the collateral still free. The contract count is the budget divided by the risk of one structure, rounded down. The risk of a debit structure is the net debit. The risk of an iron condor is the larger wing width minus the credit. A budget that cannot buy one contract, or collateral that cannot be read, leaves that entry unchanged.
 
-Dry-run and live send the same short note to Telegram and to the KeyGen. Backtest does not. The first KeyGen post opens a thread titled `trade-bot-derive-analysis-options`. Later posts reply on that thread. The root id is kept in `.position-state.json` for that address. Every note starts with the plugin name and the Derive free collateral of the subaccount that is trading. An open names the pattern, the structure, the quantity, and the strikes. A close names those details and shows the balance read after the close. A run that does not open or close says that there was no trade.
+When `message` is present, dry-run and live send the same short note to Telegram and to the KeyGen. Without that word, and on a backtest, nothing is posted. The first KeyGen post opens a thread titled `trade-bot-derive-analysis-options`. Later posts reply on that thread. The root id is kept in `.position-state.json` for that address. Every note starts with the plugin name and the Derive free collateral of the subaccount that is trading. An open names the pattern, the structure, the quantity, and the strikes. A close names those details and shows the balance read after the close. A run that does not open or close says that there was no trade.
 
 Open entries are stored in `.position-state.json` in the plugin directory on the node, one slot per chart pattern on each underlying. A breakout closes the inside spread in that slot before the new structure is opened. On the sell day the close still has to be favourable: long legs sold at a bid at or above fair, short legs bought back at an ask at or below fair. When that day cannot close, the next UTC day closes at the market. An invalidation or a target touch closes at the market on the run that sees it.
 
@@ -160,10 +161,10 @@ Heston fits the smile of the one expiry. This live run asks for that fit on US50
 /trade-bot-derive-analysis-options US500 4h 200 ichimoku competition live buy-delta-days 10 sell-delta-days 3 model Heston
 ```
 
-Live with an explicit KeyGen. Omit `keygen` when the chat's preferred KeyGen is the one that should trade:
+Live with an explicit KeyGen, and with `message` so the notes are posted. Omit `keygen` when the chat's preferred KeyGen is the one that should trade. Omit `message` and nothing is posted:
 
 ```text
-/trade-bot-derive-analysis-options ETH 15m 300 donchian_breakout live buy-delta-days 7 sell-delta-days 2 keygen <KeyGen id>
+/trade-bot-derive-analysis-options ETH 15m 300 donchian_breakout live buy-delta-days 7 sell-delta-days 2 message keygen <KeyGen id>
 ```
 
 A shorter hold on a one-week window. The sell day is two days after entry, and the day after that is the market close if the sell day was not favourable:

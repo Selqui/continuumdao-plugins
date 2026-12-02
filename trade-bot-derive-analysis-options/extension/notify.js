@@ -1,11 +1,19 @@
 /*
  * Telegram and KeyGen notes for a finished dry-run or live decision.
- * Backtest does not post. One KeyGen thread per address, titled with the plugin name.
+ * Posted only when message is on. Backtest does not post.
+ * One KeyGen thread per address, titled with the plugin name.
  */
 
 import { readFile, writeFile } from 'node:fs/promises'
 
 export const BOT_NAME = 'trade-bot-derive-analysis-options'
+
+export function messageRequested(value) {
+  if (value === true || value === 'true' || value === 1 || value === '1') return true
+  if (typeof value !== 'string') return false
+  const word = value.trim().toLowerCase()
+  return word === 'on' || word === 'message'
+}
 
 const threadIds = new Map()
 

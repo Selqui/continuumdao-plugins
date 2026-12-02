@@ -18,7 +18,7 @@ import {
   userFolderFromEntrypoint,
   writePositionState,
 } from './store.js'
-import { publishTradeNotes, tradeNotices } from './notify.js'
+import { messageRequested, publishTradeNotes, tradeNotices } from './notify.js'
 import {
   ANALYSIS_TYPES,
   DAY_SECONDS,
@@ -292,7 +292,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'derive_options_decision',
-    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Dry-run and live check that the KeyGen address is registered with Derive. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. That call continues the analysis. Each underlying can hold one entry per chart pattern. A breakout closes the inside spread and opens the new one. A side with an invalidation and a target becomes a bull call or a bear put. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live returns an unsigned spread. Dry-run and live post the subaccount balance and each open, close, or no-trade note to Telegram and to one KeyGen thread named trade-bot-derive-analysis-options. Backtest does not post. Does not sign and does not draw a chart.',
+    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Dry-run and live check that the KeyGen address is registered with Derive. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. That call continues the analysis. Each underlying can hold one entry per chart pattern. A breakout closes the inside spread and opens the new one. A side with an invalidation and a target becomes a bull call or a bear put. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live returns an unsigned spread. When message is on, and mode is not backtest, posts the subaccount balance and each open, close, or no-trade note to Telegram and to one KeyGen thread named trade-bot-derive-analysis-options. Omit message and nothing is posted. Does not sign and does not draw a chart.',
     parameters: {
       underlyings: { type: 'string', description: 'Derive underlyings in order, such as ETH, BTC or ["ETH", "BTC"]. A contract address is rejected.' },
       asset: { type: 'string', description: 'One Derive underlying, or several separated by commas. A contract address is rejected.' },
@@ -306,6 +306,7 @@ export default async function plugin(pi) {
       model: { type: 'string', description: 'Black-Scholes, Binomial, or Heston. Default Black-Scholes.' },
       percent: { type: 'number', description: 'Percent of Derive collateral the structure may use. Default 5.' },
       analysisSettings: { type: 'object', description: 'Desk settings passed in by the caller. This plugin does not read trade-desk.yaml.' },
+      message: { type: 'boolean', description: 'When true, and mode is not backtest, post the subaccount balance and each open, close, or no-trade note to Telegram and to one KeyGen thread. Omit it and nothing is posted.' },
       keygen: { type: 'string', description: 'KeyGen id whose Ethereum address is checked for Derive registration. Omit it for the preferred KeyGen. Live also reads that address for collateral.' },
       initialBalanceUsdc: { type: 'string', description: 'Paper collateral for dry-run and backtest. Default 1000.' },
     },
@@ -337,6 +338,7 @@ export default async function plugin(pi) {
       const parsedModel = parseModel(args.model)
       if (parsedModel.error) return { error: parsedModel.error }
       const competition = asBool(args.competition)
+      const messageOn = messageRequested(args.message) && mode !== 'backtest'
       const percent = Number(args.percent) > 0 ? Number(args.percent) : 5
       const settings = args.analysisSettings && typeof args.analysisSettings === 'object' ? { ...args.analysisSettings } : {}
       const state = mode === 'backtest' ? {} : await readPositionState(stateFile)
@@ -363,7 +365,7 @@ export default async function plugin(pi) {
         desk = { subaccountId: account.subaccountId, balance: account.collateral }
       } else if (mode === 'dry-run') {
         collateral = Math.max(0, collateral - reservedTotal(state))
-        if (keyGen.wallet) {
+        if (messageOn && keyGen.wallet) {
           const account = await readLiveCollateral(derive, keyGen.wallet)
           if (!account.error) {
             subaccountId = account.subaccountId
@@ -399,7 +401,7 @@ export default async function plugin(pi) {
           initialBalanceUsdc: args.initialBalanceUsdc || String(PAPER_COLLATERAL),
         }))
       }
-      if (mode === 'backtest') return { mode, analysisType, competition, markets, results }
+      if (!messageOn) return { mode, analysisType, competition, markets, results }
       let balanceAfter = desk.balance
       const closed = results.some((row) => row && Array.isArray(row.actions) && row.actions.some((action) => action && action.decision === 'close'))
       if (closed && keyGen.wallet) {

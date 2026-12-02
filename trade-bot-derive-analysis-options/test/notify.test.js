@@ -6,12 +6,22 @@ import test from 'node:test'
 import {
   BOT_NAME,
   keyGenPostForThread,
+  messageRequested,
   publishTradeNotes,
   replyTargetMissing,
   tradeNotices,
 } from '../extension/notify.js'
 
 const account = { subaccountId: 42, balance: 1000, balanceAfter: 1040 }
+
+test('message is on only when the argument is present', () => {
+  assert.equal(messageRequested(undefined), false)
+  assert.equal(messageRequested(false), false)
+  assert.equal(messageRequested(''), false)
+  assert.equal(messageRequested(true), true)
+  assert.equal(messageRequested('message'), true)
+  assert.equal(messageRequested('on'), true)
+})
 
 test('an open note names the bot, the subaccount balance, the pattern, and the size', () => {
   const notes = tradeNotices([{

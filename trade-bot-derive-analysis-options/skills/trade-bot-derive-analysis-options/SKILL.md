@@ -23,7 +23,8 @@ Do not call an `analyze_` chart tool in the same turn, and do not draw a chart f
 - `model` is `Black-Scholes`, `Binomial`, or `Heston`. The default is Black-Scholes. Heston fits only the selected expiry. A thin smile is skipped and is not repriced with Black-Scholes.
 - `competition` limits the book to `NVDA`, `US100`, `US500`, `WTI`, `ANT`, `GOLD`, and `XAU`, and to absolute delta 0.10 to 0.60 on every leg. Gold is `GOLD`. `XAU` is accepted when that is the Derive currency.
 - `percent` is the share of collateral the structure may use. The default is 5. Fewer than one contract means do not trade.
-- `keygen` is optional. Omit it for the preferred KeyGen. Dry-run and live check that address. Backtest does not. Live also reads its Derive collateral. Dry-run reads that same subaccount only for the note.
+- `message` is optional. Omit it and nothing is posted. When it is on, and `mode` is not `backtest`, the plugin posts the notes below. Dry-run then reads the Derive subaccount only for that note.
+- `keygen` is optional. Omit it for the preferred KeyGen. Dry-run and live check that address. Backtest does not. Live also reads its Derive collateral.
 
 ## Registration
 
@@ -49,7 +50,7 @@ Report `results` in order. Each result is one underlying. Dry-run and live put c
 
 ## Messages
 
-Dry-run and live post after the decision. Backtest does not. Login and register do not. Do not call `send_keygen_message` or `send_telegram_message` for this text.
+When `message` is on, dry-run and live post after the decision. Without it, and on a backtest, nothing is posted. Login and register do not. Do not call `send_keygen_message` or `send_telegram_message` for this text.
 
 Every note starts with `trade-bot-derive-analysis-options`, then the Derive free collateral of the subaccount that is trading. An open names the market, the structure, the chart pattern, the quantity, the debit or credit, the strikes, and the target or the channel. A close names those same details and uses the balance read after the close. When a market did not open or close, one note says `No trade` and the reason. The first KeyGen post opens a thread titled `trade-bot-derive-analysis-options`. Later posts reply on that thread. The root id is stored under `keyGenThreads` in `.position-state.json` for that address, and the result names it as `keyGenThreadId`. Quote `messages`. If `telegramSent` is true, say the same text went to Telegram. If `keyGenError` or `telegramError` is set, quote it. The decision still stands.
 
