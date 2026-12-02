@@ -117,10 +117,36 @@ export function decideUnderlying(rows, options = {}) {
   }
 }
 
-export function payloadsFor(result, subaccountId) {
-  return result.actions.map((action) => {
+function orderOf(action, subaccountId, perpLimitPrice) {
+  const limit = action.limitPrice != null ? action.limitPrice : (action.kind === 'hedge' ? perpLimitPrice : null)
+  return {
+    instrumentName: action.instrumentName,
+    direction: action.side,
+    amount: String(action.amount),
+    timeInForce: 'post_only',
+    ...(limit != null && Number.isFinite(Number(limit)) ? { limitPrice: String(limit) } : {}),
+    ...(action.kind === 'replace' && action.orderId ? { orderIdToCancel: action.orderId } : {}),
+    ...(action.kind === 'replace' && !action.orderId && action.nonce ? { nonceToCancel: action.nonce } : {}),
+    ...(action.ticket === 'twap' ? {
+      ticketKind: 'twap',
+      algoDurationSec: action.algoDurationSec,
+      algoNumSlices: action.algoNumSlices,
+    } : {}),
+    subaccountId,
+  }
+}
+
+/**
+ * Places and replaces share one existing EIP-712 compose request.
+ * A cancel is a personal-sign and stays its own request.
+ */
+export function payloadsFor(result, subaccountId, perpLimitPrice) {
+  const orders = []
+  const payloads = []
+  let hedge = false
+  for (const action of result.actions) {
     if (action.kind === 'cancel') {
-      return {
+      payloads.push({
         kind: 'cancel',
         tool: 'ctm_derive_build_cancel_multisign',
         toolArguments: {
@@ -129,37 +155,26 @@ export function payloadsFor(result, subaccountId) {
           subaccountId,
           chainId: 1,
         },
-      }
+      })
+      continue
     }
-    const hedge = action.kind === 'hedge'
-    const toolArguments = {
-      instrumentName: action.instrumentName,
-      direction: action.side,
-      amount: String(action.amount),
-      maxFee: '1000',
-      subaccountId,
-      timeInForce: 'post_only',
-      chainId: 1,
-      ...(action.kind === 'replace' && action.orderId ? { orderIdToCancel: action.orderId } : {}),
-      ...(action.kind === 'replace' && !action.orderId && action.nonce ? { nonceToCancel: action.nonce } : {}),
-      ...(action.ticket === 'twap' ? {
-        ticketKind: 'twap',
-        algoDurationSec: action.algoDurationSec,
-        algoNumSlices: action.algoNumSlices,
+    if (action.kind === 'hedge') hedge = true
+    orders.push(orderOf(action, subaccountId, perpLimitPrice))
+  }
+  if (orders.length) {
+    const priced = orders.every((row) => row.limitPrice != null)
+    payloads.unshift({
+      kind: 'batch',
+      tool: 'create_compose_eip712_multi_sign_request',
+      toolArguments: {
+        chainId: 1,
+        purpose: 'Derive options quotes',
+        orders,
+      },
+      ...(hedge && !priced ? {
+        limitPrice: 'The perpetual order has no limitPrice. Read the public perpetual book. A buy rests at the venue bid. A sell rests at the venue ask. Call this decision tool again with the same arguments and perpLimitPrice set to that price. The next result carries signatures for one compose request.',
       } : {}),
-    }
-    if (hedge) {
-      return {
-        kind: 'hedge',
-        tool: 'ctm_derive_build_place_order_multisign',
-        toolArguments,
-        limitPrice: 'Read the public perpetual book first. A buy rests at the venue bid. A sell rests at the venue ask. Put that price in toolArguments.limitPrice before calling the tool.',
-      }
-    }
-    return {
-      kind: action.kind,
-      tool: action.kind === 'replace' ? 'ctm_derive_build_replace_order_multisign' : 'ctm_derive_build_place_order_multisign',
-      toolArguments: { ...toolArguments, limitPrice: String(action.limitPrice) },
-    }
-  })
+    })
+  }
+  return payloads
 }

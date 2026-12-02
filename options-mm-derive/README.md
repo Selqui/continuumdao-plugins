@@ -101,11 +101,11 @@ Dry-run is the default. It uses the latest Derive snapshot in `user_folder/data/
 
 Backtest replays every stored Derive snapshot for each coin, in time order. A missing database is an error. Each bar refits the surface, applies the same tests, and fills the stored bids and asks. A stored bid at or above the resting ask sells. A stored ask at or below the resting bid buys. The ledger for each coin is `spreadPnl`, `greekPnl`, and `hedgePnl`. Paper collateral is 1000 USDC.
 
-Live reads free collateral and the subaccount from the KeyGen. It fetches the public chain for the expiry window. Pass `positions` and `openOrders` from `ctm_derive_fetch_positions` and `ctm_derive_fetch_open_orders` when the pass does not already have them. The result is `payloads`, at most 10, with `signed: false`. The hedge is first. `deferred` is the count left for the next pass. Sign one payload, wait 1 minute, then sign the next.
+Live reads free collateral and the subaccount from the KeyGen. It fetches the public chain for the expiry window. Pass `positions` and `openOrders` from `ctm_derive_fetch_positions` and `ctm_derive_fetch_open_orders` when the pass does not already have them. The quotes and the hedge come back as one `batch` payload, with `signed: false`. When that payload has `signatures`, call `create_compose_eip712_multi_sign_request` once. That is the existing EIP-712 compose request. The group agrees once, and each order keeps its own Derive signature. At most 10 orders are in the batch. `deferred` is the count left for the next pass.
 
-A hedge payload has no limit price. Read the public perpetual ticker. A buy rests at the venue bid. A sell rests at the venue ask. Put that price in `toolArguments.limitPrice`, then call the tool. `maxFee` is `1000`. `timeInForce` is `post_only`. A TWAP also has `ticketKind`, `algoDurationSec`, and `algoNumSlices`.
+A perpetual order with no limit price means `signatures` is absent. Read the public perpetual ticker. A buy rests at the venue bid. A sell rests at the venue ask. Call this tool again with the same arguments and `perpLimitPrice` set to that price, and with one underlying. The next result has `signatures`. If `keyGenId` is empty, set it to the KeyGen id for this pass before the compose call.
 
-A cancel calls `ctm_derive_build_cancel_multisign`. A new quote calls `ctm_derive_build_place_order_multisign`. A moved quote calls `ctm_derive_build_replace_order_multisign` with `orderIdToCancel` or `nonceToCancel`.
+A cancel is a personal-sign, so it is a separate payload: `ctm_derive_build_cancel_multisign`. Open it after the batch has broadcast.
 
 The result is `results`, one object per coin, in the order given. A failure before that list is `error` and the later coins do not run.
 
@@ -122,6 +122,7 @@ The result is `results`, one object per coin, in the order given. A failure befo
 - `minResidual` — perpetual dead-band, in coin delta. Inside it, no hedge. Default `0`.
 - `outerResidual` — residual above which the hedge is a TWAP. Default is no outer band, so every hedge that trades is one post-only limit.
 - `keygen` — KeyGen id. Omit it for the preferred KeyGen. Dry-run and live check that address. Live also reads its collateral.
+- `perpLimitPrice` — public perpetual bid for a buy hedge, or ask for a sell hedge. The first live result omits `signatures` until this is set. Pass it with one underlying.
 - `positions` — option and perpetual positions for this book. Each row needs `instrumentName` and `amount`. Live uses these when the DeFi library does not return the book.
 - `openOrders` — resting orders. Each row needs `instrumentName`, `side` (`buy` or `sell`), `limitPrice`, and `orderId` or `nonce`.
 
@@ -151,7 +152,7 @@ A backtest replays the stored ETH tape. The ledger splits spread PnL, the greek 
 /options-mm-derive ETH backtest minResidual 0.5
 ```
 
-Live on the preferred KeyGen. The pass returns at most 10 unsigned orders. The hedge is first. Set the perpetual limit from the public book before signing that payload:
+Live on the preferred KeyGen. The pass returns one compose batch of at most 10 orders. The hedge is the first order. When it has no limit price, call again with that price, then open `create_compose_eip712_multi_sign_request` once:
 
 ```text
 /options-mm-derive ETH live minResidual 0.1 outerResidual 1

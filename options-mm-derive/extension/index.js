@@ -1,3 +1,4 @@
+import { composeSignatures } from './compose.js'
 import { decideUnderlying, payloadsFor, PAPER_COLLATERAL } from './decide.js'
 import { replayBook } from './backtest.js'
 import { fetchChain, storedChain } from './chain.js'
@@ -92,7 +93,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'options_mm_decision',
-    description: 'Quote listed Derive options from a tested volatility surface and hedge net delta with the same-currency perpetual. Dry-run and live check Derive registration. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. Dry-run and backtest are paper. Live returns at most 10 unsigned orders, the hedge first, and does not sign.',
+    description: 'Quote listed Derive options from a tested volatility surface and hedge net delta with the same-currency perpetual. Dry-run and live check Derive registration. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. Dry-run and backtest are paper. Live returns one unsigned EIP-712 compose batch of at most 10 orders and does not sign.',
     parameters: {
       underlyings: { type: 'string', description: 'Derive underlyings in order, such as ETH, SOL.' },
       mode: { type: 'string', description: 'dry-run, backtest, or live. Default dry-run.' },
@@ -105,6 +106,7 @@ export default async function plugin(pi) {
       minResidual: { type: 'number', description: 'Perp dead-band. Inside it, no hedge.' },
       outerResidual: { type: 'number', description: 'Above this residual the hedge is a TWAP.' },
       keygen: { type: 'string', description: 'KeyGen id. Omit it for the preferred KeyGen.' },
+      perpLimitPrice: { type: 'number', description: 'Public perpetual bid for a buy hedge, or ask for a sell hedge. Pass it on the second live call when the first result has no signatures.' },
       positions: { type: 'array', description: 'Option and perp positions. Live uses these when the DeFi library does not return them.' },
       openOrders: { type: 'array', description: 'Resting orders for this underlying.' },
     },
@@ -131,10 +133,15 @@ export default async function plugin(pi) {
         openOrders: Array.isArray(args.openOrders) ? args.openOrders : [],
         positions: Array.isArray(args.positions) ? args.positions : [],
       }
+      const perpLimitPrice = finite(args.perpLimitPrice)
+      if (perpLimitPrice != null && underlyings.length !== 1) {
+        return { error: 'Pass perpLimitPrice with one underlying.' }
+      }
       let collateral = PAPER_COLLATERAL
       let subaccountId = null
+      let keyGen = { wallet: '', keyGenId: '' }
       if (mode !== 'backtest') {
-        const keyGen = await resolveKeyGen(pi, args.keygen, mode)
+        keyGen = await resolveKeyGen(pi, args.keygen, mode)
         if (keyGen.error) return { error: keyGen.error }
         if (keyGen.wallet) {
           const registration = await registrationFor(derive, keyGen)
@@ -165,9 +172,28 @@ export default async function plugin(pi) {
           continue
         }
         const decision = decideUnderlying(loaded.rows, { ...shared, currency, collateral, now: loaded.now ?? now })
-        results.push(mode === 'live'
-          ? { ...decision, payloads: payloadsFor(decision, subaccountId), signed: false }
-          : decision)
+        if (mode !== 'live') {
+          results.push(decision)
+          continue
+        }
+        const payloads = payloadsFor(decision, subaccountId, perpLimitPrice)
+        const batch = payloads.find((row) => row.kind === 'batch')
+        const orders = batch && batch.toolArguments.orders
+        if (orders && orders.length && orders.every((row) => row.limitPrice != null)) {
+          let signatures
+          try {
+            signatures = await composeSignatures(derive, keyGen.wallet, orders)
+          } catch (err) {
+            return { error: err instanceof Error ? err.message : String(err) }
+          }
+          batch.toolArguments = {
+            ...(keyGen.keyGenId ? { keyGenId: keyGen.keyGenId } : {}),
+            chainId: 1,
+            purpose: 'Derive options quotes',
+            signatures,
+          }
+        }
+        results.push({ ...decision, payloads, signed: false })
       }
       return { mode, cadenceMinutes: 30, signatureCap: 10, results }
     },
