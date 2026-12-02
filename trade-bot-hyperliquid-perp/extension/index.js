@@ -350,6 +350,13 @@ export function spotTopUpNotice(market, leverage) {
 }
 
 export const ACCOUNT_STATUS_TITLE = 'Hyperliquid account'
+export const PLUGIN_NAME = 'trade-bot-hyperliquid-perp'
+
+function pluginMessage(body) {
+  const text = String(body || '').trim()
+  if (!text) return ''
+  return `${PLUGIN_NAME}\n${text}`
+}
 
 export function messageRequested(value) {
   if (asBool(value)) return true
@@ -402,7 +409,7 @@ export function sumUnrealisedPnl(positions) {
 }
 
 export function accountStatusMessage(spotUsdc, unrealisedPnlUsd) {
-  return `Spot USDC available: ${formatUsdAmount(spotUsdc)}. Unrealised PnL: ${formatSignedUsd(unrealisedPnlUsd)}.`
+  return pluginMessage(`Spot USDC available: ${formatUsdAmount(spotUsdc)}. Unrealised PnL: ${formatSignedUsd(unrealisedPnlUsd)}.`)
 }
 
 export function formatTradePrice(value) {
@@ -422,10 +429,11 @@ const POSITION_EVENT_LINE = {
 }
 
 export function positionEventMessage(events) {
-  return (events || []).map((event) => {
+  const lines = (events || []).map((event) => {
     const line = POSITION_EVENT_LINE[event.action]
     return line ? line(event) : ''
   }).filter(Boolean).join('\n')
+  return pluginMessage(lines)
 }
 
 export function positionEvents(input) {

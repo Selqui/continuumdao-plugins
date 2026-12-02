@@ -43,6 +43,7 @@ The note has two figures.
 The text looks like this:
 
 ```text
+trade-bot-hyperliquid-perp
 Spot USDC available: 1250.00. Unrealised PnL: -42.18.
 ```
 
@@ -51,6 +52,7 @@ That text is the body of a KeyGen message on the preferred KeyGen, so the other 
 When that run also opens, closes, or updates a position, a second note is posted on the same thread. Backtest does not post it. The note names the action and the price. An open, a close, an add, and a remove name the side and the market. A stop move names the rule and the new stop. Several actions in one run are one reply, one line each.
 
 ```text
+trade-bot-hyperliquid-perp
 Open long BTC at 60399.
 Close short BTC at 59676.64.
 Stop-to-entry BTC. Stop set to 60399.
@@ -141,4 +143,4 @@ A backtest ledger row records `candle`, the 1-based number of that event in the 
 
 ![Decision matrix](./decision-matrix.svg)
 
-Version **v1.2.3**.
+Version **v1.2.4**.
