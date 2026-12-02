@@ -20,6 +20,7 @@ The default schedule is a cron every 30 minutes. Do not run it as a resident loo
 - `minDelta` and `maxDelta` bound absolute delta. The defaults are 0.05 and 0.95.
 - `expiryStartDays` and `expiryDurationDays` bound the listed expiries. The defaults are 7 and 179. The one-day book is left alone unless `expiryStartDays` is set to 1. Without `fullBook`, the pass quotes the nearest expiry inside that window.
 - `minResidual` is the perpetual dead-band. `outerResidual` is the size above which the hedge is a TWAP.
+- `message` posts one note on dry-run and live. Omit it and nothing is posted. Backtest does not post. The note names the collateral, the quotes, and the hedge. The first KeyGen post opens a thread titled `options-mm-derive`. Later posts reply on that thread. The same text goes to Telegram when that webhook is configured. Do not call `send_keygen_message` or `send_telegram_message`. Quote `messages`. If `telegramSent` is true, say the same text went to Telegram. If `keyGenError` or `telegramError` is set, quote it. The decision still stands.
 - `keygen` is optional. Omit it for the preferred KeyGen.
 - Live reads positions and open orders for the KeyGen subaccount. A resting quote whose new limit is within the half-spread is not signed again.
 

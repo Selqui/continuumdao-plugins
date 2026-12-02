@@ -125,7 +125,8 @@ The result is `results`, one object per coin, in the order given. A failure befo
 - `expiryDurationDays` — length of the window after that start. Default `179`.
 - `minResidual` — perpetual dead-band, in coin delta. Inside it, no hedge. Default `0`.
 - `outerResidual` — residual above which the hedge is a TWAP. Default is no outer band, so every hedge that trades is one post-only limit.
-- `keygen` — KeyGen id. Omit it for the preferred KeyGen. Dry-run and live check that address. Live also reads its collateral.
+- `message` — omit it, or include the word. On dry-run and live the plugin posts one note: the collateral, the quotes, and the hedge. The first KeyGen post opens a thread titled `options-mm-derive`. Later posts reply on that thread. The same text is sent to Telegram when a webhook is configured. Backtest does not post, even when the word is present. Omit `message` and nothing is posted.
+- `keygen` — KeyGen id. Omit it for the preferred KeyGen. Dry-run and live check that address. Live also reads its collateral. The note uses that KeyGen.
 - `perpLimitPrice` — public perpetual bid for a buy hedge, or ask for a sell hedge. The first live result omits `signatures` until this is set. Pass it with one underlying.
 
 ## Examples
@@ -158,6 +159,12 @@ Live on the preferred KeyGen. The pass quotes one contract. When its limits are 
 
 ```text
 /options-mm-derive ETH live minResidual 0.1 outerResidual 1
+```
+
+The same live pass, with one note on the KeyGen thread and on Telegram:
+
+```text
+/options-mm-derive ETH live message
 ```
 
 A larger book, including expiries inside 7 days. The budget is split across every contract that passes, and a pass signs at most 10 orders:

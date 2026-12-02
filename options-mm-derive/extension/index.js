@@ -2,6 +2,7 @@ import { composeSignatures } from './compose.js'
 import { decideUnderlying, payloadsFor, PAPER_COLLATERAL } from './decide.js'
 import { replayBook } from './backtest.js'
 import { fetchChain, storedChain } from './chain.js'
+import { messageRequested, passNote, publishPassNote, threadStatePath } from './notify.js'
 import { registrationPending } from './register.js'
 import { userFolderFromEntrypoint } from './userFolder.js'
 
@@ -111,7 +112,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'options_mm_decision',
-    description: 'Quote Derive options from a tested volatility surface and hedge net delta with the same-currency perpetual. The default quotes one contract from 7 days out and leaves a resting quote unsigned when it is still inside the half-spread. fullBook quotes every passing contract, up to 10 signatures, and expiryStartDays 1 includes the near book. Dry-run and live check Derive registration. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. Dry-run and backtest are paper. Live returns one unsigned EIP-712 compose batch and does not sign.',
+    description: 'Quote Derive options from a tested volatility surface and hedge net delta with the same-currency perpetual. The default quotes one contract from 7 days out and leaves a resting quote unsigned when it is still inside the half-spread. fullBook quotes every passing contract, up to 10 signatures, and expiryStartDays 1 includes the near book. message posts one KeyGen note and the same text to Telegram on dry-run and live. Backtest does not post. Dry-run and live check Derive registration. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. Dry-run and backtest are paper. Live returns one unsigned EIP-712 compose batch and does not sign.',
     parameters: {
       underlyings: { type: 'string', description: 'Derive underlyings in order, such as ETH, SOL.' },
       mode: { type: 'string', description: 'dry-run, backtest, or live. Default dry-run.' },
@@ -125,6 +126,7 @@ export default async function plugin(pi) {
       expiryDurationDays: { type: 'number', description: 'Length of the expiry window after the start. Default 179.' },
       minResidual: { type: 'number', description: 'Perp dead-band. Inside it, no hedge.' },
       outerResidual: { type: 'number', description: 'Above this residual the hedge is a TWAP.' },
+      message: { type: 'boolean', description: 'When true, dry-run and live post one note on the KeyGen thread and send the same text to Telegram. Backtest does not post. Omit it and nothing is posted.' },
       keygen: { type: 'string', description: 'KeyGen id. Omit it for the preferred KeyGen.' },
       perpLimitPrice: { type: 'number', description: 'Public perpetual bid for a buy hedge, or ask for a sell hedge. Pass it on the second live call when the first result has no signatures.' },
       positions: { type: 'array', description: 'Option and perp positions. Live uses these when the DeFi library does not return them.' },
@@ -155,6 +157,7 @@ export default async function plugin(pi) {
         openOrders: Array.isArray(args.openOrders) ? args.openOrders : [],
         positions: Array.isArray(args.positions) ? args.positions : [],
       }
+      const messageOn = messageRequested(args.message)
       const perpLimitPrice = finite(args.perpLimitPrice)
       if (perpLimitPrice != null && underlyings.length !== 1) {
         return { error: 'Pass perpLimitPrice with one underlying.' }
@@ -221,7 +224,12 @@ export default async function plugin(pi) {
         }
         results.push({ ...decision, payloads, signed: false })
       }
-      return { mode, cadenceMinutes: 30, signatureCap: 10, results }
+      const out = { mode, cadenceMinutes: 30, signatureCap: 10, results }
+      if (messageOn && mode !== 'backtest') {
+        const note = await publishPassNote(pi, threadStatePath(), keyGen.wallet, keyGen.keyGenId, passNote(mode, collateral, results))
+        return { ...out, ...note }
+      }
+      return out
     },
   })
 }
