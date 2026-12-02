@@ -1,10 +1,29 @@
 ---
 description: Quote listed Derive options and hedge with the perpetual.
+argument-hint: <underlyings> [dry-run|backtest|live] [fullBook] [halfSpread <points>] [percent <share>] [quoteNames <count>] [minDelta <floor>] [maxDelta <cap>] [expiryStartDays <days>] [expiryDurationDays <days>] [minResidual <delta>] [outerResidual <delta>] [keygen <id>] [perpLimitPrice <price>]
 ---
 
 Load the `options-mm-derive` skill, then call `plugin_options_mm_derive_options_mm_decision` once.
 
-Pass `underlyings` and `mode`. Dry-run is the default. Use the arguments the user named. Leave the rest at the skill defaults.
+The command line is: ${ARGUMENTS:-}
+
+The first words are Derive names, such as `ETH` or `ETH, SOL`. Stop that list at `dry-run`, `backtest`, `live`, `fullBook`, or a named argument below. Pass the names as `underlyings`. If no name is present, stop and ask.
+
+Read the rest from the left. Leave a named argument off when its word is absent.
+
+- `dry-run`, `backtest`, and `live` choose `mode`. If none is present, use `dry-run`.
+- The word `fullBook` sets `fullBook` true.
+- `halfSpread` takes the next number. Pass it as `halfSpread`. Absent, the plugin uses 1.
+- `percent` takes the next number. Pass it as `percent`. Absent, the plugin uses 5.
+- `quoteNames` takes the next number. Pass it as `quoteNames`. Absent, the plugin uses 1. `fullBook` ignores it.
+- `minDelta` takes the next number. Pass it as `minDelta`. Absent, the plugin uses 0.05.
+- `maxDelta` takes the next number. Pass it as `maxDelta`. Absent, the plugin uses 0.95.
+- `expiryStartDays` takes the next number. Pass it as `expiryStartDays`. Absent, the plugin uses 7.
+- `expiryDurationDays` takes the next number. Pass it as `expiryDurationDays`. Absent, the plugin uses 179.
+- `minResidual` takes the next number. Pass it as `minResidual`. Absent, the plugin uses 0.
+- `outerResidual` takes the next number. Pass it as `outerResidual`. Absent, there is no outer band.
+- `keygen` takes the next token, the KeyGen id. Pass it as `keygen`. Omit it for the preferred KeyGen.
+- `perpLimitPrice` takes the next number. Pass it as `perpLimitPrice`, with one underlying. Omit it on the first live call.
 
 On dry-run and live, follow the registration steps in the skill. Wait 1 minute after a login or a registration, then call the decision tool again. Do not stop for a person to sign. Do not open a second copy of the same signature.
 
