@@ -16,6 +16,5 @@
   ],
   "defiModules": [
     "protocols/evm/derive"
-  ],
-  "marketModules": []
+  ]
 }
