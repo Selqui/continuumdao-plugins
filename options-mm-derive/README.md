@@ -81,7 +81,7 @@ A 15-minute cron is only used with a cap of about 10 signatures in that pass. A 
 
 Copy this directory to `user_folder/plugins/options-mm-derive/` on the node. Approve `net:https` and `user_folder:write` before the entrypoint can run. The chat command is `/options-mm-derive`. The tool is `plugin_options_mm_derive_options_mm_decision`. Call it once per pass. It does not sign.
 
-The pricing code is `@continuumdao/quantlib` in this repository at `lib/quantlib`, version 0.3.0. A node that copies only this plugin directory needs that package installed beside it. The copy under `options-mm-derive/node_modules` is that package.
+The pricing code is `@continuumdao/quantlib` in this repository at `lib/quantlib`, version 0.3.1. A node that copies only this plugin directory needs that package installed beside it. The copy under `options-mm-derive/node_modules` is that package.
 
 Dry-run and live check that the KeyGen address is registered with Derive. A registration lasts about 7 days. Backtest skips the check. The plugin does not sign the login or the registration.
 

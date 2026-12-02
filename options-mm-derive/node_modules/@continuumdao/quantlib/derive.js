@@ -31,7 +31,7 @@ function optionType(value) {
 
 /** One Derive ticker in the shape a later model and the store both keep. */
 export function readDeriveTicker(row, now) {
-  const greeks = row?.greeks ?? null
+  const greeks = row?.greeks ?? row?.option_pricing ?? null
   const bid = num(row?.bidPx ?? row?.bid)
   const ask = num(row?.askPx ?? row?.ask)
   const expiry = num(row?.expiry)
@@ -47,14 +47,14 @@ export function readDeriveTicker(row, now) {
     bid,
     ask,
     mark: num(row?.markPx ?? row?.mark),
-    iv: greek(greeks, ['iv', 'i', 'mark_iv']),
-    bidIv: greek(greeks, ['bid_iv', 'bi', 'bidIv']),
-    askIv: greek(greeks, ['ask_iv', 'ai', 'askIv']),
-    delta: greek(greeks, ['delta', 'd', 'option_delta']),
-    gamma: greek(greeks, ['gamma', 'g']),
-    theta: greek(greeks, ['theta', 't']),
-    vega: greek(greeks, ['vega', 'v']),
-    rho: greek(greeks, ['rho', 'r']),
+    iv: greek(greeks, ['iv', 'i', 'mark_iv']) ?? greek(row, ['iv', 'mark_iv']),
+    bidIv: greek(greeks, ['bid_iv', 'bi', 'bidIv']) ?? greek(row, ['bidIv', 'bid_iv']),
+    askIv: greek(greeks, ['ask_iv', 'ai', 'askIv']) ?? greek(row, ['askIv', 'ask_iv']),
+    delta: greek(greeks, ['delta', 'd', 'option_delta']) ?? greek(row, ['delta']),
+    gamma: greek(greeks, ['gamma', 'g']) ?? greek(row, ['gamma']),
+    theta: greek(greeks, ['theta', 't']) ?? greek(row, ['theta']),
+    vega: greek(greeks, ['vega', 'v']) ?? greek(row, ['vega']),
+    rho: greek(greeks, ['rho', 'r']) ?? greek(row, ['rho']),
     bidAskWidth: bid != null && num(row?.askPx ?? row?.ask) != null ? num(row?.askPx ?? row?.ask) - bid : null,
     forward: num(row?.forward ?? row?.f ?? row?.greeks?.f ?? row?.option_pricing?.f),
     volume: num(row?.volume ?? row?.stats?.v ?? row?.stats?.volume),
