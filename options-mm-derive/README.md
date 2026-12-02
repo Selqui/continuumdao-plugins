@@ -4,13 +4,13 @@ This plugin is a market maker for listed options on Derive. It stands on both si
 
 The book that results is a set of option positions. A buy fill makes the account long. A sell fill makes it short. Those positions move with the coin, so the plugin hedges the net delta with the perpetual on the same coin. Delta is how much the option price moves when the coin moves by 1. A book with net delta near zero does not rise and fall with the coin. What remains is the spread, the change in implied volatility, and time.
 
-Dry-run and backtest are paper. Live returns an unsigned order for each place, replace, or cancel. The plugin does not sign.
+Dry-run and backtest are paper. Live returns one unsigned batch when a quote or the hedge must change, and no batch when the resting quotes are still inside the half-spread. The plugin does not sign.
 
 ## Which options are quoted
 
 A listed option is one contract already on the Derive book. Its name looks like `ETH-20261225-3000-C`. That is the right to buy one ETH for 3000 USDC on 25 December 2026. The same strike with a `P` at the end is the right to sell. Each name is its own market. The plugin places orders on those markets. It does not package them into a bull call, a straddle, or any other structure.
 
-For every contract that passes the filters below, the plugin places two resting limit orders:
+The default pass places two resting limit orders on one contract:
 
 - A buy order, the bid. If someone sells to it, the account becomes long that option.
 - A sell order, the ask. If someone buys it, the account becomes short that option.
@@ -19,15 +19,15 @@ The fair price is what the volatility model says that contract is worth. The bid
 
 Both prices are then pulled back to stay on the maker side of the current book. If 115 is already at or above the best ask, the bid is lowered to the best bid. If 125 is already at or below the best bid, the ask is raised to the best ask. Each order is sent with `timeInForce: post_only`. Derive rejects a post-only order that would trade immediately, so a stale price cannot turn into a take.
 
-Which contracts get those two orders:
+Which contract gets those two orders:
 
 - The operator names the coins, for example `ETH` and `SOL`. Every name is a Derive underlying that has listed options.
-- Both the call and the put are eligible at each strike. They are separate orders.
-- The expiry must sit inside a window of days from now. The default window matches the option store: from 1 day out through 180 days out. `expiryStartDays` and `expiryDurationDays` change it.
+- The expiry must sit inside a window of days from now. The default starts at 7 days and runs for 179 days, so the one-day book is left alone. `expiryStartDays` and `expiryDurationDays` change it. `expiryStartDays` of 1 includes the near expiries.
 - Absolute delta must sit inside a band. A 0.50-delta option moves about half as much as the coin. The default band is 0.05 to 0.95. `minDelta` and `maxDelta` change it. A contract with no published delta is skipped.
 - The contract must pass the model test below. A failed test means no new orders, and any bid or ask already resting on that name is cancelled.
+- Of the contracts that pass, the default keeps the nearest expiry in the window, then the cheapest name on it whose fair price is still above the half-spread. Both sides of that one name are quoted. `quoteNames` raises the count. `fullBook` quotes every contract that passed, on every expiry in the window.
 
-Size uses free collateral, the cash the account can still commit. The argument `percent` is the share of that cash the whole book may use. The default is 5, so 10,000 USDC of free collateral allows 500 USDC across every quoted contract. That 500 is split in equal parts across the contracts that passed the filters. Each part is turned into a number of contracts by dividing by the fair price, then rounded down to the exchange amount step. A result below one step places no order on that name. The bid and the ask on one name use the same size.
+Size uses free collateral, the cash the account can still commit. The argument `percent` is the share of that cash the quotes may use. The default is 5, so 1,000 USDC of paper collateral allows 50 USDC, and 10,000 USDC of free collateral allows 500 USDC. The default spends that whole sum on the one quoted contract. `fullBook` splits the same sum in equal parts across the contracts that passed. Each part is turned into a number of contracts by dividing by the fair price, then rounded down to the exchange amount step. A result below one step places no order on that name. The bid and the ask on one name use the same size.
 
 After a fill the next quote leans against the inventory. Suppose the bid in the example is hit, so the account is long 1 call. The next ask is lowered, so the long is easier to sell, and the next bid is also lowered, so the account is less willing to buy a second call. A short position does the opposite: the bid moves up and the ask moves up. The shift is the number of contracts held times a price-point multiplier. This version keeps that multiplier at 0, so a fill does not move the next quote. The perpetual hedge still sees the position.
 
@@ -75,7 +75,7 @@ Positions are the live option positions and the live perpetual on the KeyGen's s
 
 The default schedule is a cron every 30 minutes. The pass is not a resident loop, and it is not tied to a 15-minute candle. The quote uses the option chain, the forward, and the fitted volatility.
 
-A 15-minute cron is only used with a cap of about 10 signatures in that pass. A 60-minute cron is used when the dead-band is widened. The first posting of a large book takes many passes: the hedge is signed first, then the next unsigned names.
+A quiet pass leaves the resting quotes up and signs nothing. A quote is replaced only after the new limit has moved by more than the half-spread. `fullBook` can sign up to 10 orders in one pass. The hedge is included in that same batch when it has to trade.
 
 ## Run
 
