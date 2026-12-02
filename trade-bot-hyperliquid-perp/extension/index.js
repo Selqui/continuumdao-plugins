@@ -856,7 +856,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, and unrealised PnL on one KeyGen thread, and the same text to Telegram when that webhook is configured. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price. Returns an unsigned open, close, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, and unrealised PnL on one KeyGen thread, and the same text to Telegram when that webhook is configured. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price. Returns an unsigned open, close, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -1052,6 +1052,10 @@ export default async function plugin(pi) {
           const posted = await postPositionNote(pi, body, keyGen.address, keyGen.keyGenId)
           if (posted.error) return finish({ error: posted.error })
           accountNotice = { ...(accountNotice || {}), ...posted.notice }
+        } else if (mode !== 'backtest') {
+          const posted = await postNoTradeNote(pi, keyGen.address, keyGen.keyGenId)
+          if (posted.error) return finish({ error: posted.error })
+          accountNotice = { ...(accountNotice || {}), ...posted.notice }
         }
       }
       return finish({
@@ -1113,6 +1117,22 @@ async function postAccountStatus(pi, hl, chainId, address, keyGenId, perpAccount
       telegramSent: telegram.sent,
       ...(telegram.error ? { telegramError: telegram.error } : {}),
       ...(sent.threadError ? { threadError: sent.threadError } : {}),
+    },
+  }
+}
+
+async function postNoTradeNote(pi, address, keyGenId) {
+  const body = pluginMessage('No trade')
+  const sent = await sendAccountThread(pi, address, body, keyGenId)
+  if (sent.error) return sent
+  const telegram = await sendTelegramStatus(pi, body)
+  return {
+    notice: {
+      positionMessage: body,
+      ...(sent.posted && sent.posted.id ? { positionMessageId: sent.posted.id } : {}),
+      ...(sent.threadId ? { keyGenThreadId: sent.threadId } : {}),
+      ...(sent.threadError ? { threadError: sent.threadError } : {}),
+      ...(telegram.error ? { telegramSent: false, telegramError: telegram.error } : {}),
     },
   }
 }
