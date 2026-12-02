@@ -9,7 +9,7 @@ Fair value is the selected model's price of the stored Derive snapshot. Dry-run 
 Chat command:
 
 ```text
-/trade-bot-derive-analysis-options <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [surface] [message] [keygen <KeyGen id>]
+/trade-bot-derive-analysis-options <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [target-range-percent <percent>] [surface] [message] [keygen <KeyGen id>]
 ```
 
 The first word is one market, or several markets separated by commas. Then come the interval, the candle count, and the analysis. The rest may follow in any order. `buy-delta-days` and `sell-delta-days` are required.
@@ -55,6 +55,7 @@ Each underlying can hold one open entry per chart pattern, so a channel and a tr
 - `surface` — omit it, or include the word. With the word, fair value comes from the tested volatility surface used by the Derive market maker: event variance is taken out, strikes that break the call-price shape are dropped, then SVI, SSVI or eSSVI, with SABR only for a slice the surface does not cover. A quote is kept only where the density and calendar checks pass, and the price is Black-76. The structure, the expiry, and the short strike stay where the chart put them. The long strike is the listed one inside absolute delta 0.15 to 0.60 with the most width toward the target per unit of debit, or the most credit per unit of wing width. A buy still has to be at or below that fair price, and a sell at or above it. If the surface fails, the trade is refused. There is no Black-Scholes fallback on that run. On the sell day the same fair price decides whether the close is favourable. A touch of the target or the invalidation, and the day after the sell day, still close at the market.
 - `competition` — omit it, or include the word. With the word, the underlying must be `NVDA`, `US100`, `US500`, `WTI`, `ANT`, `GOLD`, or `XAU`, and every leg's absolute delta at entry must sit from 0.10 to 0.60. Gold is `GOLD`. `XAU` is accepted when that is the Derive currency.
 - `percent` — a positive number, default `5`. The share of Derive collateral the structure may use. A debit structure is sized so the net debit stays inside that budget. An iron condor is sized so the larger wing width minus the credit stays inside that budget. A number written with `%` is the same argument.
+- `target-range-percent` — a percentage, written as `80` or `80%`. Default `100`. The short strike of a bull call or a bear put is placed at this share of the distance from the entry to the analysis target, and the spread closes when spot trades through that same price. `100` uses the target itself. The analysis target is not the exit, because that price is not always met. An iron condor, a straddle, and a strangle do not use this price.
 - `message` — omit it, or include the word. With the word, and when the mode is not backtest, the plugin posts each note to Telegram and to the KeyGen. Without the word, nothing is posted.
 - `keygen` — omit it to use the preferred KeyGen for this chat, or pass a KeyGen id. Dry-run and live check whether that Ethereum address is registered with Derive. Backtest does not. Registration lasts about 7 days. An unregistered address returns a login signature. The caller waits 1 minute, then calls again. A saved login returns the registration signature. After another 1 minute wait, the next call continues the analysis. The plugin does not sign either one. Live also reads that address for collateral.
 
@@ -86,11 +87,11 @@ The analysis periods and the chart-pattern confidence come from `trade-desk.yaml
 
 Every leg of one structure uses the same expiry.
 
-A **bull call** buys the nearest listed call above spot and sells the listed call nearest the target. The short strike is strictly above the long strike. When the target lands on the long strike, the short leg steps to the next listed call above it.
+A **bull call** buys the nearest listed call above spot and sells the listed call nearest the option price. That price is `target-range-percent` of the way from the entry to the analysis target. At the default of 100 it is the target. The short strike is strictly above the long strike. When that price lands on the long strike, the short leg steps to the next listed call above it.
 
-A **bear put** buys the nearest listed put below spot and sells the listed put nearest the target. The short strike is strictly below the long strike. When the target lands on the long strike, the short leg steps to the next listed put below it.
+A **bear put** buys the nearest listed put below spot and sells the listed put nearest the same option price. The short strike is strictly below the long strike. When that price lands on the long strike, the short leg steps to the next listed put below it.
 
-The invalidation is an exit on the underlying, not a strike. A later run closes the spread at the market when spot trades through the invalidation. A touch of the target closes the same way.
+The invalidation is an exit on the underlying, not a strike. A later run closes the spread at the market when spot trades through the invalidation. A touch of the `target-range-percent` price closes the same way. At the default of 100 that price is the analysis target.
 
 An **iron condor** sells the call nearest the upper channel bound and the put nearest the lower bound, and buys one further out-of-the-money wing on each side. The four strikes stay strictly ordered: long put, short put, short call, long call. Spot has to sit strictly inside the channel.
 
@@ -148,6 +149,12 @@ The same dry-run with `surface`. The expiry and the short strike stay on the cha
 
 ```text
 /trade-bot-derive-analysis-options ETH 4h 200 supertrend buy-delta-days 14 sell-delta-days 7 surface
+```
+
+Eighty percent of the way from the entry to the target. The short strike uses that price, and the spread closes when spot trades through it:
+
+```text
+/trade-bot-derive-analysis-options ETH 4h 200 supertrend buy-delta-days 14 sell-delta-days 7 target-range-percent 80
 ```
 
 A backtest replays chart patterns across each stored tape. A channel can open an iron condor while a different pattern on that same underlying still has its own entry. The bare `25` is 25 percent of that tape's 1000 USDC paper collateral:

@@ -13,6 +13,7 @@ import {
   num,
   positionIsInside,
   routeStructure,
+  optionTargetPrice,
   selectExpiry,
   selectLegs,
   selectSurfaceLegs,
@@ -150,6 +151,7 @@ export async function walkBacktest(input) {
       structure: built.structure,
       side: built.side,
       target: built.target,
+      ...(built.optionTarget != null ? { optionTarget: built.optionTarget } : {}),
       invalidation: built.invalidation,
       rangeLow: built.rangeLow,
       rangeHigh: built.rangeHigh,
@@ -312,6 +314,7 @@ export async function walkBacktest(input) {
             underlying: input.underlying,
             buyDeltaDays: input.buyDeltaDays,
             surface: input.surface,
+            targetRangePercent: input.targetRangePercent,
           })
           if (opened.error) noteSkip(opened.error)
           else {
@@ -357,6 +360,7 @@ export async function walkBacktest(input) {
       structure: held.structure,
       side: held.side,
       target: held.target,
+      ...(held.optionTarget != null ? { optionTarget: held.optionTarget } : {}),
       invalidation: held.invalidation,
       rangeLow: held.rangeLow,
       rangeHigh: held.rangeHigh,
@@ -398,16 +402,35 @@ export async function walkBacktest(input) {
 function tryOpen(input) {
   const expiryPick = selectExpiry(input.snapshot.tickers || [], input.nowSec, input.buyDeltaDays)
   if (!expiryPick) return { error: 'No listed expiry on or after the buy date.' }
+  const strikeTarget = input.route && input.route.target != null
+    ? optionTargetPrice(input.spot, input.route.target, input.targetRangePercent)
+    : null
+  const selectRoute = (structure) => ({
+    ...input.route,
+    structure,
+    expiry: expiryPick.expiry,
+    ...(strikeTarget != null ? { target: strikeTarget } : {}),
+  })
+  const openedFrom = (structure, picked, sized, extra) => ({
+    ...input.route,
+    structure,
+    expiry: expiryPick.expiry,
+    expiryShifted: expiryPick.shifted,
+    legs: picked.legs,
+    qty: sized.qty,
+    risk: sized.risk,
+    netPremium: sized.netPremium,
+    ...(strikeTarget != null ? {
+      optionTarget: strikeTarget,
+      targetRangePercent: input.targetRangePercent == null ? 100 : input.targetRangePercent,
+    } : {}),
+    ...extra,
+  })
   if (input.surface) {
     const priced = priceSurfaceChain(input.snapshot, input.nowSec, expiryPick.expiry, { buyDeltaDays: input.buyDeltaDays })
     if (priced.error) return { error: priced.error }
     const attemptSurface = (structure) => {
-      const picked = selectSurfaceLegs(
-        { ...input.route, structure, expiry: expiryPick.expiry },
-        priced.rows,
-        input.spot,
-        { competition: input.competition },
-      )
+      const picked = selectSurfaceLegs(selectRoute(structure), priced.rows, input.spot, { competition: input.competition })
       if (picked.error) return picked
       const sized = sizeContracts({
         structure,
@@ -416,18 +439,7 @@ function tryOpen(input) {
         collateral: input.collateral,
       })
       if (sized.qty < 1) return { error: sized.reason }
-      return {
-        ...input.route,
-        structure,
-        expiry: expiryPick.expiry,
-        expiryShifted: expiryPick.shifted,
-        legs: picked.legs,
-        qty: sized.qty,
-        risk: sized.risk,
-        netPremium: sized.netPremium,
-        priceSource: 'surface',
-        model: priced.model,
-      }
+      return openedFrom(structure, picked, sized, { priceSource: 'surface', model: priced.model })
     }
     const firstSurface = attemptSurface(input.route.structure)
     if (!firstSurface.error) return firstSurface
@@ -449,7 +461,7 @@ function tryOpen(input) {
     })
     : priced.rows
   const attempt = (structure) => {
-    const picked = selectLegs({ ...input.route, structure, expiry: expiryPick.expiry }, chain, input.spot)
+    const picked = selectLegs(selectRoute(structure), chain, input.spot)
     if (picked.error) return picked
     const pricedLegs = legsArePriced(picked.legs)
     if (!pricedLegs.ok) return { error: pricedLegs.reason }
@@ -460,17 +472,7 @@ function tryOpen(input) {
       collateral: input.collateral,
     })
     if (sized.qty < 1) return { error: sized.reason }
-    return {
-      ...input.route,
-      structure,
-      expiry: expiryPick.expiry,
-      expiryShifted: expiryPick.shifted,
-      legs: picked.legs,
-      qty: sized.qty,
-      risk: sized.risk,
-      netPremium: sized.netPremium,
-      priceSource: priced.source,
-    }
+    return openedFrom(structure, picked, sized, { priceSource: priced.source })
   }
   const first = attempt(input.route.structure)
   if (!first.error) return first

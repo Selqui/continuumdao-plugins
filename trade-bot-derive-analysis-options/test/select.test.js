@@ -9,7 +9,10 @@ import {
   episodeKey,
   parseUnderlyings,
   legsArePriced,
+  optionTargetPrice,
   parseModel,
+  underlyingExit,
+  parseTargetRangePercent,
   registrationStep,
   routeStructure,
   selectLegs,
@@ -49,6 +52,24 @@ function chain() {
     contract('put', 100, { ask: 4, modelPrice: 5, side: 'cheap', delta: -0.5 }),
   ]
 }
+
+test('target-range-percent defaults to the full target and accepts a percent sign', () => {
+  assert.equal(parseTargetRangePercent().percent, 100)
+  assert.equal(parseTargetRangePercent('50%').percent, 50)
+  assert.equal(parseTargetRangePercent('50').percent, 50)
+  assert.ok(parseTargetRangePercent('-5').error)
+  assert.equal(optionTargetPrice(100, 120, 100), 120)
+  assert.equal(optionTargetPrice(100, 120, 50), 110)
+  assert.equal(optionTargetPrice(100, 80, 50), 90)
+})
+
+test('the spread closes at the target-range price before the analysis target', () => {
+  const bar = { open: 100, high: 116, low: 99, close: 115 }
+  const reached = underlyingExit({ side: 'long', target: 120, optionTarget: 116, invalidation: 90 }, bar)
+  assert.equal(reached, 'target')
+  const short = underlyingExit({ side: 'long', target: 120, optionTarget: 116, invalidation: 90 }, { open: 100, high: 115, low: 99, close: 114 })
+  assert.equal(short, null)
+})
 
 test('parseModel defaults to Black-Scholes', () => {
   assert.equal(parseModel().model, 'black-scholes')

@@ -49,6 +49,27 @@ export function num(value) {
   return Number.isFinite(n) ? n : null
 }
 
+/** A missing value is 100. `50` and `50%` are the same. */
+export function parseTargetRangePercent(value) {
+  if (value == null || value === '') return { percent: 100 }
+  const text = String(value).replace(/%/g, '').trim()
+  if (text === '') return { percent: 100 }
+  const n = Number(text)
+  if (!Number.isFinite(n) || n < 0) return { error: 'targetRangePercent must be a percentage of at least 0.' }
+  return { percent: n }
+}
+
+/** The option price is this share of the distance from the entry to the analysis target. */
+export function optionTargetPrice(entry, target, percent) {
+  const spot = num(entry)
+  const goal = num(target)
+  if (goal == null) return null
+  if (spot == null) return goal
+  const share = num(percent)
+  const pct = share == null ? 100 : share
+  return spot + (pct / 100) * (goal - spot)
+}
+
 export function parseModel(value) {
   if (value == null || value === '') return { model: 'black-scholes' }
   const key = String(value).trim().toLowerCase()
@@ -627,13 +648,14 @@ export function underlyingExit(position, bar) {
   if (!position || (position.side !== 'long' && position.side !== 'short')) return null
   const open = bar && (bar.open != null ? bar.open : bar.close)
   if (!(open > 0)) return null
+  const goal = position.optionTarget != null ? position.optionTarget : position.target
   const hits = []
   if (position.side === 'long') {
     if (position.invalidation != null && bar.low != null && bar.low <= position.invalidation) hits.push(['invalidation', position.invalidation])
-    if (position.target != null && bar.high != null && bar.high >= position.target) hits.push(['target', position.target])
+    if (goal != null && bar.high != null && bar.high >= goal) hits.push(['target', goal])
   } else {
     if (position.invalidation != null && bar.high != null && bar.high >= position.invalidation) hits.push(['invalidation', position.invalidation])
-    if (position.target != null && bar.low != null && bar.low <= position.target) hits.push(['target', position.target])
+    if (goal != null && bar.low != null && bar.low <= goal) hits.push(['target', goal])
   }
   if (!hits.length) return null
   hits.sort((a, b) => Math.abs(open - a[1]) - Math.abs(open - b[1]))

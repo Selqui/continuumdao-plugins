@@ -1,6 +1,6 @@
 ---
 description: Derive option spreads for one or more markets and one analysis type
-argument-hint: <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] [buy-delta-days <n>] [sell-delta-days <n>] [model <name>] [percent] [surface] [message] [keygen <id>]
+argument-hint: <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] [buy-delta-days <n>] [sell-delta-days <n>] [model <name>] [percent] [target-range-percent <percent>] [surface] [message] [keygen <id>]
 ---
 
 Load the `trade-bot-derive-analysis-options` skill once, then follow it. Do not load that skill a second time.
@@ -28,7 +28,8 @@ Read the remainder from the left.
 - `buy-delta-days` takes the next whole number. Pass it as `buyDeltaDays`. It is required.
 - `sell-delta-days` takes the next whole number. Pass it as `sellDeltaDays`. It is required and must be below `buyDeltaDays`.
 - `model` takes the next token: `Black-Scholes`, `Binomial`, or `Heston`. Pass it as `model`. When the word is absent, the plugin uses Black-Scholes.
-- A remaining number, or a number with `%`, is `percent`. Otherwise `percent` is 5. The day counts and the model token are not `percent`.
+- `target-range-percent` takes the next token, a number or a number with `%`. Pass it as `targetRangePercent`. When the word is absent, omit it and the plugin uses 100. That token is not `percent`. The short strike uses that share of the entry-to-target distance, and the spread closes when spot trades through that price.
+- A remaining number, or a number with `%`, is `percent`. Otherwise `percent` is 5. The day counts, the model token, and the target-range token are not `percent`.
 - `backtest`, `dry-run`, and `live` choose `mode`. If none is present, use `dry-run`.
 - The word `competition` turns that switch on. Leave it off when the word is absent.
 - When the word `surface` is present, pass `surface` true. Otherwise leave it off. The plugin then prices from the tested volatility surface and chooses the long strike inside the delta band. A failed surface refuses the trade. Do not reprice that run with another model.

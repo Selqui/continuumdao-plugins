@@ -32,6 +32,7 @@ import {
   num,
   positionIsInside,
   parseModel,
+  parseTargetRangePercent,
   parseUnderlyings,
   registrationStep,
   routeStructure,
@@ -310,6 +311,7 @@ export default async function plugin(pi) {
       model: { type: 'string', description: 'Black-Scholes, Binomial, or Heston. Default Black-Scholes. Ignored for pricing when surface is on.' },
       surface: { type: 'boolean', description: 'When true, price from the tested volatility surface. The short strike stays on the target or the channel. The long strike is the best one inside the delta band. A failed surface refuses the trade. On the sell day the close uses that same fair price. Omit it for the nearest listed strikes.' },
       percent: { type: 'number', description: 'Percent of Derive collateral the structure may use. Default 5.' },
+      targetRangePercent: { type: 'string', description: 'Percentage of the distance from the entry to the analysis target. The short strike uses that price, and the spread closes when spot trades through it. 80 is eighty percent of the way. Default 100.' },
       analysisSettings: { type: 'object', description: 'Desk settings passed in by the caller. This plugin does not read trade-desk.yaml.' },
       message: { type: 'boolean', description: 'When true, and mode is not backtest, post the subaccount balance and each open, close, or no-trade note to Telegram and to one KeyGen thread. Omit it and nothing is posted.' },
       keygen: { type: 'string', description: 'KeyGen id whose Ethereum address is checked for Derive registration. Omit it for the preferred KeyGen. Live also reads that address for collateral.' },
@@ -345,6 +347,8 @@ export default async function plugin(pi) {
       const competition = asBool(args.competition)
       const surfaceOn = surfaceRequested(args.surface)
       const messageOn = messageRequested(args.message) && mode !== 'backtest'
+      const parsedRange = parseTargetRangePercent(args.targetRangePercent)
+      if (parsedRange.error) return { error: parsedRange.error }
       const percent = Number(args.percent) > 0 ? Number(args.percent) : 5
       const settings = args.analysisSettings && typeof args.analysisSettings === 'object' ? { ...args.analysisSettings } : {}
       const state = mode === 'backtest' ? {} : await readPositionState(stateFile)
@@ -394,6 +398,7 @@ export default async function plugin(pi) {
           model: parsedModel.model,
           competition,
           surface: surfaceOn,
+          targetRangePercent: parsedRange.percent,
           percent,
           settings,
           state,
@@ -445,7 +450,7 @@ export default async function plugin(pi) {
 async function decideMarket(input) {
   const {
     market, interval, candleCount, analysisType, mode, buyDeltaDays, sellDeltaDays, model,
-    competition, surface: surfaceOn, percent, settings, state, stateFile, userFolder, budget, subaccountId, pi, ideas, ohlcv, derive,
+    competition, surface: surfaceOn, targetRangePercent, percent, settings, state, stateFile, userFolder, budget, subaccountId, pi, ideas, ohlcv, derive,
   } = input
   if (competition && !competitionAllows(market)) {
     return { market, error: `competition only trades ${['NVDA', 'US100', 'US500', 'WTI', 'ANT', 'GOLD', 'XAU'].join(', ')}.` }
@@ -490,6 +495,7 @@ async function decideMarket(input) {
       competition,
       analysisType,
       surface: surfaceOn,
+      targetRangePercent,
       underlying: market,
       initialBalanceUsdc: input.initialBalanceUsdc,
       analysisAt: async (_index, slice) => runAnalysis(pi, ideas, analysisType, slice, settings),
@@ -648,6 +654,7 @@ async function decideMarket(input) {
     underlying: market,
     buyDeltaDays,
     surface: surfaceOn,
+    targetRangePercent,
   })
   if (!surfaceOn && opened.error && chain.priceSource === 'snapshot' && /not listed|No listed expiry|No call|No put|No higher|No lower|wings/i.test(opened.error)) {
     const vol = realizedVol(candles.map((bar) => bar.close), periodsPerYear(interval))
@@ -667,6 +674,7 @@ async function decideMarket(input) {
         collateral: budget.collateral,
         underlying: market,
         buyDeltaDays,
+        targetRangePercent,
       })
     }
   }
@@ -683,6 +691,7 @@ async function decideMarket(input) {
     pattern: opened.pattern,
     phase: opened.phase || null,
     target: opened.target,
+    ...(opened.optionTarget != null ? { optionTarget: opened.optionTarget, targetRangePercent: opened.targetRangePercent } : {}),
     invalidation: opened.invalidation,
     rangeLow: opened.rangeLow,
     rangeHigh: opened.rangeHigh,
@@ -706,6 +715,7 @@ async function decideMarket(input) {
     structure: opened.structure,
     side: opened.side,
     target: opened.target,
+    ...(opened.optionTarget != null ? { optionTarget: opened.optionTarget, targetRangePercent: opened.targetRangePercent } : {}),
     invalidation: opened.invalidation,
     rangeLow: opened.rangeLow,
     rangeHigh: opened.rangeHigh,
