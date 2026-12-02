@@ -1,6 +1,6 @@
 ---
 description: Derive option spreads for one or more markets and one analysis type
-argument-hint: <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [keygen <KeyGen id>]
+argument-hint: <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] [buy-delta-days <n>] [sell-delta-days <n>] [model <name>] [percent] [keygen <id>]
 ---
 
 Load the `trade-bot-derive-analysis-options` skill once, then follow it. Do not load that skill a second time.
