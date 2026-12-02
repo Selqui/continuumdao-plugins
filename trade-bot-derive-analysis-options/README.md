@@ -172,4 +172,4 @@ A shorter hold on a one-week window. The sell day is two days after entry, and t
 /trade-bot-derive-analysis-options ETH 4h 200 key_levels dry-run buy-delta-days 7 sell-delta-days 2 40
 ```
 
-Version **v1.0.3**.
+Version **v1.0.4**.
