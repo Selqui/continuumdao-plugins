@@ -27,7 +27,7 @@ Each run checks only this node, the one where the command is entered. The check 
 - `add-to-position` — optional `XX YY`, such as `50 25`. Each value is above 0 and at most 100. Adds that percent of free collateral once.
 - `remove-from-position` — optional `XX YY`, such as `75 50`. Each value is above 0 and at most 100. Closes that percent of the position once. `100` closes it.
 - `message` — omit it, or include the word. On dry-run and live, the plugin posts the account note below before it fetches candles or decides. Backtest does not post.
-- `keygen` — omit it to use the preferred KeyGen for this chat, or pass a KeyGen id. An Ethereum address is rejected. The plugin reads that KeyGen's leverage, spot balance, and open perpetual, and posts notes to that KeyGen. The result includes `keyGenId` when this argument is set. Pass that id to the Hyperliquid build tools.
+- `keygen` — omit it to use the preferred KeyGen for this chat, or pass a KeyGen id. An Ethereum address is rejected. The plugin reads that KeyGen's leverage, perp account value, and open perpetual, and posts notes to that KeyGen. A live open is sized from the perp account value. An empty spot balance does not block it. The result includes `keyGenId` when this argument is set. Pass that id to the Hyperliquid build tools.
 
 The four position rules need a target on the open position. `XX` is how far the previous candle close must travel from the entry toward that target. On a long from 10 to 20, `50` means the previous close is 15 or higher. On a short from 20 to 10, `50` means the previous close is 15 or lower.
 
@@ -143,4 +143,4 @@ A backtest ledger row records `candle`, the 1-based number of that event in the 
 
 ![Decision matrix](./decision-matrix.svg)
 
-Version **v1.2.4**.
+Version **v1.2.5**.

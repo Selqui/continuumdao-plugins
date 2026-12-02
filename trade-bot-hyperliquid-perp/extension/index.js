@@ -345,10 +345,6 @@ export function parseLeverageLabel(label) {
   return leverage != null && leverage >= 1 ? leverage : null
 }
 
-export function spotTopUpNotice(market, leverage) {
-  return `Send USDC to the KeyGen spot balance before a live trade. Leverage on ${market} is ${leverage}x. Hyperliquid will not change that leverage until spot USDC has arrived. After the USDC is on spot, ask the agent to change it.`
-}
-
 export const ACCOUNT_STATUS_TITLE = 'Hyperliquid account'
 export const PLUGIN_NAME = 'trade-bot-hyperliquid-perp'
 
@@ -1003,8 +999,6 @@ export default async function plugin(pi) {
       const price = decision.idea && decision.idea.entry && decision.idea.entry.price
         ? decision.idea.entry.price
         : last && last.close
-      const needsSpot = mode === 'live' && !(book.spot > 0)
-      const userNotice = needsSpot ? spotTopUpNotice(market, leverageRead.leverage) : null
       let liveDecision = decision.decision
       let liveReason = decision.reason
       let payload = {}
@@ -1024,10 +1018,7 @@ export default async function plugin(pi) {
           idea: decision.idea,
         })
         : null
-      if (needsSpot && decision.decision === 'open') {
-        liveDecision = 'nothing'
-        liveReason = userNotice
-      } else if (managed && managed.actions.length) {
+      if (managed && managed.actions.length) {
         liveDecision = managed.actions.length === 1 ? managed.actions[0].action : 'manage'
         liveReason = managed.reason
         payload = {
@@ -1073,8 +1064,7 @@ export default async function plugin(pi) {
         analysisSettings: settings,
         leverage: leverageRead.leverage,
         balanceRead: book.balanceRead,
-        ...(mode === 'live' ? { spotUsdc: String(book.spot) } : {}),
-        ...(userNotice ? { userNotice } : {}),
+        ...(mode === 'live' ? { spotUsdc: String(book.spot), perpAccountValue: String(leverageRead.accountValue) } : {}),
         side: (managed && managed.actions.length ? book.position : decision.side) || null,
         confidence: decision.idea ? decision.idea.confidence : null,
         position: book.position,
