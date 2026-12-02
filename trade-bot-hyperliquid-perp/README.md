@@ -2,7 +2,7 @@
 
 Decides a Hyperliquid perpetual from a market name, a candle window, and one technical analysis. A clear idea can open a position or close the one that is open. Optional rules can move the stop, trail it, add size, or remove size once price has moved from the entry toward the target. Dry-run and backtest use a paper balance. Live returns an unsigned payload. The plugin does not sign it and does not post it.
 
-The word `message` posts an account note before that decision on dry-run and live. The note is the spot USDC still available on the selected KeyGen and the unrealised profit or loss of its open perpetuals. Omit `keygen` and that KeyGen is the preferred one for this chat. The same text goes to the KeyGen and, when a Telegram webhook is configured, to that operator chat. Backtest does not send it.
+The word `message` posts an account note before that decision on dry-run and live. The note is the spot USDC still available, the perp account value, and the unrealised profit or loss of its open perpetuals. Omit `keygen` and that KeyGen is the preferred one for this chat. The same text goes to the KeyGen and, when a Telegram webhook is configured, to that operator chat. Backtest does not send it.
 
 The market name does not have to be saved on the node. A contract address is rejected. Periods and entry settings come from `trade-desk.yaml`. Candlestick analysis runs inside the plugin. A separate request for a chart still uses the chart tools.
 
@@ -35,16 +35,17 @@ The four position rules need a target on the open position. `XX` is how far the 
 
 Include `message` on dry-run or live and the plugin reads the selected KeyGen on Hyperliquid before the analysis. Backtest skips that read and does not post, even when the word is present. The decision after a dry-run or live note is unchanged: dry-run stays on paper, and live still returns an unsigned payload.
 
-The note has two figures.
+The note has three figures.
 
-- **Spot USDC available** is the KeyGen spot USDC that is not on hold. That is the collateral still sitting in spot.
+- **Spot USDC available** is the KeyGen spot USDC that is not on hold.
+- **Perp account** is the Hyperliquid perp account value. A live open is sized from this figure.
 - **Unrealised PnL** is the sum of unrealised profit or loss on open perpetual positions. Each position contributes its own unrealised PnL. A book with no open perpetual is `0.00`. Amounts are shown to two decimal places. A profit has a leading `+`.
 
 The text looks like this:
 
 ```text
 trade-bot-hyperliquid-perp
-Spot USDC available: 1250.00. Unrealised PnL: -42.18.
+Spot USDC available: 0.00. Perp account: 329.00. Unrealised PnL: 0.00.
 ```
 
 That text is the body of a KeyGen message on the preferred KeyGen, so the other nodes receive it. Saving the thread needs `user_folder:write`, which this plugin declares. This plugin keeps one thread for each KeyGen address. The first note opens it. The title of that root message is `Hyperliquid account`. Every later note is a reply to that root, with no title, so it does not open a second thread. The root id is stored in `.position-state.json` on the node and is left out of the published archive. `keyGenThreadId` is that root. `keyGenMessageId` is the account note from this run. `positionMessageId` is the position reply when one was posted. If the root message has been deleted, the next note opens a new thread and later notes reply to that one.
@@ -61,7 +62,7 @@ Add long BTC at 61101.
 Remove short BTC at 59000.
 ```
 
-`positionMessage` is that text. `positionMessageId` is the reply. `accountMessage` is still the spot and PnL note.
+`positionMessage` is that text. `positionMessageId` is the reply. `accountMessage` is still the spot, perp account, and PnL note.
 
 The same account body is then sent with `sendTelegram`, which uses the node's Telegram webhook when one is configured. `telegramSent` is true when that send is accepted. When no Telegram webhook is configured, the KeyGen post still stands, `telegramSent` is false, and the decision continues. A Telegram send that fails for another reason is returned as `telegramError`. That does not cancel the decision. A failed KeyGen post does. The tool returns that error and does not continue to an order.
 

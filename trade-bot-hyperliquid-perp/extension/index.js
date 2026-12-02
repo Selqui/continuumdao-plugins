@@ -404,8 +404,8 @@ export function sumUnrealisedPnl(positions) {
   return total
 }
 
-export function accountStatusMessage(spotUsdc, unrealisedPnlUsd) {
-  return pluginMessage(`Spot USDC available: ${formatUsdAmount(spotUsdc)}. Unrealised PnL: ${formatSignedUsd(unrealisedPnlUsd)}.`)
+export function accountStatusMessage(spotUsdc, perpAccountUsd, unrealisedPnlUsd) {
+  return pluginMessage(`Spot USDC available: ${formatUsdAmount(spotUsdc)}. Perp account: ${formatUsdAmount(perpAccountUsd)}. Unrealised PnL: ${formatSignedUsd(unrealisedPnlUsd)}.`)
 }
 
 export function formatTradePrice(value) {
@@ -856,7 +856,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. When message is on, and mode is not backtest, posts spot USDC available and unrealised PnL on one KeyGen thread, and the same text to Telegram when that webhook is configured. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price. Returns an unsigned open, close, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, and unrealised PnL on one KeyGen thread, and the same text to Telegram when that webhook is configured. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price. Returns an unsigned open, close, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -870,7 +870,7 @@ export default async function plugin(pi) {
       addToPosition: { type: 'string', description: 'Two percents, such as "50 25". When the previous candle closes at least the first percent of the way from entry to target, add the second percent of the remaining free collateral once.' },
       removeFromPosition: { type: 'string', description: 'Two percents, such as "75 50". When the previous candle closes at least the first percent of the way from entry to target, close the second percent of the current position once.' },
       trailingStop: { type: 'string', description: 'Two percents, such as "50 5". When the previous candle closes at least the first percent of the way from entry to target, set the stop back from that close by the second percent of the entry-to-target range. Later closes tighten it again.' },
-      message: { type: 'boolean', description: 'When true, and mode is not backtest, at the start post spot USDC available and the unrealised PnL of open perpetuals. The first post opens one KeyGen thread. Later posts reply on that thread. The same account text is sent to Telegram when that webhook is configured. An open, a close, or a rule update on that run is a second reply on the same thread, with the action and the price. Backtest does not post.' },
+      message: { type: 'boolean', description: 'When true, and mode is not backtest, at the start post spot USDC available, the perp account value, and the unrealised PnL of open perpetuals. The first post opens one KeyGen thread. Later posts reply on that thread. The same account text is sent to Telegram when that webhook is configured. An open, a close, or a rule update on that run is a second reply on the same thread, with the action and the price. Backtest does not post.' },
       keygen: { type: 'string', description: 'KeyGen id to read and message. Omit it to use the preferred KeyGen for this chat. An Ethereum address is rejected.' },
       lookbackDays: { type: 'number' },
       percent: { type: 'number' },
@@ -926,12 +926,6 @@ export default async function plugin(pi) {
       if (parsedRules.error) return finish({ error: parsedRules.error })
       const management = parsedRules.rules
 
-      if (messageOn && mode !== 'backtest') {
-        const posted = await postAccountStatus(pi, hl, chainId, keyGen.address, keyGen.keyGenId)
-        if (posted.error) return finish({ error: posted.error })
-        accountNotice = posted.notice
-      }
-
       let resolved
       try {
         resolved = await hl.hyperliquidResolvePerpMarket({ chainId, coin: asset })
@@ -939,6 +933,15 @@ export default async function plugin(pi) {
         return finish({ error: err instanceof Error ? err.message : String(err) })
       }
       const market = resolved.name || resolved.coin
+      const leverageRead = await readKeyGenLeverage(hl, chainId, market, keyGen.address)
+      if (leverageRead.error) return finish({ error: leverageRead.error })
+
+      if (messageOn && mode !== 'backtest') {
+        const posted = await postAccountStatus(pi, hl, chainId, keyGen.address, keyGen.keyGenId, leverageRead.accountValue)
+        if (posted.error) return finish({ error: posted.error })
+        accountNotice = posted.notice
+      }
+
       const days = Number(args.lookbackDays) > 0 ? Number(args.lookbackDays) : lookbackDays(interval, candleCount)
       const fetched = await hl.hyperliquidFetchOhlcvSummary({
         chainId,
@@ -951,9 +954,6 @@ export default async function plugin(pi) {
       if (candles.length < candleCount) {
         return finish({ error: `Hyperliquid returned ${candles.length} candles; candleCount is ${candleCount}.` })
       }
-
-      const leverageRead = await readKeyGenLeverage(hl, chainId, market, keyGen.address)
-      if (leverageRead.error) return finish({ error: leverageRead.error })
 
       if (mode === 'backtest') {
         return finish(await backtest({
@@ -1086,7 +1086,7 @@ async function sendTelegramStatus(pi, body) {
   }
 }
 
-async function postAccountStatus(pi, hl, chainId, address, keyGenId) {
+async function postAccountStatus(pi, hl, chainId, address, keyGenId, perpAccountUsd) {
   let balances
   let positions
   try {
@@ -1101,7 +1101,7 @@ async function postAccountStatus(pi, hl, chainId, address, keyGenId) {
   }
   const spot = num(balances && balances.balances && balances.balances.spotUsdcAvailable) || 0
   const unrealised = sumUnrealisedPnl(positions && positions.positions)
-  const body = accountStatusMessage(spot, unrealised)
+  const body = accountStatusMessage(spot, perpAccountUsd, unrealised)
   const sent = await sendAccountThread(pi, address, body, keyGenId)
   if (sent.error) return sent
   const telegram = await sendTelegramStatus(pi, body)
