@@ -390,6 +390,154 @@ export function selectLegs(route, chain, spot) {
   return { legs: [call, put] }
 }
 
+export const SURFACE_MIN_DELTA = 0.15
+export const SURFACE_MAX_DELTA = 0.6
+const COMPETITION_MIN_DELTA = 0.1
+const COMPETITION_MAX_DELTA = 0.6
+
+function deltaInBand(leg, min, max) {
+  const delta = Math.abs(num(leg && leg.delta))
+  return delta >= min && delta <= max
+}
+
+function bandAllows(legs, competition) {
+  const min = competition ? COMPETITION_MIN_DELTA : SURFACE_MIN_DELTA
+  const max = competition ? COMPETITION_MAX_DELTA : SURFACE_MAX_DELTA
+  return legs.every((leg) => {
+    if (!competition && leg.action !== 'buy') return true
+    return deltaInBand(leg, min, max)
+  })
+}
+
+function netCash(legs) {
+  let buy = 0
+  let sell = 0
+  for (const leg of legs) {
+    if (leg.action === 'buy') buy += leg.ask
+    else sell += leg.bid
+  }
+  return { debit: buy - sell, credit: sell - buy }
+}
+
+function prefer(candidate, best) {
+  if (!best) return true
+  if (candidate.score !== best.score) return candidate.score > best.score
+  return candidate.width > best.width
+}
+
+/**
+ * Same structure as selectLegs. The short strike stays on the target or the channel.
+ * The long strike is the one in the delta band with the most width per unit of debit,
+ * or the most credit per unit of wing width, and only when every leg is at or better than fair.
+ */
+export function selectSurfaceLegs(route, chain, spot, options = {}) {
+  const expiry = route.expiry
+  const competition = options.competition === true
+  const calls = strikesOf(chain, expiry, 'call')
+  const puts = strikesOf(chain, expiry, 'put')
+  const accept = (built, emptyError) => {
+    if (!built.length) return { error: emptyError }
+    let best = null
+    for (const row of built) {
+      if (!bandAllows(row.legs, competition)) continue
+      if (!legsArePriced(row.legs).ok) continue
+      if (prefer(row, best)) best = row
+    }
+    if (!best) return { error: `No ${route.structure} in the delta band is priced at or better than fair.` }
+    return { legs: best.legs }
+  }
+  if (route.structure === 'bull-call') {
+    const built = []
+    for (const longStrike of calls.filter((strike) => strike > spot)) {
+      const shortStrike = nearestTo(calls.filter((strike) => strike > longStrike), route.target)
+      if (shortStrike == null) continue
+      const legs = [
+        legFrom(chain, expiry, 'call', longStrike, 'buy'),
+        legFrom(chain, expiry, 'call', shortStrike, 'sell'),
+      ]
+      if (legs.some((leg) => !leg)) continue
+      const { debit } = netCash(legs)
+      const width = shortStrike - longStrike
+      if (!(debit > 0) || !(width > 0)) continue
+      built.push({ legs, width, score: width / debit })
+    }
+    return accept(built, 'No call above spot.')
+  }
+  if (route.structure === 'bear-put') {
+    const built = []
+    for (const longStrike of puts.filter((strike) => strike < spot)) {
+      const shortStrike = nearestTo(puts.filter((strike) => strike < longStrike), route.target)
+      if (shortStrike == null) continue
+      const legs = [
+        legFrom(chain, expiry, 'put', longStrike, 'buy'),
+        legFrom(chain, expiry, 'put', shortStrike, 'sell'),
+      ]
+      if (legs.some((leg) => !leg)) continue
+      const { debit } = netCash(legs)
+      const width = longStrike - shortStrike
+      if (!(debit > 0) || !(width > 0)) continue
+      built.push({ legs, width, score: width / debit })
+    }
+    return accept(built, 'No put below spot.')
+  }
+  if (route.structure === 'iron-condor') {
+    const shortCall = nearestTo(calls, route.rangeHigh)
+    const shortPut = nearestTo(puts, route.rangeLow)
+    if (shortCall == null || shortPut == null || !(shortPut < shortCall)) {
+      return { error: 'The channel does not map to two different strikes.' }
+    }
+    const built = []
+    for (const longCall of calls.filter((strike) => strike > shortCall)) {
+      for (const longPut of puts.filter((strike) => strike < shortPut)) {
+        const ordered = [longPut, shortPut, shortCall, longCall]
+        if (new Set(ordered).size !== 4 || !(longPut < shortPut && shortPut < shortCall && shortCall < longCall)) continue
+        const legs = [
+          legFrom(chain, expiry, 'put', longPut, 'buy'),
+          legFrom(chain, expiry, 'put', shortPut, 'sell'),
+          legFrom(chain, expiry, 'call', shortCall, 'sell'),
+          legFrom(chain, expiry, 'call', longCall, 'buy'),
+        ]
+        if (legs.some((leg) => !leg)) continue
+        const { credit } = netCash(legs)
+        const wing = Math.max(longCall - shortCall, shortPut - longPut)
+        if (!(credit > 0) || !(wing > 0)) continue
+        built.push({ legs, width: wing, score: credit / wing })
+      }
+    }
+    return accept(built, 'The iron condor wings are not listed.')
+  }
+  if (route.structure === 'straddle') {
+    const built = []
+    const shared = [...new Set([...calls, ...puts])].sort((a, b) => a - b)
+    for (const strike of shared) {
+      const legs = [
+        legFrom(chain, expiry, 'call', strike, 'buy'),
+        legFrom(chain, expiry, 'put', strike, 'buy'),
+      ]
+      if (legs.some((leg) => !leg)) continue
+      const { debit } = netCash(legs)
+      if (!(debit > 0)) continue
+      built.push({ legs, width: -debit, score: -Math.abs(strike - spot) })
+    }
+    return accept(built, 'No strike lists both a call and a put.')
+  }
+  const built = []
+  for (const callStrike of calls.filter((strike) => strike > spot)) {
+    for (const putStrike of puts.filter((strike) => strike < spot && strike !== callStrike)) {
+      const legs = [
+        legFrom(chain, expiry, 'call', callStrike, 'buy'),
+        legFrom(chain, expiry, 'put', putStrike, 'buy'),
+      ]
+      if (legs.some((leg) => !leg)) continue
+      const { debit } = netCash(legs)
+      const width = callStrike - putStrike
+      if (!(debit > 0) || !(width > 0)) continue
+      built.push({ legs, width, score: width / debit })
+    }
+  }
+  return accept(built, 'The strangle needs two different strikes.')
+}
+
 /** A rich call refuses the structure. A buy must be at or below fair. A sell must be at or above fair. */
 export function legsArePriced(legs) {
   if (legs.some((leg) => leg.type === 'call' && leg.side === 'rich')) {

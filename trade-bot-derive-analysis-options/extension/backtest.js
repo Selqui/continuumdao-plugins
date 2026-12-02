@@ -3,7 +3,7 @@
  * Buys pay the stored ask. Sells receive the stored bid.
  */
 
-import { priceSnapshotChain } from './price.js'
+import { priceSnapshotChain, priceSurfaceChain, venueRows } from './price.js'
 import {
   calendarExit,
   closeIsFavourable,
@@ -15,6 +15,7 @@ import {
   routeStructure,
   selectExpiry,
   selectLegs,
+  selectSurfaceLegs,
   sizeContracts,
   snapshotAt,
   snapshotSpan,
@@ -209,8 +210,13 @@ export async function walkBacktest(input) {
       balanceSeries.push(money(equity(0)))
       continue
     }
+    function marksFor(reason, held) {
+      if (input.surface && reason !== 'sell-delta') return { rows: venueRows(snapshot, held.expiry), source: 'venue' }
+      if (input.surface) return priceSurfaceChain(snapshot, ts, held.expiry, { buyDeltaDays: input.buyDeltaDays })
+      return priceSnapshotChain(snapshot, input.model, held.expiry)
+    }
     function closeHeld(reason, held) {
-      const chain = priceSnapshotChain(snapshot, input.model, held.expiry)
+      const chain = marksFor(reason, held)
       if (chain.error) return chain.error
       const live = refreshLegs(held.legs, chain.rows)
       const quotes = quoteMap(live)
@@ -226,19 +232,23 @@ export async function walkBacktest(input) {
       return null
     }
     for (const [slot, held] of [...positions]) {
-      const chain = priceSnapshotChain(snapshot, input.model, held.expiry)
-      if (chain.error) {
-        noteSkip(chain.error)
-        continue
-      }
-      const live = refreshLegs(held.legs, chain.rows)
-      const quotes = quoteMap(live)
-      held.quotes = quotes
       const level = underlyingExit(held, bar)
-      const favourable = closeIsFavourable(live)
+      let favourable = false
+      if (!level) {
+        const mark = input.surface
+          ? priceSurfaceChain(snapshot, ts, held.expiry, { buyDeltaDays: input.buyDeltaDays })
+          : priceSnapshotChain(snapshot, input.model, held.expiry)
+        if (!mark.error) {
+          const live = refreshLegs(held.legs, mark.rows)
+          held.quotes = quoteMap(live)
+          favourable = closeIsFavourable(live)
+        }
+      }
       const timed = calendarExit(held, ts, favourable)
       const reason = level || timed
-      if (reason && closeCash(held.legs, held.qty, quotes) != null) {
+      const closeBook = reason ? marksFor(reason, held) : null
+      const closeQuotes = closeBook && !closeBook.error ? quoteMap(refreshLegs(held.legs, closeBook.rows)) : null
+      if (reason && closeQuotes && closeCash(held.legs, held.qty, closeQuotes) != null) {
         const failed = closeHeld(reason, held)
         if (failed) noteSkip(failed)
         else positions.delete(slot)
@@ -301,6 +311,7 @@ export async function walkBacktest(input) {
             collateral: cash,
             underlying: input.underlying,
             buyDeltaDays: input.buyDeltaDays,
+            surface: input.surface,
           })
           if (opened.error) noteSkip(opened.error)
           else {
@@ -387,6 +398,46 @@ export async function walkBacktest(input) {
 function tryOpen(input) {
   const expiryPick = selectExpiry(input.snapshot.tickers || [], input.nowSec, input.buyDeltaDays)
   if (!expiryPick) return { error: 'No listed expiry on or after the buy date.' }
+  if (input.surface) {
+    const priced = priceSurfaceChain(input.snapshot, input.nowSec, expiryPick.expiry, { buyDeltaDays: input.buyDeltaDays })
+    if (priced.error) return { error: priced.error }
+    const attemptSurface = (structure) => {
+      const picked = selectSurfaceLegs(
+        { ...input.route, structure, expiry: expiryPick.expiry },
+        priced.rows,
+        input.spot,
+        { competition: input.competition },
+      )
+      if (picked.error) return picked
+      const sized = sizeContracts({
+        structure,
+        legs: picked.legs,
+        percent: input.percent,
+        collateral: input.collateral,
+      })
+      if (sized.qty < 1) return { error: sized.reason }
+      return {
+        ...input.route,
+        structure,
+        expiry: expiryPick.expiry,
+        expiryShifted: expiryPick.shifted,
+        legs: picked.legs,
+        qty: sized.qty,
+        risk: sized.risk,
+        netPremium: sized.netPremium,
+        priceSource: 'surface',
+        model: priced.model,
+      }
+    }
+    const firstSurface = attemptSurface(input.route.structure)
+    if (!firstSurface.error) return firstSurface
+    if (input.route.allowStrangle) {
+      const secondSurface = attemptSurface('strangle')
+      if (!secondSurface.error) return secondSurface
+      return { error: secondSurface.error || firstSurface.error }
+    }
+    return firstSurface
+  }
   const priced = input.pricedRows
     ? { source: input.priceSource || 'snapshot', rows: input.pricedRows.filter((row) => num(row.expiry) === expiryPick.expiry) }
     : priceSnapshotChain(input.snapshot, input.model, expiryPick.expiry)

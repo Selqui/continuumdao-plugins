@@ -1,10 +1,10 @@
 {
   "name": "trade-bot-derive-analysis-options",
   "private": true,
-  "version": "1.0.4",
+  "version": "1.0.5",
   "type": "module",
   "dependencies": {
-    "@continuumdao/quantlib": "0.2.0"
+    "@continuumdao/quantlib": "file:../lib/quantlib"
   },
   "scripts": {
     "test": "node --test test/*.test.js"

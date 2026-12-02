@@ -9,7 +9,7 @@
  * Register is the next signature, after that login has been saved.
  */
 
-import { fallbackChain, priceSnapshotChain, realizedVol } from './price.js'
+import { fallbackChain, priceSnapshotChain, priceSurfaceChain, realizedVol, surfaceRequested, venueRows } from './price.js'
 import { tryOpen, walkBacktest } from './backtest.js'
 import {
   positionStateFile,
@@ -145,8 +145,12 @@ function periodsPerYear(interval) {
   return (365.25 * 24) / hours
 }
 
-function decisionChain(snapshots, model, underlying, spot, nowSec, buyDeltaDays, closes, interval) {
+function decisionChain(snapshots, model, underlying, spot, nowSec, buyDeltaDays, closes, interval, surface) {
   const latest = snapshots && snapshots.length ? snapshots[snapshots.length - 1] : null
+  if (surface) {
+    if (!latest || !(latest.tickers || []).length) return { error: 'The surface needs a stored Derive snapshot.' }
+    return { snapshot: latest, priceSource: 'surface', sourceNote: 'volatility surface' }
+  }
   if (latest) {
     const pick = latest.tickers || []
     const expiries = [...new Set(pick.map((row) => num(row.expiry)).filter((expiry) => expiry != null))]
@@ -292,7 +296,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'derive_options_decision',
-    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Dry-run and live check that the KeyGen address is registered with Derive. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. That call continues the analysis. Each underlying can hold one entry per chart pattern. A breakout closes the inside spread and opens the new one. A side with an invalidation and a target becomes a bull call or a bear put. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live returns an unsigned spread. When message is on, and mode is not backtest, posts the subaccount balance and each open, close, or no-trade note to Telegram and to one KeyGen thread named trade-bot-derive-analysis-options. Omit message and nothing is posted. Does not sign and does not draw a chart.',
+    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Dry-run and live check that the KeyGen address is registered with Derive. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. That call continues the analysis. Each underlying can hold one entry per chart pattern. A breakout closes the inside spread and opens the new one. A side with an invalidation and a target becomes a bull call or a bear put. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live returns an unsigned spread. surface prices the spread from the tested volatility surface and chooses the long strike inside the delta band. Omit surface and the nearest listed strikes are used. When message is on, and mode is not backtest, posts the subaccount balance and each open, close, or no-trade note to Telegram and to one KeyGen thread named trade-bot-derive-analysis-options. Omit message and nothing is posted. Does not sign and does not draw a chart.',
     parameters: {
       underlyings: { type: 'string', description: 'Derive underlyings in order, such as ETH, BTC or ["ETH", "BTC"]. A contract address is rejected.' },
       asset: { type: 'string', description: 'One Derive underlying, or several separated by commas. A contract address is rejected.' },
@@ -303,7 +307,8 @@ export default async function plugin(pi) {
       competition: { type: 'boolean', description: 'When true, only RWA underlyings and absolute delta 0.10 to 0.60.' },
       buyDeltaDays: { type: 'number', description: 'Expiry is the listed date this many UTC days from today. Both legs share it.' },
       sellDeltaDays: { type: 'number', description: 'Close on this many UTC days after entry. Must be below buyDeltaDays.' },
-      model: { type: 'string', description: 'Black-Scholes, Binomial, or Heston. Default Black-Scholes.' },
+      model: { type: 'string', description: 'Black-Scholes, Binomial, or Heston. Default Black-Scholes. Ignored for pricing when surface is on.' },
+      surface: { type: 'boolean', description: 'When true, price from the tested volatility surface. The short strike stays on the target or the channel. The long strike is the best one inside the delta band. A failed surface refuses the trade. On the sell day the close uses that same fair price. Omit it for the nearest listed strikes.' },
       percent: { type: 'number', description: 'Percent of Derive collateral the structure may use. Default 5.' },
       analysisSettings: { type: 'object', description: 'Desk settings passed in by the caller. This plugin does not read trade-desk.yaml.' },
       message: { type: 'boolean', description: 'When true, and mode is not backtest, post the subaccount balance and each open, close, or no-trade note to Telegram and to one KeyGen thread. Omit it and nothing is posted.' },
@@ -338,6 +343,7 @@ export default async function plugin(pi) {
       const parsedModel = parseModel(args.model)
       if (parsedModel.error) return { error: parsedModel.error }
       const competition = asBool(args.competition)
+      const surfaceOn = surfaceRequested(args.surface)
       const messageOn = messageRequested(args.message) && mode !== 'backtest'
       const percent = Number(args.percent) > 0 ? Number(args.percent) : 5
       const settings = args.analysisSettings && typeof args.analysisSettings === 'object' ? { ...args.analysisSettings } : {}
@@ -387,6 +393,7 @@ export default async function plugin(pi) {
           sellDeltaDays,
           model: parsedModel.model,
           competition,
+          surface: surfaceOn,
           percent,
           settings,
           state,
@@ -438,7 +445,7 @@ export default async function plugin(pi) {
 async function decideMarket(input) {
   const {
     market, interval, candleCount, analysisType, mode, buyDeltaDays, sellDeltaDays, model,
-    competition, percent, settings, state, stateFile, userFolder, budget, subaccountId, pi, ideas, ohlcv, derive,
+    competition, surface: surfaceOn, percent, settings, state, stateFile, userFolder, budget, subaccountId, pi, ideas, ohlcv, derive,
   } = input
   if (competition && !competitionAllows(market)) {
     return { market, error: `competition only trades ${['NVDA', 'US100', 'US500', 'WTI', 'ANT', 'GOLD', 'XAU'].join(', ')}.` }
@@ -482,6 +489,7 @@ async function decideMarket(input) {
       model,
       competition,
       analysisType,
+      surface: surfaceOn,
       underlying: market,
       initialBalanceUsdc: input.initialBalanceUsdc,
       analysisAt: async (_index, slice) => runAnalysis(pi, ideas, analysisType, slice, settings),
@@ -504,6 +512,7 @@ async function decideMarket(input) {
     buyDeltaDays,
     candles.map((bar) => bar.close),
     interval,
+    surfaceOn,
   )
   if (chain.error) return finish({ market, error: chain.error })
 
@@ -511,9 +520,13 @@ async function decideMarket(input) {
   let dirty = false
   function closeEntry(slot, entry, reason) {
     if (!entry || !entry.open) return false
-    const priced = chain.pricedRows
-      ? { rows: chain.pricedRows, source: chain.priceSource }
-      : priceSnapshotChain(chain.snapshot, model, entry.open.expiry)
+    const priced = surfaceOn && reason !== 'sell-delta'
+      ? { rows: venueRows(chain.snapshot, entry.open.expiry), source: 'venue' }
+      : surfaceOn
+        ? priceSurfaceChain(chain.snapshot, nowSec, entry.open.expiry, { buyDeltaDays })
+        : chain.pricedRows
+          ? { rows: chain.pricedRows, source: chain.priceSource }
+          : priceSnapshotChain(chain.snapshot, model, entry.open.expiry)
     if (priced.error) return false
     const liveLegs = entry.open.legs.map((leg) => {
       const quote = (priced.rows || []).find((row) => row.instrumentName === leg.instrumentName
@@ -541,17 +554,24 @@ async function decideMarket(input) {
   }
   for (const [slot, entry] of Object.entries(entries)) {
     if (!entry || !entry.open) continue
-    const priced = chain.pricedRows
-      ? { rows: chain.pricedRows }
-      : priceSnapshotChain(chain.snapshot, model, entry.open.expiry)
-    if (priced.error) continue
-    const liveLegs = entry.open.legs.map((leg) => {
-      const quote = (priced.rows || []).find((row) => row.instrumentName === leg.instrumentName
-        || (row.type === leg.type && num(row.strike) === num(leg.strike) && num(row.expiry) === num(leg.expiry)))
-      return quote ? { ...leg, bid: num(quote.bid), ask: num(quote.ask), modelPrice: num(quote.modelPrice), side: quote.side } : { ...leg, bid: null, ask: null, modelPrice: null }
-    })
     const level = underlyingExit({ ...entry.open, ...liveBook(entry.open) }, last)
-    const timed = calendarExit(entry.open, nowSec, closeIsFavourable(liveLegs))
+    let favourable = false
+    if (!level) {
+      const mark = surfaceOn
+        ? priceSurfaceChain(chain.snapshot, nowSec, entry.open.expiry, { buyDeltaDays })
+        : chain.pricedRows
+          ? { rows: chain.pricedRows }
+          : priceSnapshotChain(chain.snapshot, model, entry.open.expiry)
+      if (!mark.error) {
+        const liveLegs = entry.open.legs.map((leg) => {
+          const quote = (mark.rows || []).find((row) => row.instrumentName === leg.instrumentName
+            || (row.type === leg.type && num(row.strike) === num(leg.strike) && num(row.expiry) === num(leg.expiry)))
+          return quote ? { ...leg, bid: num(quote.bid), ask: num(quote.ask), modelPrice: num(quote.modelPrice), side: quote.side } : { ...leg, bid: null, ask: null, modelPrice: null }
+        })
+        favourable = closeIsFavourable(liveLegs)
+      }
+    }
+    const timed = calendarExit(entry.open, nowSec, favourable)
     const reason = level || timed
     if (!reason) continue
     closeEntry(slot, entry, reason)
@@ -627,8 +647,9 @@ async function decideMarket(input) {
     collateral: budget.collateral,
     underlying: market,
     buyDeltaDays,
+    surface: surfaceOn,
   })
-  if (opened.error && chain.priceSource === 'snapshot' && /not listed|No listed expiry|No call|No put|No higher|No lower|wings/i.test(opened.error)) {
+  if (!surfaceOn && opened.error && chain.priceSource === 'snapshot' && /not listed|No listed expiry|No call|No put|No higher|No lower|wings/i.test(opened.error)) {
     const vol = realizedVol(candles.map((bar) => bar.close), periodsPerYear(interval))
     if (vol > 0 && spot > 0) {
       const expiry = utcDayStart(nowSec) + buyDeltaDays * DAY_SECONDS + 8 * 3600
@@ -693,7 +714,7 @@ async function decideMarket(input) {
     netPremium: opened.netPremium,
     bought,
     sold,
-    model,
+    model: opened.model || model,
     priceSource: opened.priceSource,
     expiryShifted: opened.expiryShifted,
     ...(mode === 'live' ? { payload: payloadFor('open', opened, opened.qty), subaccountId } : {}),

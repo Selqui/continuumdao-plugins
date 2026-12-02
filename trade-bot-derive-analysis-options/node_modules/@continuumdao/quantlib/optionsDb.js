@@ -21,7 +21,8 @@ export function optionsDatabaseFile(userFolder) {
 
 /**
  * Open the options database for reading.
- * latest returns one snapshot document. list returns venue, underlying, count, and latest time.
+ * latest returns one snapshot document. history returns every snapshot in time order.
+ * list returns venue, underlying, count, and latest time.
  */
 export function openOptionsDatabase(userFolder) {
   const file = optionsDatabaseFile(userFolder)
@@ -38,6 +39,11 @@ export function openOptionsDatabase(userFolder) {
      WHERE venue = ? AND underlying = ? AND ts <= ?
      ORDER BY ts DESC, id DESC
      LIMIT 1`,
+  )
+  const tape = db.prepare(
+    `SELECT ts, document FROM option_snapshots
+     WHERE venue = ? AND underlying = ?
+     ORDER BY ts ASC, id ASC`,
   )
   const summary = db.prepare(
     `SELECT venue, underlying, COUNT(*) AS snapshots, MAX(ts) AS latest
@@ -61,6 +67,14 @@ export function openOptionsDatabase(userFolder) {
       const row = at == null ? newest.get(book, name) : asOf.get(book, name, Number(at))
       if (!row) return null
       return JSON.parse(row.document)
+    },
+    history(venue, underlying) {
+      const book = String(venue ?? '').trim().toLowerCase()
+      const name = String(underlying ?? '').trim().toUpperCase()
+      return tape.all(book, name).map((row) => ({
+        ts: Number(row.ts),
+        document: JSON.parse(row.document),
+      }))
     },
     close() {
       db.close()

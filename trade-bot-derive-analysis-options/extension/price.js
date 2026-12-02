@@ -2,9 +2,10 @@
  * Fair prices for one expiry.
  * Stored snapshots use the selected model. A missing dry-run or live
  * snapshot falls back to Black-Scholes. A backtest does not.
+ * The surface argument fits the tested volatility surface instead, and does not fall back.
  */
 
-import { blackScholesMerton, priceSnapshot, yearFraction } from '@continuumdao/quantlib'
+import { blackScholesMerton, fitMarket, priceSnapshot, readDeriveTicker, yearFraction } from '@continuumdao/quantlib'
 import { num } from './select.js'
 
 function roundStrike(spot) {
@@ -74,4 +75,96 @@ export function priceSnapshotChain(snapshot, model, expiry) {
       reason: row.reason,
     })),
   }
+}
+
+export function surfaceRequested(value) {
+  if (value === true || value === 'true' || value === 1 || value === '1') return true
+  if (typeof value !== 'string') return false
+  const word = value.trim().toLowerCase()
+  return word === 'on' || word === 'surface'
+}
+
+function sideOf(fair, bid, ask) {
+  if (fair == null || bid == null || ask == null) return null
+  if (fair > ask) return 'cheap'
+  if (fair < bid) return 'rich'
+  return 'inside'
+}
+
+function surfaceReason(fitted, expiry) {
+  const hit = (fitted.failures || []).find((row) => Number(row.expiry) === Number(expiry))
+  if (hit && hit.reason) return `The volatility surface refused this expiry: ${hit.reason}.`
+  if (!fitted.model && !(fitted.contracts || []).length) return 'The volatility surface did not fit.'
+  return 'The volatility surface did not price this expiry.'
+}
+
+const surfaceCache = new WeakMap()
+
+function fitSurface(snapshot, now, buyDeltaDays) {
+  const tickers = (snapshot.tickers || [])
+    .map((row) => readDeriveTicker(row, now))
+    .filter((row) => row.strike != null && row.type && row.iv > 0)
+  const duration = Math.max(179, Math.ceil(Number(buyDeltaDays) || 0) + 30)
+  const fitted = fitMarket(tickers, {
+    now,
+    rate: 0,
+    errorCap: 0.02,
+    expiryStartDays: 1,
+    expiryDurationDays: duration,
+  })
+  const byExpiry = new Map()
+  for (const row of fitted.contracts || []) {
+    const key = Number(row.expiry)
+    const list = byExpiry.get(key) || []
+    const bid = row.venueBid
+    const ask = row.venueAsk
+    list.push({
+      instrumentName: row.instrumentName,
+      type: row.type,
+      strike: row.strike,
+      expiry: row.expiry,
+      bid,
+      ask,
+      modelPrice: row.fair,
+      side: sideOf(row.fair, bid, ask),
+      delta: row.delta,
+    })
+    byExpiry.set(key, list)
+  }
+  return { fitted, byExpiry }
+}
+
+/** Venue bid and ask for a market close. No model price. */
+export function venueRows(snapshot, expiry) {
+  const now = num(snapshot && snapshot.ts)
+  return (snapshot && snapshot.tickers || [])
+    .map((row) => readDeriveTicker(row, now))
+    .filter((row) => row.type && num(row.expiry) === num(expiry))
+    .map((row) => ({
+      instrumentName: row.instrumentName,
+      type: row.type,
+      strike: row.strike,
+      expiry: row.expiry,
+      bid: row.bid,
+      ask: row.ask,
+      modelPrice: null,
+      side: null,
+      delta: row.delta,
+    }))
+}
+
+/**
+ * Fair prices from the tested volatility surface. A failed fit is an error.
+ * The same snapshot is fit once.
+ */
+export function priceSurfaceChain(snapshot, now, expiry, options = {}) {
+  if (!snapshot || typeof snapshot !== 'object') return { error: 'The volatility surface needs a stored Derive snapshot.' }
+  let book = surfaceCache.get(snapshot)
+  if (!book) {
+    book = fitSurface(snapshot, now, options.buyDeltaDays)
+    surfaceCache.set(snapshot, book)
+  }
+  const rows = book.byExpiry.get(Number(expiry)) || []
+  if (!rows.length) return { error: surfaceReason(book.fitted, expiry) }
+  return { source: 'surface', model: book.fitted.model || 'surface', rows }
 }

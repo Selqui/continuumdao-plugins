@@ -1,6 +1,6 @@
 ---
 description: Derive option spreads for one or more markets and one analysis type
-argument-hint: <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] [buy-delta-days <n>] [sell-delta-days <n>] [model <name>] [percent] [message] [keygen <id>]
+argument-hint: <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] [buy-delta-days <n>] [sell-delta-days <n>] [model <name>] [percent] [surface] [message] [keygen <id>]
 ---
 
 Load the `trade-bot-derive-analysis-options` skill once, then follow it. Do not load that skill a second time.
@@ -31,6 +31,7 @@ Read the remainder from the left.
 - A remaining number, or a number with `%`, is `percent`. Otherwise `percent` is 5. The day counts and the model token are not `percent`.
 - `backtest`, `dry-run`, and `live` choose `mode`. If none is present, use `dry-run`.
 - The word `competition` turns that switch on. Leave it off when the word is absent.
+- When the word `surface` is present, pass `surface` true. Otherwise leave it off. The plugin then prices from the tested volatility surface and chooses the long strike inside the delta band. A failed surface refuses the trade. Do not reprice that run with another model.
 - When the word `message` is present, pass `message` true. Otherwise leave it off. On dry-run and live the plugin then posts the notes. Backtest does not post, even when the word is present.
 - `keygen` takes the next token, the KeyGen id. Pass it as `keygen`. Omit it to use the preferred KeyGen for this chat.
 

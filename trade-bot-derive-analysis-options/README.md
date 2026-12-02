@@ -9,7 +9,7 @@ Fair value is the selected model's price of the stored Derive snapshot. Dry-run 
 Chat command:
 
 ```text
-/trade-bot-derive-analysis-options <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [message] [keygen <KeyGen id>]
+/trade-bot-derive-analysis-options <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [surface] [message] [keygen <KeyGen id>]
 ```
 
 The first word is one market, or several markets separated by commas. Then come the interval, the candle count, and the analysis. The rest may follow in any order. `buy-delta-days` and `sell-delta-days` are required.
@@ -51,7 +51,8 @@ Each underlying can hold one open entry per chart pattern, so a channel and a tr
 - `mode` — `dry-run` (the default), `backtest`, or `live`.
 - `buy-delta-days` — a whole number of at least 1. Both legs share the listed Derive expiry on UTC today plus this many days. A weekend or a holiday uses the next listed expiry, and the result says the date moved.
 - `sell-delta-days` — a whole number of at least 0, and lower than `buy-delta-days`. On the UTC day of entry plus this many days, the structure is closed when every leg can be closed at a favourable price. The next UTC day closes at the market, so the book is not held into later time decay.
-- `model` — `Black-Scholes` (the default), `Binomial`, or `Heston`. This is the fair-price engine on a stored snapshot. Heston fits only the selected expiry. A thin smile is skipped and is left as a refusal, so that run is not quietly repriced with Black-Scholes.
+- `model` — `Black-Scholes` (the default), `Binomial`, or `Heston`. This is the fair-price engine on a stored snapshot. Heston fits only the selected expiry. A thin smile is skipped and is left as a refusal, so that run is not quietly repriced with Black-Scholes. `surface` replaces this engine for that run.
+- `surface` — omit it, or include the word. With the word, fair value comes from the tested volatility surface used by the Derive market maker: event variance is taken out, strikes that break the call-price shape are dropped, then SVI, SSVI or eSSVI, with SABR only for a slice the surface does not cover. A quote is kept only where the density and calendar checks pass, and the price is Black-76. The structure, the expiry, and the short strike stay where the chart put them. The long strike is the listed one inside absolute delta 0.15 to 0.60 with the most width toward the target per unit of debit, or the most credit per unit of wing width. A buy still has to be at or below that fair price, and a sell at or above it. If the surface fails, the trade is refused. There is no Black-Scholes fallback on that run. On the sell day the same fair price decides whether the close is favourable. A touch of the target or the invalidation, and the day after the sell day, still close at the market.
 - `competition` — omit it, or include the word. With the word, the underlying must be `NVDA`, `US100`, `US500`, `WTI`, `ANT`, `GOLD`, or `XAU`, and every leg's absolute delta at entry must sit from 0.10 to 0.60. Gold is `GOLD`. `XAU` is accepted when that is the Derive currency.
 - `percent` — a positive number, default `5`. The share of Derive collateral the structure may use. A debit structure is sized so the net debit stays inside that budget. An iron condor is sized so the larger wing width minus the credit stays inside that budget. A number written with `%` is the same argument.
 - `message` — omit it, or include the word. With the word, and when the mode is not backtest, the plugin posts each note to Telegram and to the KeyGen. Without the word, nothing is posted.
@@ -105,7 +106,7 @@ The preferred source is the newest Derive snapshot in `user_folder/data/database
 
 - Black-Scholes and Binomial price each candidate leg from the stored implied volatility. Binomial is a European tree with 128 steps.
 - Heston fits the smile of the one selected expiry, then prices the candidate legs. The fit needs at least five usable strikes on that expiry.
-- On dry-run and live, a missing snapshot or a missing strike is priced with Black-Scholes-Merton. Spot is the latest close, volatility is the annualized close-to-close volatility of the candle window, and the rate is 0. The result records that source.
+- On dry-run and live, a missing snapshot or a missing strike is priced with Black-Scholes-Merton. Spot is the latest close, volatility is the annualized close-to-close volatility of the candle window, and the rate is 0. The result records that source. `surface` does not use this fallback. A missing snapshot, or a surface that fails its tests, refuses the trade.
 
 A structure is refused when any call leg is rich. A buy is taken only when the ask is at or below fair. A sell is taken only when the bid is at or above fair. One refused leg refuses the structure. A rich short put on an iron condor is allowed, because that leg is a sale and its bid is above fair.
 
@@ -113,7 +114,7 @@ Collateral is the budget. Dry-run and backtest use 1000 USDC of paper collateral
 
 When `message` is present, dry-run and live send the same short note to Telegram and to the KeyGen. Without that word, and on a backtest, nothing is posted. The first KeyGen post opens a thread titled `trade-bot-derive-analysis-options`. Later posts reply on that thread. The root id is kept in `.position-state.json` for that address. Every note starts with the plugin name and the Derive free collateral of the subaccount that is trading. An open names the pattern, the structure, the quantity, and the strikes. A close names those details and shows the balance read after the close. A run that does not open or close says that there was no trade.
 
-Open entries are stored in `.position-state.json` in the plugin directory on the node, one slot per chart pattern on each underlying. A breakout closes the inside spread in that slot before the new structure is opened. On the sell day the close still has to be favourable: long legs sold at a bid at or above fair, short legs bought back at an ask at or below fair. When that day cannot close, the next UTC day closes at the market. An invalidation or a target touch closes at the market on the run that sees it.
+Open entries are stored in `.position-state.json` in the plugin directory on the node, one slot per chart pattern on each underlying. A breakout closes the inside spread in that slot before the new structure is opened. On the sell day the close still has to be favourable: long legs sold at a bid at or above fair, short legs bought back at an ask at or below fair. With `surface`, that fair price is the surface price. When that day cannot close, the next UTC day closes at the market. An invalidation or a target touch closes at the market on the run that sees it. The surface run does not scan other strikes on the way out, and it does not wait past that next day.
 
 ## Modes
 
@@ -141,6 +142,12 @@ One market is the same command with a single name. This reads 200 four-hour ETH 
 
 ```text
 /trade-bot-derive-analysis-options ETH 4h 200 supertrend buy-delta-days 14 sell-delta-days 7
+```
+
+The same dry-run with `surface`. The expiry and the short strike stay on the chart. The long strike is chosen inside the delta band, and the sell day uses that same fair price:
+
+```text
+/trade-bot-derive-analysis-options ETH 4h 200 supertrend buy-delta-days 14 sell-delta-days 7 surface
 ```
 
 A backtest replays chart patterns across each stored tape. A channel can open an iron condor while a different pattern on that same underlying still has its own entry. The bare `25` is 25 percent of that tape's 1000 USDC paper collateral:
@@ -173,4 +180,4 @@ A shorter hold on a one-week window. The sell day is two days after entry, and t
 /trade-bot-derive-analysis-options ETH 4h 200 key_levels dry-run buy-delta-days 7 sell-delta-days 2 40
 ```
 
-Version **v1.0.4**.
+Version **v1.0.5**.
