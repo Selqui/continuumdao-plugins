@@ -75,7 +75,7 @@ Each market is one list item. `chainId` on the market overrides `chainId` on the
 
 | Source | YAML fields | Stored `market` |
 |---|---|---|
-| Hyperliquid | `coin`, optional `dex` | `coin`, or `dex:coin` when `dex` is set |
+| Hyperliquid | `coin`, optional `dex` | The full coin. A builder perp is `coin: xyz:NVDA` with no `dex` field. `dex` is only for a bare coin, and it is not applied again when `coin` already contains `:`. |
 | Derive | `marketKind` (`perp`, `option`, or `index`) and `currency` or `instrumentName` | `perp:ETH-PERP` for `currency: ETH` and `marketKind: perp`. A full `instrumentName` is used as given. |
 | Arcus | `coin` | `perp:ETH-USD` when `coin` is `ETH`. A coin that already contains `-` is kept. |
 | GMX | `symbol` | The full API symbol. The shipped names are `ETH/USD [ETH-USDC]` and `BTC/USD [WBTC.b-USDC]`. |
@@ -85,7 +85,7 @@ An unknown source or an interval that source does not list throws before any ven
 
 ### The Graph
 
-Uniswap v4 pool candles are fetched through The Graph and stored under the source id `the-graph`. Set `THE_GRAPH_API_KEY` in agent Variables to raise the gateway rate limit. The plugin never sees the value. A missing key or a rate limit is a source-wide failure: both shipped pools are listed once, and Hyperliquid, Derive, Arcus, and GMX still run.
+Uniswap v4 pool candles are fetched through The Graph and stored under the source id `the-graph`. The gateway answers 403 until `THE_GRAPH_API_KEY` is set in agent Variables. The plugin host passes that value into `uniswapV4FetchOhlcvCandlesFromVenue`. The plugin never sees it. A missing key or a rate limit is a source-wide failure: both shipped pools are listed once, and Hyperliquid, Derive, Arcus, and GMX still run.
 
 ## Database
 

@@ -115,3 +115,35 @@ sources:
   assert.equal(result.failures.length, 0)
   assert.deepEqual(seen, [{ maxCandles: 50, maxLookbackDays: 3 }])
 })
+
+test('a long gap list is summarized so the tool result stays small', async () => {
+  const hl = fakeHl()
+  const gaps = Array.from({ length: 500 }, (_, i) => ({
+    startTimeMs: i,
+    endTimeMs: i + 1,
+    missingBars: i === 10 ? 900 : 1,
+    fillable: true,
+    nextFetch: null,
+  }))
+  hl.syncOhlcvSeries = async () => ({ pages: 1, gaps })
+  const result = await runOhlcvSync({
+    hl,
+    derive: {},
+    arcus: {},
+    gmx: {},
+    uniswap: {},
+    yamlText: `
+sources:
+  hyperliquid:
+    intervals: [1h, 4h]
+    markets:
+      - coin: ETH
+      - coin: BTC
+`,
+  })
+  assert.equal(result.gaps.length, 4)
+  assert.equal(result.gapsOmitted, 0)
+  assert.equal(result.results[0].gaps.count, 500)
+  assert.equal(result.results[0].gaps.largest.missingBars, 900)
+  assert.ok(JSON.stringify(result).length < 8000)
+})

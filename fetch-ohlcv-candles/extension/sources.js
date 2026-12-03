@@ -203,7 +203,10 @@ function marketIdentity(source, market) {
     const coin = String(market.coin ?? '').trim()
     if (!coin) throw new Error('A Hyperliquid market needs coin')
     const dex = market.dex != null && String(market.dex).trim() ? String(market.dex).trim() : undefined
-    return { market: dex ? `${dex}:${coin}` : coin, coin, dex, marketKind: 'perp', venueMarket: coin }
+    // A builder perp is the full coin, such as xyz:NVDA. Do not prefix that again.
+    const full = coin.includes(':') ? coin : dex ? `${dex}:${coin}` : coin
+    const venue = full.includes(':') ? full.slice(0, full.indexOf(':')) : dex
+    return { market: full, coin: full, dex: venue, marketKind: 'perp', venueMarket: full }
   }
   if (source === 'derive') {
     const marketKind = String(market.marketKind ?? 'perp')

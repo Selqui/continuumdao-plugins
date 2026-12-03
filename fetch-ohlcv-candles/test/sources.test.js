@@ -29,6 +29,7 @@ sources:
     series.map((row) => `${row.market} ${row.interval}`),
     ['ETH 15m', 'ETH 1h', 'BTC 15m', 'BTC 1h'],
   )
+  assert.equal(series[0].coin, 'ETH')
   assert.equal(series[0].chainId, 999)
   assert.equal(series[0].intervalMs, 900_000)
 })
@@ -64,6 +65,26 @@ test('the shipped YAML expands Derive perps and Arcus markets', () => {
   assert.equal(theGraph[0].chainId, 1)
   assert.equal(theGraph[0].maxLookbackDays, 365)
   assert.equal(theGraph.some((row) => row.market === 'preset:eth-wbtc-0-3'), true)
+})
+
+test('a Hyperliquid builder coin is stored and fetched as the full name', () => {
+  const series = expandOhlcvSources(`
+sources:
+  hyperliquid:
+    intervals: [1h]
+    markets:
+      - coin: xyz:NVDA
+      - coin: NVDA
+        dex: xyz
+`)
+  assert.deepEqual(
+    series.map((row) => row.coin),
+    ['xyz:NVDA', 'xyz:NVDA'],
+  )
+  assert.deepEqual(
+    series.map((row) => row.market),
+    ['xyz:NVDA', 'xyz:NVDA'],
+  )
 })
 
 test('enabled false skips that source', () => {

@@ -84,7 +84,7 @@ export async function runOhlcvSync({ hl, derive, arcus, gmx, uniswap, yamlText }
     const existing = failures.find((row) => row.source === series.source && row.reason === reason)
     if (existing) existing.series.push(name)
     else failures.push({ source: series.source, reason, series: [name] })
-    results.push({ series: name, ok: false, reason, gaps: [] })
+    results.push({ series: name, ok: false, reason, gaps: summarizeGaps([]) })
   }
   for (const series of seriesList) {
     const prior = sourceFailure.get(series.source)
@@ -112,7 +112,7 @@ export async function runOhlcvSync({ hl, derive, arcus, gmx, uniswap, yamlText }
         series: label(series),
         ok: true,
         pages: report.pages,
-        gaps: report.gaps,
+        gaps: summarizeGaps(report.gaps),
       })
     } catch (err) {
       const reason = errorMessage(err)
@@ -120,17 +120,46 @@ export async function runOhlcvSync({ hl, derive, arcus, gmx, uniswap, yamlText }
       if (isSourceWideFailure(reason)) sourceFailure.set(series.source, reason)
     }
   }
-  const gaps = results.flatMap((row) =>
-    (row.gaps ?? []).map((gap) => ({ series: row.series, ...gap })),
-  )
+  const ranked = []
+  for (const row of results) {
+    const largest = row.gaps && row.gaps.largest
+    if (largest && largest.fillable) {
+      ranked.push({ series: row.series, ...largest })
+    }
+  }
+  ranked.sort((a, b) => b.missingBars - a.missingBars)
+  const gapLimit = 40
   return {
     file: 'data/databases/ohlcv.sqlite',
     series: results.length,
     disabled: plan.disabled,
     failures,
     results,
-    gaps,
+    gaps: ranked.slice(0, gapLimit),
+    gapsOmitted: Math.max(0, ranked.length - gapLimit),
   }
+}
+
+function summarizeGaps(gaps) {
+  const list = Array.isArray(gaps) ? gaps : []
+  let missingBars = 0
+  let fillable = 0
+  let largest = null
+  for (const gap of list) {
+    const bars = Number(gap.missingBars) || 0
+    missingBars += bars
+    if (!gap.fillable) continue
+    fillable += 1
+    if (!largest || bars > largest.missingBars) {
+      largest = {
+        startTimeMs: gap.startTimeMs,
+        endTimeMs: gap.endTimeMs,
+        missingBars: bars,
+        fillable: true,
+      }
+    }
+  }
+  return { count: list.length, fillable, missingBars, largest }
 }
 
 export function readSourcesYaml(entrypointUrl) {

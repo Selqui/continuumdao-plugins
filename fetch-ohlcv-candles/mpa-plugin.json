@@ -12,5 +12,13 @@
     "protocols/evm/arcus",
     "protocols/evm/gmx",
     "protocols/evm/uniswap-v4"
+  ],
+  "variables": ["THE_GRAPH_API_KEY"],
+  "secrets": [
+    {
+      "variable": "THE_GRAPH_API_KEY",
+      "field": "theGraphApiKey",
+      "exports": ["uniswapV4FetchOhlcvCandlesFromVenue"]
+    }
   ]
 }
