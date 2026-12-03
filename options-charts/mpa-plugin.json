@@ -1,0 +1,9 @@
+{
+  "name": "options-charts",
+  "version": "v1.0.0",
+  "description": "Draws payoff, smile, volatility surface, term structure, 25-delta, and open-interest charts from the stored options database. The chart is a checked Vega-Lite or Plotly document. It reads options.sqlite and does not write it. Does not sign.",
+  "skills": ["skills/options-charts"],
+  "prompts": ["prompts/options-charts.md"],
+  "entrypoint": "extension/index.js",
+  "permissions": ["user_folder:read"]
+}
