@@ -92,11 +92,10 @@ export async function runOhlcvSync({ hl, derive, arcus, gmx, uniswap, yamlText }
       noteFailure(series, prior)
       continue
     }
-    const limits = hl.clampOhlcvSourceLimits(series.source, {
-      maxCandles: series.maxCandles,
-      maxLookbackDays: series.maxLookbackDays,
-    })
     try {
+      // syncOhlcvSeries clamps these. Do not call clampOhlcvSourceLimits here:
+      // the plugin host forwards one argument and wraps the export in a promise,
+      // so the two-argument call rejects with nothing awaiting it and Node exits.
       const report = await hl.syncOhlcvSeries({
         series: {
           source: series.source,
@@ -105,8 +104,8 @@ export async function runOhlcvSync({ hl, derive, arcus, gmx, uniswap, yamlText }
           interval: series.interval,
           intervalMs: series.intervalMs,
         },
-        maxCandles: limits.maxCandles,
-        maxLookbackDays: limits.maxLookbackDays,
+        maxCandles: series.maxCandles,
+        maxLookbackDays: series.maxLookbackDays,
         liveFetch: (window) => fetchVenue(series, window, { hl, derive, arcus, gmx, uniswap }),
       })
       results.push({

@@ -7,12 +7,6 @@ function fakeHl() {
   return {
     calls,
     async ensureOhlcvCandleDatabase() {},
-    clampOhlcvSourceLimits(_source, input) {
-      return {
-        maxCandles: input.maxCandles ?? 10,
-        maxLookbackDays: input.maxLookbackDays ?? null,
-      }
-    },
     async syncOhlcvSeries(args) {
       calls.push(args.series.source + ' ' + args.series.market + ' ' + args.series.interval)
       await args.liveFetch({ startTimeMs: 1, endTimeMs: 2 })
@@ -93,4 +87,31 @@ sources:
     1,
   )
   assert.ok(hl.calls.some((row) => row.includes('BTC/USD')))
+})
+
+test('YAML limits are passed on the sync call, which the host can await', async () => {
+  const hl = fakeHl()
+  const seen = []
+  hl.syncOhlcvSeries = async (args) => {
+    seen.push({ maxCandles: args.maxCandles, maxLookbackDays: args.maxLookbackDays })
+    return { pages: 0, gaps: [] }
+  }
+  const result = await runOhlcvSync({
+    hl,
+    derive: {},
+    arcus: {},
+    gmx: {},
+    uniswap: {},
+    yamlText: `
+sources:
+  hyperliquid:
+    maxCandles: 50
+    maxLookbackDays: 3
+    intervals: [1h]
+    markets:
+      - coin: ETH
+`,
+  })
+  assert.equal(result.failures.length, 0)
+  assert.deepEqual(seen, [{ maxCandles: 50, maxLookbackDays: 3 }])
 })
