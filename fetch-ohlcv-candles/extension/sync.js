@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { shareOhlcvDatabase } from './databaseMode.js'
 import { planOhlcvSources } from './sources.js'
 
 export function sourcesYamlPath(entrypointUrl) {
@@ -82,11 +83,24 @@ function isSourceWideFailure(message) {
   )
 }
 
-export async function runOhlcvSync({ hl, derive, arcus, gmx, uniswap, yamlText, sleep = defaultSleep }) {
+export async function runOhlcvSync({
+  hl,
+  derive,
+  arcus,
+  gmx,
+  uniswap,
+  yamlText,
+  sleep = defaultSleep,
+  userFolder,
+}) {
   const plan = planOhlcvSources(yamlText)
   const seriesList = plan.series
   const pace = { counts: new Map(), sleep }
+  const share = () => shareDatabase(userFolder)
+  // Set the directory group before SQLite creates the file, then again once the file exists.
+  let database = share()
   await hl.ensureOhlcvCandleDatabase()
+  database = share() ?? database
   const results = []
   const failures = []
   const sourceFailure = new Map()
@@ -97,39 +111,44 @@ export async function runOhlcvSync({ hl, derive, arcus, gmx, uniswap, yamlText, 
     else failures.push({ source: series.source, reason, series: [name] })
     results.push({ series: name, ok: false, reason, gaps: summarizeGaps([]) })
   }
-  for (const series of seriesList) {
-    const prior = sourceFailure.get(series.source)
-    if (prior) {
-      noteFailure(series, prior)
-      continue
+  try {
+    for (const series of seriesList) {
+      const prior = sourceFailure.get(series.source)
+      if (prior) {
+        noteFailure(series, prior)
+        continue
+      }
+      try {
+        // syncOhlcvSeries clamps these. Do not call clampOhlcvSourceLimits here:
+        // the plugin host forwards one argument and wraps the export in a promise,
+        // so the two-argument call rejects with nothing awaiting it and Node exits.
+        const report = await hl.syncOhlcvSeries({
+          series: {
+            source: series.source,
+            chainId: series.chainId,
+            market: series.market,
+            interval: series.interval,
+            intervalMs: series.intervalMs,
+          },
+          maxCandles: series.maxCandles,
+          maxLookbackDays: series.maxLookbackDays,
+          liveFetch: (window) => fetchVenue(series, window, { hl, derive, arcus, gmx, uniswap }, pace),
+        })
+        results.push({
+          series: label(series),
+          ok: true,
+          pages: report.pages,
+          gaps: summarizeGaps(report.gaps),
+        })
+      } catch (err) {
+        const reason = errorMessage(err)
+        noteFailure(series, reason)
+        if (isSourceWideFailure(reason)) sourceFailure.set(series.source, reason)
+      }
     }
-    try {
-      // syncOhlcvSeries clamps these. Do not call clampOhlcvSourceLimits here:
-      // the plugin host forwards one argument and wraps the export in a promise,
-      // so the two-argument call rejects with nothing awaiting it and Node exits.
-      const report = await hl.syncOhlcvSeries({
-        series: {
-          source: series.source,
-          chainId: series.chainId,
-          market: series.market,
-          interval: series.interval,
-          intervalMs: series.intervalMs,
-        },
-        maxCandles: series.maxCandles,
-        maxLookbackDays: series.maxLookbackDays,
-        liveFetch: (window) => fetchVenue(series, window, { hl, derive, arcus, gmx, uniswap }, pace),
-      })
-      results.push({
-        series: label(series),
-        ok: true,
-        pages: report.pages,
-        gaps: summarizeGaps(report.gaps),
-      })
-    } catch (err) {
-      const reason = errorMessage(err)
-      noteFailure(series, reason)
-      if (isSourceWideFailure(reason)) sourceFailure.set(series.source, reason)
-    }
+  } finally {
+    const again = share()
+    if (again) database = again
   }
   const ranked = []
   for (const row of results) {
@@ -148,6 +167,17 @@ export async function runOhlcvSync({ hl, derive, arcus, gmx, uniswap, yamlText, 
     results,
     gaps: ranked.slice(0, gapLimit),
     gapsOmitted: Math.max(0, ranked.length - gapLimit),
+    ...(database ? { database } : {}),
+  }
+}
+
+function shareDatabase(userFolder) {
+  const root = String(userFolder ?? '').trim()
+  if (!root) return null
+  try {
+    return shareOhlcvDatabase(root)
+  } catch (err) {
+    return { error: errorMessage(err) }
   }
 }
 

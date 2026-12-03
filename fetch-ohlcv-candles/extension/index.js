@@ -23,6 +23,7 @@ export default async function plugin(pi) {
         gmx,
         uniswap,
         yamlText: readSourcesYaml(import.meta.url),
+        userFolder: process.env.MPC_AUTH_USER_FOLDER,
       })
     },
   })

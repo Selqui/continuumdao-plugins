@@ -107,6 +107,8 @@ The primary key is `(source, chain_id, market, interval, open_time_ms)`. A later
 
 Chart fetches and the public DeFi candle functions do not create this file. They only read and extend it when it is already there. The plugin is what creates it.
 
+Each run puts `data/databases` in the user folder's group, mode `2770`, and `ohlcv.sqlite` mode `660`. SQLite creates the file as `0644`, so the mode is set after the file exists. The node app runs as `nextjs` and is in that group, so its chart fetch can write the tail and the journal. A journal, WAL, or shared-memory file left beside the database is given the same mode.
+
 ## Cron
 
 The catalog job `fetch-ohlcv-candles` is shipped **disabled**, with Telegram notify off, on `*/15 * * * *` in UTC. Turn it on from the node after the plugin is approved and the YAML lists the series you want. Each run is one skill load and one tool call. The final message should report failures, then fillable gaps (series, start, end, missing bars), then expired holes, then sources left off. If every enabled series is current and there is no fillable gap and no failure, it says the candle database is up to date.
