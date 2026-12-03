@@ -7,7 +7,17 @@ description: Draw payoff, smile, volatility surface, term structure, 25-delta, a
 
 The tool is `plugin_options_charts_show_options_chart`. Loading this skill puts that name on the tool list. Call it next, once. It is not a Continuum catalog tool, so do not search the catalog and do not activate a tool group. If this skill is already in the turn, do not call `agent_load_skill` again.
 
-`chart` is one of `payoff`, `smile`, `smile3d`, `surface`, `surfaceFit`, `term`, `risk`, `oiStrike`, `oiExpiry`. `venue` defaults to `derive`. `underlying` is the currency, such as `ETH`.
+## Arguments
+
+- `underlying` is the currency, such as `ETH`. Required.
+- `chart` is `payoff`, `smile`, `smile3d`, `surface`, `surfaceFit`, `term`, `risk`, `oiStrike`, or `oiExpiry`. Required.
+- `venue` is `derive` or `rysk`. The default is `derive`.
+- `structure` is the payoff. `call`, `put`, `vertical`, `straddle`, `strangle`, `riskReversal`, `butterfly`, `ironCondor`, or `custom`. The default is `call`.
+- `size` multiplies every payoff leg. The default is 1.
+- `legs` is the custom payoff text, such as `call 3000 1, put 2800 -1`. Used when `structure` is `custom`.
+- `slice` opens one expiry of the fitted surface. Omit it for the 3D surface.
+
+Pass `structure`, `size`, `legs`, and `view` (`slice`) inside `action.inputs`. Omit `action` when those words are absent.
 
 The tool returns a figure document. The node draws it. Do not draw SVG or HTML. Do not call the tool again for a button click. The figure window sends the next action itself.
 
