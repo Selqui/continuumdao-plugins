@@ -1,6 +1,6 @@
 {
   "name": "options-data-storage",
-  "version": "v1.0.5",
+  "version": "v1.0.6",
   "description": "Stores Derive and Rysk option snapshots for a later Black-76, binomial, or Heston run. underlyings accepts several tokens, such as ETH and BTC. The default venue is Derive. Name rysk, or derive and rysk, to store those venues. expiryStartDays, expiryDurationDays, and maxDelta set the expiry window and the largest absolute delta. Defaults are 1 day, 179 days, and 0.95. A named contract is stored even outside those limits. A Rysk token quotes the two puts just below the at-the-money price and the two calls just above it. A named strike quotes that contract. The file is user_folder/data/databases/options.sqlite, created when it is missing. pruneBefore deletes snapshots older than a unix time or YYYY-MM-DD date. Does not sign.",
   "skills": ["skills/options-data-storage"],
   "prompts": ["prompts/options-data-storage.md"],

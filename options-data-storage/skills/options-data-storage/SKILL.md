@@ -15,7 +15,7 @@ This plugin does not read or write the node database. It does not sign.
 
 `ETH` stores every open expiry for that currency. `ETH-20261225-3000-C` stores that contract, and the rest of its expiry ladder. A later Heston fit needs at least five strikes with a finite mark implied vol, a positive index, and a future expiry.
 
-Each ticker keeps bid, ask, mark, mark implied vol, bid implied vol, ask implied vol, delta, gamma, theta, vega, rho, index, strike, expiry, and type. Bid-ask width is stored on every ticker.
+Each ticker keeps bid, ask, mark, mark implied vol, bid implied vol, ask implied vol, delta, gamma, theta, vega, rho, index, strike, expiry, and type. Bid-ask width is stored on every ticker. Derive open interest and volume are stored on the ticker when the venue publishes them. They are optional. Rysk quotes do not have open interest.
 
 ## Limits
 

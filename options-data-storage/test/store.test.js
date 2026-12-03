@@ -28,6 +28,30 @@ function row(strike, iv) {
   }
 }
 
+test('open interest stays on the stored ticker', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'options-oi-'))
+  try {
+    const store = sqliteStore(root)
+    try {
+      const snapshot = buildSnapshot({
+        ts: now,
+        now,
+        venue: 'derive',
+        underlying: 'ETH',
+        rows: [{ ...row(100, 0.2), openInterest: 144.55, volume: 10 }],
+      })
+      await store.append(snapshot)
+      const saved = await store.load({ venue: 'derive', underlying: 'ETH' })
+      assert.equal(saved[0].tickers[0].openInterest, 144.55)
+      assert.equal(saved[0].tickers[0].iv, 0.2)
+    } finally {
+      store.close()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('the database file is created under data/databases', async () => {
   const root = await mkdtemp(join(tmpdir(), 'options-db-'))
   try {

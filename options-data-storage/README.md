@@ -1,6 +1,6 @@
 # options-data-storage
 
-Version **v1.0.5**.
+Version **v1.0.6**.
 
 A cron message, or a chat turn, calls one tool and appends Derive and Rysk option snapshots to a SQLite file in the user folder. A later backtest can price those snapshots with Black-76, a binomial tree, or Heston through `@continuumdao/quantlib`. Snapshots live in `user_folder/data/databases/options.sqlite`. The tool creates that directory and file when they are missing.
 
@@ -52,6 +52,7 @@ Each stored ticker keeps:
 | `iv`, `bidIv`, `askIv` | Mark, bid, and ask implied vol. |
 | `delta`, `gamma`, `theta`, `vega`, `rho` | Derive `option_pricing`. |
 | `index`, `forward` | Index and forward when Derive publishes them. |
+| `openInterest`, `volume` | Derive `stats.oi` and `stats.v`, stored as numbers when present. A missing value is omitted. Rysk quotes have no open interest. Older snapshots stay valid without the field. |
 
 Heston in `@continuumdao/quantlib` needs at least five strikes on an expiry with a finite mark implied vol, a positive index, and a future expiry. The default band is wide enough for that smile on a normal expiry. An expiry that the band thins below five strikes is still stored. A later fit falls back to Black-76 for that expiry.
 
