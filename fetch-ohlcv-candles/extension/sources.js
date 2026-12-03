@@ -134,6 +134,15 @@ function parseScalar(text) {
   return text
 }
 
+function pauseSecondsOf(value, source) {
+  if (value == null || value === '') return 0
+  const seconds = Number(value)
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    throw new Error(`${source} pauseSeconds must be a non-negative number of seconds`)
+  }
+  return seconds
+}
+
 function asList(value) {
   if (Array.isArray(value)) return value
   if (value && typeof value === 'object') return [value]
@@ -166,6 +175,7 @@ export function planOhlcvSources(text) {
     const markets = asList(block.markets)
     if (markets.length === 0) throw new Error(`${rawSource} needs markets`)
     const chainDefault = block.chainId ?? DEFAULT_CHAIN[source]
+    const pauseSeconds = pauseSecondsOf(block.pauseSeconds, rawSource)
     for (const market of markets) {
       const chainId = Number(market.chainId ?? chainDefault)
       if (!Number.isFinite(chainId)) throw new Error(`${rawSource} market is missing chainId`)
@@ -183,6 +193,7 @@ export function planOhlcvSources(text) {
           intervalMs,
           maxCandles: block.maxCandles ?? null,
           maxLookbackDays: block.maxLookbackDays ?? null,
+          pauseSeconds,
           coin: identity.coin,
           dex: identity.dex,
           marketKind: identity.marketKind,

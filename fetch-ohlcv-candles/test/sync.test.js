@@ -116,6 +116,43 @@ sources:
   assert.deepEqual(seen, [{ maxCandles: 50, maxLookbackDays: 3 }])
 })
 
+test('pauseSeconds waits between venue requests and leaves other sources immediate', async () => {
+  const hl = fakeHl()
+  hl.syncOhlcvSeries = async (args) => {
+    await args.liveFetch({ startTimeMs: 1, endTimeMs: 2 })
+    await args.liveFetch({ startTimeMs: 2, endTimeMs: 3 })
+    return { pages: 2, gaps: [] }
+  }
+  const waits = []
+  await runOhlcvSync({
+    hl,
+    derive: {},
+    arcus: {
+      async arcusFetchOhlcvCandlesFromVenue() {
+        return []
+      },
+    },
+    gmx: {},
+    uniswap: {},
+    sleep: async (ms) => {
+      waits.push(ms)
+    },
+    yamlText: `
+sources:
+  arcus:
+    pauseSeconds: 1
+    intervals: [1h, 4h]
+    markets:
+      - coin: ETH
+  hyperliquid:
+    intervals: [1h]
+    markets:
+      - coin: ETH
+`,
+  })
+  assert.deepEqual(waits, [1000, 1000, 1000])
+})
+
 test('a long gap list is summarized so the tool result stays small', async () => {
   const hl = fakeHl()
   const gaps = Array.from({ length: 500 }, (_, i) => ({

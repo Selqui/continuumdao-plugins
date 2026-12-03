@@ -53,6 +53,8 @@ Edit `skills/fetch-ohlcv-candles/ohlcv-sources.yaml`. The parser accepts maps, d
 
 `enabled: false` skips that source after it is recognised. A missing `enabled` stays on. A number above the venue cap is clamped down. Omitting `maxCandles` uses the hard cap. For Hyperliquid, Derive, and The Graph, omitting `maxLookbackDays` uses the hard day cap. For Arcus and GMX the hard cap has no day limit, so omitting `maxLookbackDays` leaves it unset, and a positive value only shortens the walk.
 
+`pauseSeconds` waits that many seconds between venue requests for that source, including the pages inside one series. The first request is immediate. Omitting it, or setting `0`, does not wait. The shipped Arcus value is `1`, so a cold backfill of eight pages stays under the Arcus rate limit.
+
 The YAML key `uniswap-v4` is stored as the source id `the-graph`. The shipped file uses `the-graph`.
 
 The shipped file is all five sources on: Hyperliquid ETH and BTC, Derive ETH and BTC perps, Arcus ETH and BTC, GMX ETH and BTC, and two Uniswap v4 Ethereum pools. That is 68 series.
@@ -63,7 +65,7 @@ The shipped file is all five sources on: Hyperliquid ETH and BTC, Derive ETH and
 |---|---|---|---|
 | `hyperliquid` | 2000 bars, 90 days | 2000 / 90. ETH, BTC. `15m` `30m` `1h` `4h` `8h` `1d` `1w` `1M` | `1m` `3m` `5m` `15m` `30m` `1h` `2h` `4h` `8h` `12h` `1d` `3d` `1w` `1M` |
 | `derive` | 2000 bars, 90 days | 2000 / 90. ETH-PERP, BTC-PERP. `15m` `30m` `1h` `4h` `1d` `1w` | `1m` `5m` `15m` `30m` `1h` `4h` `1d` `1w` |
-| `arcus` | 1500 bars, no day cap | 1500, no `maxLookbackDays`. ETH, BTC. `15m` `30m` `1h` `4h` `8h` `1d` `1w` | `1m` `3m` `5m` `15m` `30m` `1h` `2h` `4h` `8h` `12h` `1d` `3d` `1w` |
+| `arcus` | 1500 bars, no day cap | 1500, no `maxLookbackDays`, `pauseSeconds: 1`. ETH, BTC. `15m` `30m` `1h` `4h` `8h` `1d` `1w` | `1m` `3m` `5m` `15m` `30m` `1h` `2h` `4h` `8h` `12h` `1d` `3d` `1w` |
 | `gmx` | last 500 bars, no day cap | 500 bars and 5 days, so a 15-minute series does not ask for history GMX cannot return. `15m` `1h` `4h` `1d` `1w` | `1m` `5m` `15m` `1h` `4h` `1d` `1w` `1M` |
 | `the-graph` | 2000 bars, 365 days | 2000 / 365. Ethereum `eth-usdc-0-3` and `eth-wbtc-0-3`. `15m` `30m` `1h` `4h` `8h` `1d` `1w` `1M` | `1m` `5m` `15m` `30m` `1h` `2h` `4h` `6h` `8h` `12h` `1d` `2d` `3d` `1w` `1M` |
 
@@ -85,7 +87,7 @@ An unknown source or an interval that source does not list throws before any ven
 
 ### The Graph
 
-Uniswap v4 pool candles are fetched through The Graph and stored under the source id `the-graph`. The gateway answers 403 until `THE_GRAPH_API_KEY` is set in agent Variables. The plugin host passes that value into `uniswapV4FetchOhlcvCandlesFromVenue`. The plugin never sees it. A missing key or a rate limit is a source-wide failure: both shipped pools are listed once, and Hyperliquid, Derive, Arcus, and GMX still run.
+Uniswap v4 pool candles are fetched through The Graph and stored under the source id `the-graph`. The gateway answers 403 until `THE_GRAPH_API_KEY` is set in agent Variables. The plugin host passes that value into `uniswapV4FetchOhlcvCandlesFromVenue`. The plugin never sees it. A missing key or a rate limit is a source-wide failure: both shipped pools are listed once, and Hyperliquid, Derive, Arcus, and GMX still run. Sub-hour candles are built from swaps, and each swap row is read through `sqrtPriceX96`. Hourly and daily candles use `PoolHourData` and `PoolDayData`.
 
 ## Database
 

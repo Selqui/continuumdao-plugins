@@ -55,6 +55,8 @@ test('the shipped YAML expands Derive perps and Arcus markets', () => {
   assert.equal(arcus.some((row) => row.market === 'perp:BTC-USD'), true)
   assert.equal(arcus[0].maxLookbackDays, null)
   assert.equal(arcus[0].maxCandles, 1500)
+  assert.equal(arcus[0].pauseSeconds, 1)
+  assert.equal(hyperliquid[0].pauseSeconds, 0)
   assert.equal(gmx[0].market, 'ETH/USD [ETH-USDC]')
   assert.equal(gmx.some((row) => row.market === 'BTC/USD [WBTC.b-USDC]'), true)
   assert.equal(gmx[0].chainId, 42161)
@@ -84,6 +86,21 @@ sources:
   assert.deepEqual(
     series.map((row) => row.market),
     ['xyz:NVDA', 'xyz:NVDA'],
+  )
+})
+
+test('pauseSeconds must be a non-negative number', () => {
+  assert.throws(
+    () =>
+      expandOhlcvSources(`
+sources:
+  arcus:
+    pauseSeconds: -1
+    intervals: [1h]
+    markets:
+      - coin: ETH
+`),
+    /pauseSeconds/,
   )
 })
 

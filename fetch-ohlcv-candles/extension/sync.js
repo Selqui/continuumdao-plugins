@@ -7,7 +7,17 @@ export function sourcesYamlPath(entrypointUrl) {
   return join(dirname(fileURLToPath(entrypointUrl)), '..', 'skills', 'fetch-ohlcv-candles', 'ohlcv-sources.yaml')
 }
 
-async function fetchVenue(series, window, libs) {
+function defaultSleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function fetchVenue(series, window, libs, pace) {
+  const seconds = Number(series.pauseSeconds) || 0
+  if (seconds > 0) {
+    const prior = pace.counts.get(series.source) ?? 0
+    pace.counts.set(series.source, prior + 1)
+    if (prior > 0) await pace.sleep(seconds * 1000)
+  }
   if (series.source === 'hyperliquid') {
     return libs.hl.hyperliquidFetchOhlcvCandlesFromVenue({
       chainId: series.chainId,
@@ -72,9 +82,10 @@ function isSourceWideFailure(message) {
   )
 }
 
-export async function runOhlcvSync({ hl, derive, arcus, gmx, uniswap, yamlText }) {
+export async function runOhlcvSync({ hl, derive, arcus, gmx, uniswap, yamlText, sleep = defaultSleep }) {
   const plan = planOhlcvSources(yamlText)
   const seriesList = plan.series
+  const pace = { counts: new Map(), sleep }
   await hl.ensureOhlcvCandleDatabase()
   const results = []
   const failures = []
@@ -106,7 +117,7 @@ export async function runOhlcvSync({ hl, derive, arcus, gmx, uniswap, yamlText }
         },
         maxCandles: series.maxCandles,
         maxLookbackDays: series.maxLookbackDays,
-        liveFetch: (window) => fetchVenue(series, window, { hl, derive, arcus, gmx, uniswap }),
+        liveFetch: (window) => fetchVenue(series, window, { hl, derive, arcus, gmx, uniswap }, pace),
       })
       results.push({
         series: label(series),
