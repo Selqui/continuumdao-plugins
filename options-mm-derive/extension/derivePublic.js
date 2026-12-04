@@ -97,6 +97,19 @@ async function rpc(method, params) {
   }
 }
 
+export async function fetchDeriveInstrumentTick(instrumentName) {
+  const name = String(instrumentName || '').trim().toUpperCase()
+  if (!name) return null
+  try {
+    const result = await rpc('public/get_instrument', { instrument_name: name })
+    const instrument = result?.instrument ?? result
+    const tick = Number(instrument?.tick_size)
+    return tick > 0 ? tick : null
+  } catch {
+    return null
+  }
+}
+
 export async function fetchDeriveExpiries({ currency, expired = false } = {}) {
   const name = String(currency || '').trim().toUpperCase()
   if (!name) throw new Error('currency is required')

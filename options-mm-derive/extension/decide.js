@@ -1,4 +1,5 @@
 import { readDeriveTicker, fitMarket, quoteOrders, perpHedge, selectActions } from '@continuumdao/quantlib'
+import { priceText } from './price.js'
 import { shortOptionInitialMargin } from './margin.js'
 
 export const SIGNATURE_CAP = 10
@@ -215,12 +216,13 @@ export function decideUnderlying(rows, options = {}) {
 
 function orderOf(action, subaccountId, perpLimitPrice) {
   const limit = action.limitPrice != null ? action.limitPrice : (action.kind === 'hedge' ? perpLimitPrice : null)
+  const text = priceText(limit, action.tick)
   return {
     instrumentName: action.instrumentName,
     direction: action.side,
     amount: String(action.amount),
     timeInForce: 'post_only',
-    ...(limit != null && Number.isFinite(Number(limit)) ? { limitPrice: String(limit) } : {}),
+    ...(text ? { limitPrice: text } : {}),
     ...(action.kind === 'replace' && action.orderId ? { orderIdToCancel: action.orderId } : {}),
     ...(action.kind === 'replace' && !action.orderId && action.nonce ? { nonceToCancel: action.nonce } : {}),
     ...(action.ticket === 'twap' ? {

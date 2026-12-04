@@ -1,5 +1,7 @@
 import { spendableCollateral, tradingSubaccount } from './account.js'
 import { composeSignatures } from './compose.js'
+import { fetchDeriveInstrumentTick } from './derivePublic.js'
+import { snapLiveLimits } from './price.js'
 import { decideUnderlying, payloadsFor, PAPER_COLLATERAL } from './decide.js'
 import { replayBook } from './backtest.js'
 import { fetchChain, storedChain } from './chain.js'
@@ -211,7 +213,8 @@ export default async function plugin(pi) {
           results.push(decision)
           continue
         }
-        const payloads = payloadsFor(decision, subaccountId, perpLimitPrice)
+        const perp = await snapLiveLimits(decision, perpLimitPrice, fetchDeriveInstrumentTick)
+        const payloads = payloadsFor(decision, subaccountId, perp)
         const batch = payloads.find((row) => row.kind === 'batch')
         const orders = batch && batch.toolArguments.orders
         if (orders && orders.length && orders.every((row) => row.limitPrice != null)) {
