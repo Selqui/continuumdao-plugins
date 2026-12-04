@@ -1,7 +1,7 @@
 import { openOptionsDatabase, optionsFigure } from '@continuumdao/quantlib'
 import { optionsDatabaseReady, userFolderFromEntrypoint } from './userFolder.js'
 
-const CHARTS = ['payoff', 'smile', 'smile3d', 'surface', 'surfaceFit', 'term', 'risk', 'oiStrike', 'oiExpiry']
+const CHARTS = ['payoff', 'smile', 'smile3d', 'surface', 'surfaceFit', 'heston', 'term', 'risk', 'oiStrike', 'oiExpiry']
 const VENUES = ['derive', 'rysk']
 
 export async function showOptionsChart(userFolder, args) {
@@ -24,7 +24,7 @@ export async function showOptionsChart(userFolder, args) {
 export default async function plugin(pi) {
   pi.registerTool({
     name: 'show_options_chart',
-    description: 'Draw one options chart from the stored snapshots. chart is payoff, smile, smile3d, surface, surfaceFit, term, risk, oiStrike, or oiExpiry. The first call has no action. A later call from a figure button sends action.button and action.inputs. Reads options.sqlite. Does not write it and does not sign.',
+    description: 'Draw one options chart from the stored snapshots. chart is payoff, smile, smile3d, surface, surfaceFit, heston, term, risk, oiStrike, or oiExpiry. The first call has no action. A later call from a figure button sends action.button and action.inputs. Reads options.sqlite. Does not write it and does not sign.',
     parameters: {
       type: 'object',
       properties: {

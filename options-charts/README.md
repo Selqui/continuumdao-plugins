@@ -9,18 +9,20 @@ The file is written by `options-data-storage`. This plugin only reads it. It doe
 The tool is `plugin_options_charts_show_options_chart`. The chat command is `/options-charts`. The grey text after it lists every argument. A required argument drops off once it is typed. An optional argument stays until its own word is typed.
 
 ```text
-/options-charts <underlying> [payoff|smile|smile3d|surface|surfaceFit|term|risk|oiStrike|oiExpiry] <derive|rysk> [structure <name>] [size <n>] [legs <spec>] [slice]
+/options-charts <underlying> [payoff|smile|smile3d|surface|surfaceFit|heston|term|risk|oiStrike|oiExpiry] <derive|rysk> [structure <name>] [size <n>] [legs <spec>] [slice]
 ```
 
 ## Arguments
 
 - `underlying` — currency, such as `ETH` or `BTC`. Required. Stored in upper case.
-- `chart` — `payoff`, `smile`, `smile3d`, `surface`, `surfaceFit`, `term`, `risk`, `oiStrike`, or `oiExpiry`. Required.
+- `chart` — `payoff`, `smile`, `smile3d`, `surface`, `surfaceFit`, `heston`, `term`, `risk`, `oiStrike`, or `oiExpiry`. Required.
 - `venue` — `derive` or `rysk`. Required. Rysk draws only what that venue stored. A Rysk quote has a premium and no implied vol, bid, ask, or open interest, so the vol and open-interest charts are empty. A payoff uses that premium.
 - `structure` — payoff legs. `call`, `put`, `vertical`, `straddle`, `strangle`, `riskReversal`, `butterfly`, `ironCondor`, or `custom`. Default `call`.
 - `size` — multiplies every payoff leg. Default `1`.
 - `legs` — custom payoff text. Each leg is `call` or `put`, an optional `YYYYMMDD` expiry, a strike, and a size, such as `call 20261211 165 -1, call 20270115 190 1`. A leg without the date uses the selected expiry. Positive size is long. A strike with no stored mark uses premium 0. The figure window edits these legs in place.
-- `slice` — one expiry of the fitted surface, quoted points and the fitted curve. Omit it for the 3D surface.
+- `slice` — one expiry of the fitted surface or the Heston surface, quoted points and the model curve. Omit it for the 3D surface.
+
+From, To, and Skip are on every chart except the payoff. They open on the first stored day for this underlying and today, and the boxes cannot go outside that. Skip keeps every nth snapshot, so a long history still fits. At most 36 snapshots are kept, and fewer on smile history when one snapshot has many strikes. Apply redraws the chart. Smile history draws one curve for each kept snapshot. The other charts step through those snapshots with Previous and Next.
 
 The first call uses the latest snapshot. A chart that is one expiry starts at the nearest expiry. Previous and Next move one frame and stop at the ends. They do not wrap. A figure button calls this same tool. Typing in an input does not.
 
@@ -42,9 +44,9 @@ Previous time and Next time step the snapshot. Previous expiry and Next expiry s
 
 ## Smile history
 
-Strike, snapshot time, and mark implied vol for one expiry. Every stored time for that expiry is on the chart. A complete grid is a surface. A grid with holes is a scatter.
+Mark implied vol against strike, with one curve for each stored snapshot of one expiry.
 
-Previous expiry and Next expiry step the expiry. There is no snapshot button. This chart is the full history.
+From, To, and Skip are the same history controls as the other charts. This chart draws one curve for each kept snapshot. Previous expiry and Next expiry step the expiry.
 
 ## Quoted volatility surface
 
@@ -54,11 +56,23 @@ Previous and Next step the snapshot. There is no expiry button. One frame is eve
 
 ## Fitted volatility surface
 
-The surface from `fitMarket`, the same fit the Derive market maker uses. The error cap is 0.02. Each expiry that passes the filters is sampled at 24 strikes from its lowest listed strike to its highest, with event variance added back. The 3D chart draws those curves on log-moneyness from −0.4 to 0.4. An expiry that fails is named in the caption. The chart does not fit the book a second time.
+This is the smile fit the Derive market maker uses before it quotes. It is not a Black–Scholes, binomial, or Heston surface. Those models turn one volatility into a premium. They do not choose how implied vol changes with strike. The quoted surface is already the stored mark vol.
+
+The fit keeps a contract when its expiry is 1 to 180 days out, its absolute delta is 0.05 to 0.95, and its mark vol sits inside the bid and ask vol when both are stored. Wings that break call convexity are dropped. An expiry with no usable smile is dropped.
+
+Jumps in at-the-money variance between neighbouring expiries are taken out as event variance, and the continuous vols are what get fitted. With two or more expiries left, one SSVI surface (Gatheral and Jacquier) is fit across them: one correlation and two power-law wing parameters, shared by every expiry. It is kept when the root-mean-square gap in implied vol is at most 0.02. Otherwise an extended SSVI is tried at the same cap, with one correlation and a wing parameter per expiry. If neither surface fits, each expiry is fit on its own: raw SVI when that expiry has at least six strikes and the same cap, otherwise SABR. The chart title ends with the name that was used: `ssvi`, `essvi`, `svi`, or `sabr`.
+
+Each kept expiry is then checked for butterfly arbitrage, and the set of expiries is checked for calendar arbitrage. A failure is named in the caption and left off the chart. There is one fit per snapshot. The drawn curve puts the event variance back, samples 24 strikes from the lowest remaining strike to the highest, and the 3D chart interpolates those points onto log-moneyness from −0.4 to 0.4.
 
 The first picture is the 3D surface. Previous and Next step the snapshot.
 
 The word `slice` replaces that picture with one expiry: the quoted mark vols and the fitted curve. Previous expiry and Next expiry stay on that slice. Slice again returns to the surface.
+
+## Heston surface
+
+One Heston model for the snapshot. A quote is used when its mark vol is positive and, if both a bid and an ask vol are stored, the mark sits inside them. An expiry needs five strikes or it is left out of the fit. The fit minimises the relative gap between the Heston premium and the Black-76 premium of the stored mark vol. The chart turns that premium back into Black-76 implied vol on log-moneyness from −0.4 to 0.4, for every stored expiry. The caption says when the smile is too thin to fit, and when the Feller condition fails. The surface is still drawn in that second case.
+
+Previous and Next step the snapshot. `slice` shows one expiry: the quoted mark vols and the Heston curve. Slice again returns to the surface.
 
 ## ATM term structure
 
@@ -122,6 +136,12 @@ Quoted surface, then the fitted surface, then one fitted expiry:
 
 ```text
 /options-charts ETH surfaceFit derive slice
+```
+
+Heston surface:
+
+```text
+/options-charts ETH heston derive
 ```
 
 Smile history, term structure, 25-delta, and both open-interest charts:
