@@ -1,4 +1,4 @@
-import { tradingSubaccount } from './account.js'
+import { spendableCollateral, tradingSubaccount } from './account.js'
 import { composeSignatures } from './compose.js'
 import { decideUnderlying, payloadsFor, PAPER_COLLATERAL } from './decide.js'
 import { replayBook } from './backtest.js'
@@ -66,8 +66,7 @@ async function readAccount(derive, wallet, tradingAccount) {
   const subaccountId = chosen.subaccountId
   try {
     const desk = await derive.deriveFetchAccountDeskSummary({ wallet, subaccountId })
-    const free = finite(desk && desk.margin && desk.margin.freeOnEquity)
-    return { collateral: free != null ? free : 0, subaccountId }
+    return { collateral: spendableCollateral(desk && desk.margin), subaccountId }
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) }
   }

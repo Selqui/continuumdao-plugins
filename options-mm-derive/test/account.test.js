@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { tradingSubaccount } from '../extension/account.js'
+import { spendableCollateral, tradingSubaccount } from '../extension/account.js'
 import { passNote } from '../extension/notify.js'
 
 test('the first subaccount is used when tradingAccount is omitted', () => {
@@ -14,6 +14,19 @@ test('tradingAccount selects the funded subaccount when it belongs to the KeyGen
 test('a tradingAccount outside this KeyGen is rejected', () => {
   const chosen = tradingSubaccount([124297, 124298], 9)
   assert.match(chosen.error, /124297, 124298/)
+})
+
+test('a cash deposit counts as available margin credit', () => {
+  assert.equal(spendableCollateral({
+    subaccountValue: '320',
+    initialMargin: '320.05',
+    freeOnEquity: '-0.05',
+  }), 320.05)
+})
+
+test('missing initial margin falls back to free equity', () => {
+  assert.equal(spendableCollateral({ freeOnEquity: '40' }), 40)
+  assert.equal(spendableCollateral(null), 0)
 })
 
 test('the note names the subaccount the pass used', () => {
