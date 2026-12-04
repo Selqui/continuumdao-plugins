@@ -22,7 +22,9 @@ The tool is `plugin_options_charts_show_options_chart`. The chat command is `/op
 - `legs` — custom payoff text. Each leg is `call` or `put`, an optional `YYYYMMDD` expiry, a strike, and a size, such as `call 20261211 165 -1, call 20270115 190 1`. A leg without the date uses the selected expiry. Positive size is long. A strike with no stored mark uses premium 0. The figure window edits these legs in place.
 - `slice` — one expiry of the fitted surface or the Heston surface, quoted points and the model curve. Omit it for the 3D surface.
 
-From, To, and Skip are on every chart except the payoff. They open on the first stored day for this underlying and today, and the boxes cannot go outside that. Skip keeps every nth snapshot, so a long history still fits. At most 36 snapshots are kept, and fewer on smile history when one snapshot has many strikes. Apply redraws the chart. Smile history draws one curve for each kept snapshot. The other charts step through those snapshots with Previous and Next.
+From, To, and Skip are on every chart except the payoff and the two open-interest charts. They open on the first stored day for this underlying and today, and the boxes cannot go outside that. Skip keeps every nth snapshot, so a long history still fits. At most 36 snapshots are kept, and fewer on smile history when one snapshot has many strikes. Apply redraws the chart. Smile history draws one curve for each kept snapshot. The other charts step through those snapshots with Previous and Next.
+
+Open interest by strike and by expiry open on the latest stored snapshot. Date jumps to the latest snapshot on that day. Step is how many stored snapshots Previous and Next move. Each of those buttons names the snapshot it opens.
 
 The first call uses the latest snapshot. A chart that is one expiry starts at the nearest expiry. Previous and Next move one frame and stop at the ends. They do not wrap. A figure button calls this same tool. Typing in an input does not.
 
@@ -90,13 +92,13 @@ Previous and Next step the snapshot.
 
 Call and put open interest as bars against strike, for one expiry and one snapshot. The field is the optional `openInterest` number on each ticker. A ticker without it is left off. Rysk quotes have none. Smile, surface, and payoff do not read this field.
 
-Previous time and Next time step the snapshot. Previous expiry and Next expiry step the expiry. A snapshot with no open interest keeps the buttons and says so in the caption.
+Date, Step, and Apply choose the snapshot. Previous and Next move by Step and name the snapshot they open. Previous expiry and Next expiry step the expiry. A snapshot with no open interest keeps the buttons and says so in the caption.
 
 ## Open interest by expiry
 
 Call, put, and total open interest against expiry for one snapshot. Each line is the sum of the stored `openInterest` numbers on that side.
 
-Previous and Next step the snapshot.
+Date, Step, and Apply choose the snapshot. Previous and Next move by Step and name the snapshot they open.
 
 ## Examples
 
@@ -166,10 +168,10 @@ Smile history, term structure, 25-delta, and both open-interest charts:
 /options-charts ETH oiExpiry derive
 ```
 
-BTC on Rysk, when those snapshots are in the file:
+BTC payoff on Rysk. The stored quotes are premiums, so this chart can draw:
 
 ```text
-/options-charts BTC smile rysk
+/options-charts BTC payoff rysk
 ```
 
 The figure window sends a later click. The chat command does not.
