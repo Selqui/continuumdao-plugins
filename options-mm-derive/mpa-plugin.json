@@ -1,7 +1,7 @@
 {
   "name": "options-mm-derive",
-  "version": "v1.0.1",
-  "versionDate": "2026-12-02",
+  "version": "v1.1.0",
+  "versionDate": "2026-12-04",
   "description": "Market maker for listed Derive options. Posts a bid and an ask from a tested volatility surface and hedges net delta with the same-currency perpetual. Dry-run and backtest are paper. Live is unsigned.\n\nunderlyings - names in order, such as ETH, SOL.\nmode - dry-run (default), backtest, or live.\nhalf-spread - option price points. Default 1.\npercent - share of free collateral. Default 5.\nmin-delta - default 0.05.\nmax-delta - default 0.95.\nexpiry-start-days - default 7.\nexpiry-duration-days - default 179.\nquote-names - contracts to quote, both sides. Default 1.\nfullBook - quote every passing contract, at most 10 signatures. Pair with expiry-start-days 1 for the near book.\nmessage - omit, or the word. Dry-run and live post one KeyGen note and the same text to Telegram. Backtest does not.\nkeygen - omit, or a KeyGen id.\nperpLimitPrice - public perp bid or ask, on the second live call, with one underlying.",
   "skills": [
     "skills/options-mm-derive"
