@@ -1,6 +1,6 @@
 # fetch-ohlcv-candles
 
-Version **v1.1.0**.
+Version **v1.0.0**.
 
 A cron message, or a chat turn, calls one tool and stores Hyperliquid, Derive, Arcus, GMX, and The Graph (Uniswap v4) candles in `user_folder/data/databases/ohlcv.sqlite`. Markets, intervals, `maxCandles`, `maxLookbackDays`, and `enabled` are set in `skills/fetch-ohlcv-candles/ohlcv-sources.yaml`. The tool creates the database when it is missing. It does not sign.
 
