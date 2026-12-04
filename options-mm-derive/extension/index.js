@@ -4,6 +4,7 @@ import { replayBook } from './backtest.js'
 import { fetchChain, storedChain } from './chain.js'
 import { messageRequested, passNote, publishPassNote, threadStatePath } from './notify.js'
 import { registrationPending } from './register.js'
+import { dryRunFigure } from './dryRunFigure.js'
 import { userFolderFromEntrypoint } from './userFolder.js'
 
 function finite(value) {
@@ -188,6 +189,7 @@ export default async function plugin(pi) {
       }
       const now = Math.floor(Date.now() / 1000)
       const results = []
+      let figure = null
       for (const currency of underlyings) {
         const loaded = await rowsFor(mode, userFolder, currency, now, window)
         if (loaded.error) return { error: loaded.error }
@@ -201,6 +203,7 @@ export default async function plugin(pi) {
           continue
         }
         const decision = decideUnderlying(loaded.rows, { ...shared, currency, collateral, now: loaded.now ?? now })
+        if (mode === 'dry-run' && !figure) figure = dryRunFigure(currency, loaded.rows, decision)
         if (mode !== 'live') {
           results.push(decision)
           continue
@@ -224,7 +227,7 @@ export default async function plugin(pi) {
         }
         results.push({ ...decision, payloads, signed: false })
       }
-      const out = { mode, cadenceMinutes: 30, signatureCap: 10, results }
+      const out = { mode, cadenceMinutes: 30, signatureCap: 10, results, ...(figure ? { figure } : {}) }
       if (messageOn && mode !== 'backtest') {
         const note = await publishPassNote(pi, threadStatePath(), keyGen.wallet, keyGen.keyGenId, passNote(mode, collateral, results))
         return { ...out, ...note }

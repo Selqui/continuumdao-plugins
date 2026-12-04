@@ -12,7 +12,7 @@ The default schedule is a cron every 30 minutes. Do not run it as a resident loo
 ## Arguments
 
 - `underlyings` is one or more Derive names in order, such as `ETH` or `ETH, SOL`.
-- `mode` is `dry-run`, `backtest`, or `live`. Dry-run is the default.
+- `mode` is `dry-run`, `backtest`, or `live`. Dry-run is the default. A dry-run that would place or replace option quotes also opens the payoff of those quotes. The result still lists the contracts, the limits, and the hedge the live call would send.
 - `halfSpread` is the option price width around fair. The default is 1.
 - `percent` is the share of free collateral for the quoted contracts. The default is 5. Paper collateral is 1000 USDC.
 - `quoteNames` is how many contracts to quote, both sides. The default is 1. The budget is split across those names only.

@@ -113,7 +113,7 @@ The result is `results`, one object per coin, in the order given. A failure befo
 ## Arguments
 
 - `underlyings` — one or more Derive names, comma-separated, in the order to run them. `ETH` or `ETH, SOL`. Required.
-- `mode` — `dry-run`, `backtest`, or `live`. Default `dry-run`.
+- `mode` — `dry-run`, `backtest`, or `live`. Default `dry-run`. A dry-run that would place or replace option quotes also opens the payoff of those quotes. The result still lists the contracts, the limits, and the hedge.
 - `halfSpread` — option price points around fair. Default `1`. The worked example above uses `5`.
 - `percent` — share of free collateral for the quoted contracts. Default `5`. Paper collateral is 1000 USDC, so the default budget is 50 USDC, spent on the one quoted contract.
 - `quoteNames` — how many contracts to quote, both sides, on the nearest expiry in the window. Default `1`.

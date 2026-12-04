@@ -18,6 +18,7 @@ import {
   userFolderFromEntrypoint,
   writePositionState,
 } from './store.js'
+import { attachDryRunFigure, dryRunFigure } from './dryRunFigure.js'
 import { messageRequested, publishTradeNotes, tradeNotices } from './notify.js'
 import {
   ANALYSIS_TYPES,
@@ -413,7 +414,7 @@ export default async function plugin(pi) {
           initialBalanceUsdc: args.initialBalanceUsdc || String(PAPER_COLLATERAL),
         }))
       }
-      if (!messageOn) return { mode, analysisType, competition, markets, results }
+      if (!messageOn) return attachDryRunFigure(mode, { mode, analysisType, competition, markets, results })
       let balanceAfter = desk.balance
       const closed = results.some((row) => row && Array.isArray(row.actions) && row.actions.some((action) => action && action.decision === 'close'))
       if (closed && keyGen.wallet) {
@@ -430,7 +431,7 @@ export default async function plugin(pi) {
         keyGen.keyGenId,
         tradeNotices(results, { subaccountId: desk.subaccountId, balance: desk.balance, balanceAfter }),
       )
-      return {
+      return attachDryRunFigure(mode, {
         mode,
         analysisType,
         competition,
@@ -442,7 +443,7 @@ export default async function plugin(pi) {
         ...(notes.telegramError ? { telegramError: notes.telegramError } : {}),
         ...(notes.keyGenError ? { keyGenError: notes.keyGenError } : {}),
         ...(notes.threadError ? { threadError: notes.threadError } : {}),
-      }
+      })
     },
   })
 }
@@ -479,9 +480,16 @@ async function decideMarket(input) {
   const candleNote = candles.length < candleCount
     ? `Requested ${candleCount} ${interval} candles. Derive has ${candles.length}. The decision uses ${candles.length}.`
     : ''
-  const finish = (result) => (candleNote
-    ? { ...result, candlesRequested: candleCount, candlesUsed: candles.length, candleNote }
-    : result)
+  let spot = 0
+  let nowSec = 0
+  const finish = (result) => {
+    const noted = candleNote
+      ? { ...result, candlesRequested: candleCount, candlesUsed: candles.length, candleNote }
+      : result
+    if (mode !== 'dry-run' || !(spot > 0) || !Array.isArray(noted.actions)) return noted
+    const figure = dryRunFigure(market, spot, noted.actions, nowSec)
+    return figure ? { ...noted, figure } : noted
+  }
   const snapshots = readSnapshots(userFolder, market)
   if (mode === 'backtest') {
     if (!snapshots) return { market, error: 'Backtest needs stored Derive snapshots, and the options database is missing.' }
@@ -507,8 +515,8 @@ async function decideMarket(input) {
   const entries = bookEntries(state[market])
   state[market] = { entries }
   const last = candles[candles.length - 1]
-  const spot = num(last.close)
-  const nowSec = last.timestampMs != null ? last.timestampMs / 1000 : Date.now() / 1000
+  spot = num(last.close)
+  nowSec = last.timestampMs != null ? last.timestampMs / 1000 : Date.now() / 1000
   const chain = decisionChain(
     snapshots,
     model,
@@ -551,7 +559,13 @@ async function decideMarket(input) {
       pattern: closed.pattern || null,
       slot,
       qty: closed.qty,
-      legs: closed.legs.map((leg) => ({ action: leg.action, type: leg.type, strike: leg.strike })),
+      legs: closed.legs.map((leg) => ({
+        action: leg.action,
+        type: leg.type,
+        strike: leg.strike,
+        expiry: leg.expiry,
+        price: leg.action === 'buy' ? leg.bid : leg.ask,
+      })),
       model,
       priceSource: priced.source || chain.priceSource,
       ...(mode === 'live' ? { payload: payloadFor('close', closed, closed.qty), subaccountId } : {}),

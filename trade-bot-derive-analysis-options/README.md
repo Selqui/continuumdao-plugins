@@ -48,7 +48,7 @@ Each underlying can hold one open entry per chart pattern, so a channel and a tr
 - `interval` — `1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `1d`, or `1w`. These are the intervals Derive charts.
 - `candles` — how many candles to analyse. An integer of at least 2. The newest candles in the fetched window are kept. When Derive has fewer, that shorter series is used and the result says so.
 - `analysisType` — one analysis. The fifteen ids are listed below.
-- `mode` — `dry-run` (the default), `backtest`, or `live`.
+- `mode` — `dry-run` (the default), `backtest`, or `live`. A dry-run that opens or closes also opens the payoff of those orders. The result still lists the contracts and the prices the live call would send.
 - `buy-delta-days` — a whole number of at least 1. Both legs share the listed Derive expiry on UTC today plus this many days. A weekend or a holiday uses the next listed expiry, and the result says the date moved.
 - `sell-delta-days` — a whole number of at least 0, and lower than `buy-delta-days`. On the UTC day of entry plus this many days, the structure is closed when every leg can be closed at a favourable price. The next UTC day closes at the market, so the book is not held into later time decay.
 - `model` — `Black-Scholes` (the default), `Binomial`, or `Heston`. This is the fair-price engine on a stored snapshot. Heston fits only the selected expiry. A thin smile is skipped and is left as a refusal, so that run is not quietly repriced with Black-Scholes. `surface` replaces this engine for that run.
