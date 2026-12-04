@@ -19,7 +19,7 @@ The tool is `plugin_options_charts_show_options_chart`. The chat command is `/op
 - `venue` — `derive` or `rysk`. Default `derive`. Rysk draws only what that venue stored. Rysk quotes have no open interest, and they usually have no implied vol.
 - `structure` — payoff legs. `call`, `put`, `vertical`, `straddle`, `strangle`, `riskReversal`, `butterfly`, `ironCondor`, or `custom`. Default `call`.
 - `size` — multiplies every payoff leg. Default `1`.
-- `legs` — custom payoff text, such as `call 3000 1, put 2800 -1`. Used when `structure` is `custom`. Positive size is long. A strike with no stored mark uses premium 0.
+- `legs` — custom payoff text. Each leg is `call` or `put`, an optional `YYYYMMDD` expiry, a strike, and a size, such as `call 20261211 165 -1, call 20270115 190 1`. A leg without the date uses the selected expiry. Positive size is long. A strike with no stored mark uses premium 0. The figure window edits these legs in place.
 - `slice` — one expiry of the fitted surface, quoted points and the fitted curve. Omit it for the 3D surface.
 
 The first call uses the latest snapshot. A chart that is one expiry starts at the nearest expiry. Previous and Next move one frame and stop at the ends. They do not wrap. A figure button calls this same tool. Typing in an input does not.
@@ -30,7 +30,7 @@ Profit against spot at expiry. The premium is the stored mark. The spot axis run
 
 `call` is the at-the-money call. `put` is the at-the-money put. `vertical` is long that call and short the next higher call. `straddle` is the at-the-money call and put. `strangle` is the put below the money and the call above it. `riskReversal` is long that call and short that put. `butterfly` is long the lowest call, short two of the middle call, and long the highest call. `ironCondor` is long the lowest put, short the put below the money, short the call above the money, and long the highest call.
 
-`custom` reads `legs`. Each leg is `call` or `put`, a strike, and a size, separated by commas.
+`custom` reads `legs`. Each leg is `call` or `put`, an optional expiry date, a strike, and a size, separated by commas. `call 100 -1` uses the selected expiry. `call 20261211 165 -1` uses that expiry.
 
 Previous and Next step the snapshot. The structure, size, and legs stay as they are.
 
@@ -102,6 +102,12 @@ A custom spread, long the 3000 call and short the 2800 put:
 
 ```text
 /options-charts ETH payoff structure custom legs call 3000 1, put 2800 -1
+```
+
+Two expiries, each named with `YYYYMMDD`:
+
+```text
+/options-charts ETH payoff structure custom legs call 20261211 165 -1, call 20270115 190 1
 ```
 
 Quoted surface, then the fitted surface, then one fitted expiry:

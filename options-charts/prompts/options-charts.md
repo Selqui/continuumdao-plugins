@@ -16,7 +16,7 @@ Read the rest from the left. Leave a named argument off when its word is absent.
 - `derive` or `rysk` sets `venue`. If neither is present, use `derive`.
 - `structure` takes the next word. Pass it as `action.inputs.structure`. Absent, a payoff uses `call`.
 - `size` takes the next number. Pass it as `action.inputs.size`. Absent, a payoff uses 1.
-- `legs` takes the following words up to the next argument word. Pass them as `action.inputs.legs`. Used when `structure` is `custom`.
+- `legs` takes the following words up to the next argument word. Pass them as `action.inputs.legs`. Each leg is `call` or `put`, an optional `YYYYMMDD` expiry, a strike, and a size, such as `call 20261211 165 -1`. A leg without the date uses the selected expiry.
 - The word `slice` sets `action.inputs.view` to `slice`. Absent, a fitted surface opens in 3D.
 
 Leave `action` off when none of `structure`, `size`, `legs`, or `slice` is present. Leave `action.button` empty. The figure window sends later clicks.

@@ -14,7 +14,7 @@ The tool is `plugin_options_charts_show_options_chart`. Loading this skill puts 
 - `venue` is `derive` or `rysk`. The default is `derive`.
 - `structure` is the payoff. `call`, `put`, `vertical`, `straddle`, `strangle`, `riskReversal`, `butterfly`, `ironCondor`, or `custom`. The default is `call`.
 - `size` multiplies every payoff leg. The default is 1.
-- `legs` is the custom payoff text, such as `call 3000 1, put 2800 -1`. Used when `structure` is `custom`.
+- `legs` is the custom payoff text. Each leg is `call` or `put`, an optional `YYYYMMDD` expiry, a strike, and a size, such as `call 20261211 165 -1, call 20270115 190 1`. A leg without the date uses the selected expiry. The figure window can edit each leg and sends the edited text back.
 - `slice` opens one expiry of the fitted surface. Omit it for the 3D surface.
 
 Pass `structure`, `size`, `legs`, and `view` (`slice`) inside `action.inputs`. Omit `action` when those words are absent.
