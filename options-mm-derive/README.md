@@ -127,6 +127,7 @@ The result is `results`, one object per coin, in the order given. A failure befo
 - `outerResidual` — residual above which the hedge is a TWAP. Default is no outer band, so every hedge that trades is one post-only limit.
 - `message` — omit it, or include the word. On dry-run and live the plugin posts one note: the collateral, the quotes, and the hedge. The first KeyGen post opens a thread titled `options-mm-derive`. Later posts reply on that thread. The same text is sent to Telegram when a webhook is configured. Backtest does not post, even when the word is present. Omit `message` and nothing is posted.
 - `keygen` — KeyGen id. Omit it for the preferred KeyGen. Dry-run and live check that address. Live also reads its collateral. The note uses that KeyGen.
+- `tradingAccount` — Derive subaccount id. Live reads collateral, positions, and open orders from that account, and writes the same id on each order. Omit it and the pass uses the first subaccount, which is the empty fallback when a trading account also exists.
 - `perpLimitPrice` — public perpetual bid for a buy hedge, or ask for a sell hedge. The first live result omits `signatures` until this is set. Pass it with one underlying.
 
 ## Examples

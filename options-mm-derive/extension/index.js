@@ -1,3 +1,4 @@
+import { tradingSubaccount } from './account.js'
 import { composeSignatures } from './compose.js'
 import { decideUnderlying, payloadsFor, PAPER_COLLATERAL } from './decide.js'
 import { replayBook } from './backtest.js'
@@ -50,7 +51,7 @@ async function registrationFor(derive, keyGen) {
   return { pending: registrationPending(status, keyGen) }
 }
 
-async function readAccount(derive, wallet) {
+async function readAccount(derive, wallet, tradingAccount) {
   if (typeof derive.deriveFetchSubaccountsSummary !== 'function') {
     return { error: 'This node cannot read a Derive subaccount. Update the DeFi library.' }
   }
@@ -60,8 +61,9 @@ async function readAccount(derive, wallet) {
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) }
   }
-  const subaccountId = Array.isArray(subs && subs.subaccounts) ? subs.subaccounts[0] : null
-  if (!subaccountId) return { error: 'No Derive subaccount, so collateral cannot be read.' }
+  const chosen = tradingSubaccount(subs && subs.subaccounts, tradingAccount)
+  if (chosen.error) return chosen
+  const subaccountId = chosen.subaccountId
   try {
     const desk = await derive.deriveFetchAccountDeskSummary({ wallet, subaccountId })
     const free = finite(desk && desk.margin && desk.margin.freeOnEquity)
@@ -130,6 +132,7 @@ export default async function plugin(pi) {
       message: { type: 'boolean', description: 'When true, dry-run and live post one note on the KeyGen thread and send the same text to Telegram. Backtest does not post. Omit it and nothing is posted.' },
       keygen: { type: 'string', description: 'KeyGen id. Omit it for the preferred KeyGen.' },
       perpLimitPrice: { type: 'number', description: 'Public perpetual bid for a buy hedge, or ask for a sell hedge. Pass it on the second live call when the first result has no signatures.' },
+      tradingAccount: { type: 'number', description: 'Derive subaccount id the live pass reads and trades. Omit it and the pass uses the first subaccount, which is the empty fallback when a trading account also exists.' },
       positions: { type: 'array', description: 'Option and perp positions. Live uses these when the DeFi library does not return them.' },
       openOrders: { type: 'array', description: 'Resting orders for this underlying.' },
     },
@@ -159,6 +162,7 @@ export default async function plugin(pi) {
         positions: Array.isArray(args.positions) ? args.positions : [],
       }
       const messageOn = messageRequested(args.message)
+      const tradingAccount = finite(args.tradingAccount ?? args['trading-account'])
       const perpLimitPrice = finite(args.perpLimitPrice)
       if (perpLimitPrice != null && underlyings.length !== 1) {
         return { error: 'Pass perpLimitPrice with one underlying.' }
@@ -174,8 +178,8 @@ export default async function plugin(pi) {
           if (registration.error) return { error: registration.error }
           if (registration.pending) return registration.pending
           if (mode === 'live') {
-            const account = await readAccount(derive, keyGen.wallet)
-            if (account.error) return { decision: 'nothing', reason: account.error }
+            const account = await readAccount(derive, keyGen.wallet, tradingAccount)
+            if (account.error) return tradingAccount != null ? { error: account.error } : { decision: 'nothing', reason: account.error }
             collateral = account.collateral
             subaccountId = account.subaccountId
             const book = await liveBook(derive, keyGen.wallet, subaccountId)
@@ -227,9 +231,9 @@ export default async function plugin(pi) {
         }
         results.push({ ...decision, payloads, signed: false })
       }
-      const out = { mode, cadenceMinutes: 30, signatureCap: 10, results, ...(figure ? { figure } : {}) }
+      const out = { mode, cadenceMinutes: 30, signatureCap: 10, results, ...(subaccountId != null ? { subaccountId } : {}), ...(figure ? { figure } : {}) }
       if (messageOn && mode !== 'backtest') {
-        const note = await publishPassNote(pi, threadStatePath(), keyGen.wallet, keyGen.keyGenId, passNote(mode, collateral, results))
+        const note = await publishPassNote(pi, threadStatePath(), keyGen.wallet, keyGen.keyGenId, passNote(mode, collateral, results, subaccountId))
         return { ...out, ...note }
       }
       return out

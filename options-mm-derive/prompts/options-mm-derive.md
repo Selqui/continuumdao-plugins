@@ -1,6 +1,6 @@
 ---
 description: Quote listed Derive options and hedge with the perpetual.
-argument-hint: <underlyings> [dry-run|backtest|live] [message] [fullBook] [halfSpread <points>] [percent <share>] [quoteNames <count>] [minDelta <floor>] [maxDelta <cap>] [expiryStartDays <days>] [expiryDurationDays <days>] [minResidual <delta>] [outerResidual <delta>] [keygen <id>] [perpLimitPrice <price>]
+argument-hint: <underlyings> [dry-run|backtest|live] [message] [fullBook] [halfSpread <points>] [percent <share>] [quoteNames <count>] [minDelta <floor>] [maxDelta <cap>] [expiryStartDays <days>] [expiryDurationDays <days>] [minResidual <delta>] [outerResidual <delta>] [keygen <id>] [tradingAccount <id>] [perpLimitPrice <price>]
 ---
 
 Load the `options-mm-derive` skill, then call `plugin_options_mm_derive_options_mm_decision` once.
@@ -24,6 +24,7 @@ Read the rest from the left. Leave a named argument off when its word is absent.
 - `minResidual` takes the next number. Pass it as `minResidual`. Absent, the plugin uses 0.
 - `outerResidual` takes the next number. Pass it as `outerResidual`. Absent, there is no outer band.
 - `keygen` takes the next token, the KeyGen id. Pass it as `keygen`. Omit it for the preferred KeyGen.
+- `tradingAccount` takes the next number, the Derive subaccount id. Pass it as `tradingAccount`. Omit it and live uses the first subaccount.
 - `perpLimitPrice` takes the next number. Pass it as `perpLimitPrice`, with one underlying. Omit it on the first live call.
 
 On dry-run and live, follow the registration steps in the skill. Wait 1 minute after a login or a registration, then call the decision tool again. Do not stop for a person to sign. Do not open a second copy of the same signature.

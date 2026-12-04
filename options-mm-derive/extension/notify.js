@@ -55,8 +55,9 @@ function actionLine(action) {
   return `${verb} ${amount} ${name}${price}`.replace(/\s+/g, ' ').trim()
 }
 
-export function passNote(mode, collateral, results) {
+export function passNote(mode, collateral, results, subaccountId) {
   const lines = [PLUGIN_NAME, String(mode || 'dry-run'), `Collateral ${formatUsdc(collateral)} USDC`]
+  if (subaccountId != null && Number(subaccountId) > 0) lines.push(`Subaccount ${subaccountId}`)
   for (const row of results || []) {
     const name = row && row.currency ? row.currency : 'market'
     const model = row && row.model ? ` ${row.model}` : ''
