@@ -11,7 +11,7 @@ The tool is `plugin_options_charts_show_options_chart`. Loading this skill puts 
 
 - `underlying` is the currency, such as `ETH`. Required.
 - `chart` is `payoff`, `smile`, `smile3d`, `surface`, `surfaceFit`, `term`, `risk`, `oiStrike`, or `oiExpiry`. Required.
-- `venue` is `derive` or `rysk`. The default is `derive`.
+- `venue` is `derive` or `rysk`. Required. If it is missing, stop and ask. Do not assume Derive.
 - `structure` is the payoff. `call`, `put`, `vertical`, `straddle`, `strangle`, `riskReversal`, `butterfly`, `ironCondor`, or `custom`. The default is `call`.
 - `size` multiplies every payoff leg. The default is 1.
 - `legs` is the custom payoff text. Each leg is `call` or `put`, an optional `YYYYMMDD` expiry, a strike, and a size, such as `call 20261211 165 -1, call 20270115 190 1`. A leg without the date uses the selected expiry. The figure window can edit each leg and sends the edited text back.

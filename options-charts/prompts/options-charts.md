@@ -1,6 +1,6 @@
 ---
 description: Show a stored options chart in the figure window.
-argument-hint: <underlying> [payoff|smile|smile3d|surface|surfaceFit|term|risk|oiStrike|oiExpiry] [derive|rysk] [structure <name>] [size <n>] [legs <spec>] [slice]
+argument-hint: <underlying> [payoff|smile|smile3d|surface|surfaceFit|term|risk|oiStrike|oiExpiry] <derive|rysk> [structure <name>] [size <n>] [legs <spec>] [slice]
 ---
 
 Load the `options-charts` skill, then call `plugin_options_charts_show_options_chart` once.
@@ -13,7 +13,7 @@ The chart word is `payoff`, `smile`, `smile3d`, `surface`, `surfaceFit`, `term`,
 
 Read the rest from the left. Leave a named argument off when its word is absent.
 
-- `derive` or `rysk` sets `venue`. If neither is present, use `derive`.
+- `derive` or `rysk` sets `venue`. If neither is present, stop and ask. Do not assume Derive.
 - `structure` takes the next word. Pass it as `action.inputs.structure`. Absent, a payoff uses `call`.
 - `size` takes the next number. Pass it as `action.inputs.size`. Absent, a payoff uses 1.
 - `legs` takes the following words up to the next argument word. Pass them as `action.inputs.legs`. Each leg is `call` or `put`, an optional `YYYYMMDD` expiry, a strike, and a size, such as `call 20261211 165 -1`. A leg without the date uses the selected expiry.

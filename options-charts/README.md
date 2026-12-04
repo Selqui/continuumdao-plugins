@@ -9,14 +9,14 @@ The file is written by `options-data-storage`. This plugin only reads it. It doe
 The tool is `plugin_options_charts_show_options_chart`. The chat command is `/options-charts`. The grey text after it lists every argument. A required argument drops off once it is typed. An optional argument stays until its own word is typed.
 
 ```text
-/options-charts <underlying> [payoff|smile|smile3d|surface|surfaceFit|term|risk|oiStrike|oiExpiry] [derive|rysk] [structure <name>] [size <n>] [legs <spec>] [slice]
+/options-charts <underlying> [payoff|smile|smile3d|surface|surfaceFit|term|risk|oiStrike|oiExpiry] <derive|rysk> [structure <name>] [size <n>] [legs <spec>] [slice]
 ```
 
 ## Arguments
 
 - `underlying` — currency, such as `ETH` or `BTC`. Required. Stored in upper case.
 - `chart` — `payoff`, `smile`, `smile3d`, `surface`, `surfaceFit`, `term`, `risk`, `oiStrike`, or `oiExpiry`. Required.
-- `venue` — `derive` or `rysk`. Default `derive`. Rysk draws only what that venue stored. Rysk quotes have no open interest, and they usually have no implied vol.
+- `venue` — `derive` or `rysk`. Required. Rysk draws only what that venue stored. A Rysk quote has a premium and no implied vol, bid, ask, or open interest, so the vol and open-interest charts are empty. A payoff uses that premium.
 - `structure` — payoff legs. `call`, `put`, `vertical`, `straddle`, `strangle`, `riskReversal`, `butterfly`, `ironCondor`, or `custom`. Default `call`.
 - `size` — multiplies every payoff leg. Default `1`.
 - `legs` — custom payoff text. Each leg is `call` or `put`, an optional `YYYYMMDD` expiry, a strike, and a size, such as `call 20261211 165 -1, call 20270115 190 1`. A leg without the date uses the selected expiry. Positive size is long. A strike with no stored mark uses premium 0. The figure window edits these legs in place.
@@ -86,64 +86,64 @@ Previous and Next step the snapshot.
 
 ## Examples
 
-ETH smile on the latest Derive snapshot. After `ETH` the grey line still shows the chart names and the later arguments. After `smile` those chart names drop off:
+ETH smile on the latest Derive snapshot. After `ETH` the grey line still shows the chart names and the later arguments. After `smile` those chart names drop off. The venue is still required:
 
 ```text
-/options-charts ETH smile
+/options-charts ETH smile derive
 ```
 
 A straddle, two contracts:
 
 ```text
-/options-charts ETH payoff structure straddle size 2
+/options-charts ETH payoff derive structure straddle size 2
 ```
 
 A custom spread, long the 3000 call and short the 2800 put:
 
 ```text
-/options-charts ETH payoff structure custom legs call 3000 1, put 2800 -1
+/options-charts ETH payoff derive structure custom legs call 3000 1, put 2800 -1
 ```
 
 Two expiries, each named with `YYYYMMDD`:
 
 ```text
-/options-charts ETH payoff structure custom legs call 20261211 165 -1, call 20270115 190 1
+/options-charts ETH payoff derive structure custom legs call 20261211 165 -1, call 20270115 190 1
 ```
 
 Quoted surface, then the fitted surface, then one fitted expiry:
 
 ```text
-/options-charts ETH surface
+/options-charts ETH surface derive
 ```
 
 ```text
-/options-charts ETH surfaceFit
+/options-charts ETH surfaceFit derive
 ```
 
 ```text
-/options-charts ETH surfaceFit slice
+/options-charts ETH surfaceFit derive slice
 ```
 
 Smile history, term structure, 25-delta, and both open-interest charts:
 
 ```text
-/options-charts ETH smile3d
+/options-charts ETH smile3d derive
 ```
 
 ```text
-/options-charts ETH term
+/options-charts ETH term derive
 ```
 
 ```text
-/options-charts ETH risk
+/options-charts ETH risk derive
 ```
 
 ```text
-/options-charts ETH oiStrike
+/options-charts ETH oiStrike derive
 ```
 
 ```text
-/options-charts ETH oiExpiry
+/options-charts ETH oiExpiry derive
 ```
 
 BTC on Rysk, when those snapshots are in the file:

@@ -18,6 +18,13 @@ test('the tool is registered', async () => {
   assert.deepEqual(names, ['show_options_chart'])
 })
 
+test('show_options_chart requires a venue', async () => {
+  await assert.rejects(
+    () => showOptionsChart('/tmp', { chart: 'smile', underlying: 'ETH' }),
+    /venue must be derive or rysk/,
+  )
+})
+
 test('show_options_chart reads a snapshot and returns a figure', async () => {
   const root = await mkdtemp(join(tmpdir(), 'options-charts-'))
   try {
