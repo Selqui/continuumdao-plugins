@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { decideUnderlying, payloadsFor, chooseContracts } from '../extension/decide.js'
+import { shortOptionInitialMargin } from '../extension/margin.js'
 import { replayBook } from '../extension/backtest.js'
 import { registrationStep } from '../extension/register.js'
 
@@ -126,6 +127,48 @@ test('fullBook quotes every passing contract up to the signature cap', () => {
   assert.ok(names.size > 1)
   assert.ok(decision.actions.length <= 10)
   assert.ok(decision.deferred >= 0)
+})
+
+test('short option margin matches Derive standard margin', () => {
+  const calls = shortOptionInitialMargin({
+    type: 'call',
+    strike: 1800,
+    spot: 1900,
+    mark: 120,
+    amount: 3,
+    currency: 'ETH',
+  })
+  assert.equal(calls, 1215)
+  const otmPut = shortOptionInitialMargin({
+    type: 'put',
+    strike: 1000,
+    spot: 1900,
+    mark: 1,
+    amount: 1,
+    currency: 'ETH',
+  })
+  assert.equal(otmPut, 131)
+})
+
+test('insufficient free collateral places no option orders and keeps the hedge', () => {
+  const rows = chain()
+  const name = rows.find((row) => row.optionType === 'C').instrumentName
+  const decision = decideUnderlying(rows, {
+    now: NOW,
+    currency: 'ETH',
+    halfSpread: 0.5,
+    errorCap: 0.05,
+    amountStep: 0.01,
+    percent: 100,
+    collateral: 100,
+    positions: [{ instrumentName: name, amount: 2 }],
+    openOrders: [{ instrumentName: 'ETH-80-130-C', side: 'buy', limitPrice: 1, orderId: 'old' }],
+    perpStep: '0.001',
+  })
+  assert.match(decision.quoteSkipped, /no option orders/)
+  assert.equal(decision.actions.some((row) => row.kind === 'place' || row.kind === 'replace'), false)
+  assert.equal(decision.actions[0].kind, 'hedge')
+  assert.equal(decision.actions.some((row) => row.kind === 'cancel'), true)
 })
 
 test('the quoted contract is the cheapest name on the nearest expiry', () => {

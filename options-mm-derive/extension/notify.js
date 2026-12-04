@@ -63,7 +63,8 @@ export function passNote(mode, collateral, results) {
     lines.push(`${name}${model}`)
     const actions = Array.isArray(row && row.actions) ? row.actions : []
     const quotes = actions.filter((action) => action && action.kind !== 'hedge')
-    if (!quotes.length) lines.push('No new quotes.')
+    if (row && row.quoteSkipped) lines.push(row.quoteSkipped)
+    else if (!quotes.length) lines.push('No new quotes.')
     for (const action of actions) {
       const line = actionLine(action)
       if (line) lines.push(line)

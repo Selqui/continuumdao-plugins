@@ -1,4 +1,5 @@
 import { readDeriveTicker, fitMarket, quoteOrders, perpHedge, selectActions } from '@continuumdao/quantlib'
+import { shortOptionInitialMargin } from './margin.js'
 
 export const SIGNATURE_CAP = 10
 export const PAPER_COLLATERAL = 1000
@@ -96,10 +97,48 @@ export function chooseContracts(contracts, count, options = {}) {
  * fullBook quotes every passing contract, up to ten signatures.
  * A resting order inside the half-spread is left in place.
  */
+function optionOrder(action) {
+  const name = String(action.instrumentName || '').toUpperCase()
+  return (action.kind === 'place' || action.kind === 'replace') && !name.endsWith('-PERP')
+}
+
+/** Initial margin of every short option this pass would leave working. */
+function shortMarginForQuotes(actions, contracts, tickers, currency) {
+  const byName = new Map((contracts ?? []).map((row) => [String(row.instrumentName || '').toUpperCase(), row]))
+  const spotOf = new Map()
+  const markOf = new Map()
+  for (const row of tickers ?? []) {
+    const key = String(row.instrumentName || '').toUpperCase()
+    if (!key) continue
+    if (row.index > 0) spotOf.set(key, row.index)
+    if (row.mark != null && row.mark >= 0) markOf.set(key, row.mark)
+  }
+  let required = 0
+  for (const action of actions ?? []) {
+    if ((action.kind !== 'place' && action.kind !== 'replace') || action.side !== 'sell') continue
+    const name = String(action.instrumentName || '').toUpperCase()
+    if (name.endsWith('-PERP')) continue
+    const contract = byName.get(name)
+    if (!contract) return Infinity
+    const spot = spotOf.get(name) ?? contract.forward
+    const mark = markOf.has(name) ? markOf.get(name) : contract.fair
+    required += shortOptionInitialMargin({
+      type: contract.type,
+      strike: contract.strike,
+      spot,
+      mark,
+      amount: action.amount,
+      currency,
+    })
+  }
+  return required
+}
+
 export function decideUnderlying(rows, options = {}) {
   const now = options.now ?? Math.floor(Date.now() / 1000)
   const currency = String(options.currency || '').toUpperCase()
-  const fitted = fitMarket(tickersFrom(rows, now), {
+  const tickers = tickersFrom(rows, now)
+  const fitted = fitMarket(tickers, {
     now,
     errorCap: options.errorCap ?? 0.02,
     expiryStartDays: options.expiryStartDays ?? EXPIRY_START_DAYS,
@@ -144,6 +183,12 @@ export function decideUnderlying(rows, options = {}) {
     algoNumSlices: hedge.algoNumSlices,
   }] : []
   const selected = selectActions([...hedgeActions, ...orders], options.signatureCap ?? SIGNATURE_CAP)
+  const collateral = options.collateral ?? PAPER_COLLATERAL
+  const required = shortMarginForQuotes(selected.actions, fitted.contracts, tickers, currency)
+  const quoteSkipped = required > collateral
+    ? 'Free collateral cannot cover the short option margin, so no option orders are placed.'
+    : null
+  const actions = quoteSkipped ? selected.actions.filter((action) => !optionOrder(action)) : selected.actions
   return {
     currency,
     model: fitted.model,
@@ -162,8 +207,9 @@ export function decideUnderlying(rows, options = {}) {
       volga: row.volga,
     })),
     hedge,
-    actions: selected.actions,
+    actions,
     deferred: selected.deferred,
+    ...(quoteSkipped ? { quoteSkipped } : {}),
   }
 }
 

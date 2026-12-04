@@ -41,6 +41,18 @@ test('a quote pass lists both sides and the hedge', () => {
   assert.match(text, /sell 0\.51 BTC-20261203-57000-P @ 98\.92/)
 })
 
+test('a skipped quote names the collateral limit', () => {
+  const text = passNote('live', 20, [{
+    currency: 'ETH',
+    model: 'svi',
+    quoteSkipped: 'Free collateral cannot cover the short option margin, so no option orders are placed.',
+    actions: [{ kind: 'hedge', side: 'buy', amount: 0.1, instrumentName: 'ETH-PERP' }],
+  }])
+  assert.match(text, /no option orders are placed/)
+  assert.match(text, /Hedge buy 0\.1 ETH-PERP/)
+  assert.doesNotMatch(text, /No new quotes/)
+})
+
 test('the note is posted to KeyGen and Telegram once', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'mm-note-'))
   const file = join(dir, '.position-state.json')

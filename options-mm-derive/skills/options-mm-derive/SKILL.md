@@ -22,7 +22,7 @@ The default schedule is a cron every 30 minutes. Do not run it as a resident loo
 - `minResidual` is the perpetual dead-band. `outerResidual` is the size above which the hedge is a TWAP.
 - `message` posts one note on dry-run and live. Omit it and nothing is posted. Backtest does not post. The note names the collateral, the quotes, and the hedge. The first KeyGen post opens a thread titled `options-mm-derive`. Later posts reply on that thread. The same text goes to Telegram when that webhook is configured. Do not call `send_keygen_message` or `send_telegram_message`. Quote `messages`. If `telegramSent` is true, say the same text went to Telegram. If `keyGenError` or `telegramError` is set, quote it. The decision still stands.
 - `keygen` is optional. Omit it for the preferred KeyGen.
-- Live reads positions and open orders for the KeyGen subaccount. A resting quote whose new limit is within the half-spread is not signed again.
+- Live reads positions and open orders for the KeyGen subaccount. A resting quote whose new limit is within the half-spread is not signed again. Free collateral is the subaccount value after the margin already in use, including a perpetual. When the new short quotes need more initial margin than that free collateral, the pass places no option orders. The result field is `quoteSkipped`. A perpetual hedge can still be sent. Say that sentence when it is present.
 
 ## Registration
 
