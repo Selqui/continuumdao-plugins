@@ -421,7 +421,6 @@ function quoteReason(row, target, index, maxNames, movedExpiry) {
   return `Absolute delta ${priceText(delta)} is the next name that can bid and offer.`
 }
 
-const SKIP_LINES = 8
 const SIGNATURE_USD = 0.1
 const MINUTES_PER_DAY = 24 * 60
 const MINUTES_PER_YEAR = 365.25 * MINUTES_PER_DAY
@@ -501,9 +500,14 @@ export function quoteOrders(contracts, options = {}) {
   const pending = []
   const skipped = []
   const skipReason = new Map()
-  const noteSkip = (row, reason) => {
+  const noteSkip = (row, reason, score) => {
     skipReason.set(row.instrumentName, reason)
-    skipped.push({ instrumentName: row.instrumentName, expiry: row.expiry, reason })
+    skipped.push({
+      instrumentName: row.instrumentName,
+      expiry: row.expiry,
+      reason,
+      score: Number.isFinite(score) ? score : null,
+    })
   }
   for (const row of contracts ?? []) {
     if (shares != null && priced.length >= shares) break
@@ -533,7 +537,7 @@ export function quoteOrders(contracts, options = {}) {
     const amount = floorStep((budget / shares) / row.fair, step)
     const score = profitScore({ ...prepared, amount }, { passMinutes })
     if (!(amount > 0) || !(score.value > 0)) {
-      noteSkip(row, score.reason)
+      noteSkip(row, score.reason, score.value)
       continue
     }
     priced.push({
@@ -549,7 +553,7 @@ export function quoteOrders(contracts, options = {}) {
       const amount = floorStep(each / row.fair, step)
       const score = profitScore({ ...row, amount }, { passMinutes })
       if (!(amount > 0) || !(score.value > 0)) {
-        noteSkip(row, score.reason)
+        noteSkip(row, score.reason, score.value)
         continue
       }
       priced.push({
@@ -575,14 +579,24 @@ export function quoteOrders(contracts, options = {}) {
     orders.push({ ...shared, side: 'buy', limitPrice: row.bid, quoteReason: row.quoteReason, tradeScore: row.score.reason })
     orders.push({ ...shared, side: 'sell', limitPrice: row.ask, tradeScore: row.score.reason })
   }
-  const skipLines = skipped.map((item) => `Skipped ${item.instrumentName}. ${item.reason}`)
-  const listed = skipLines.length <= SKIP_LINES
-    ? skipLines
-    : [...skipLines.slice(0, SKIP_LINES), `${skipLines.length - SKIP_LINES} more strikes could not bid and offer.`]
   const actions = diffOrders(orders, options.openOrders ?? [], halfSpread, skipReason)
-  actions.skipped = listed
+  actions.skipped = skipNotes(skipped)
   actions.kept = actions.keptNotes || []
   return actions
+}
+
+function skipNotes(skipped) {
+  if (!skipped.length) return []
+  const best = skipped.reduce((lead, item) => {
+    const leadScore = Number.isFinite(lead.score) ? lead.score : Number.NEGATIVE_INFINITY
+    const itemScore = Number.isFinite(item.score) ? item.score : Number.NEGATIVE_INFINITY
+    return itemScore > leadScore ? item : lead
+  })
+  const lines = [`Skipped ${best.instrumentName}. ${best.reason}`]
+  const rest = skipped.length - 1
+  if (rest === 1) lines.push('1 other strike was skipped.')
+  else if (rest > 1) lines.push(`${rest} other strikes were skipped.`)
+  return lines
 }
 
 function restsBehind(order, restingPrice) {
