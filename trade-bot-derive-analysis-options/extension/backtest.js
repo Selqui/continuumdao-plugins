@@ -399,11 +399,17 @@ export async function walkBacktest(input) {
   }
 }
 
+function strikeAnchor(input) {
+  const entry = input.route && num(input.route.entry)
+  return entry != null && entry > 0 ? entry : input.spot
+}
+
 function tryOpen(input) {
   const expiryPick = selectExpiry(input.snapshot.tickers || [], input.nowSec, input.buyDeltaDays)
   if (!expiryPick) return { error: 'No listed expiry on or after the buy date.' }
+  const anchor = strikeAnchor(input)
   const strikeTarget = input.route && input.route.target != null
-    ? optionTargetPrice(input.spot, input.route.target, input.targetRangePercent)
+    ? optionTargetPrice(anchor, input.route.target, input.targetRangePercent)
     : null
   const selectRoute = (structure) => ({
     ...input.route,
@@ -430,7 +436,7 @@ function tryOpen(input) {
     const priced = priceSurfaceChain(input.snapshot, input.nowSec, expiryPick.expiry, { buyDeltaDays: input.buyDeltaDays })
     if (priced.error) return { error: priced.error }
     const attemptSurface = (structure) => {
-      const picked = selectSurfaceLegs(selectRoute(structure), priced.rows, input.spot, { competition: input.competition })
+      const picked = selectSurfaceLegs(selectRoute(structure), priced.rows, anchor, { competition: input.competition })
       if (picked.error) return picked
       const sized = sizeContracts({
         structure,
@@ -461,7 +467,7 @@ function tryOpen(input) {
     })
     : priced.rows
   const attempt = (structure) => {
-    const picked = selectLegs(selectRoute(structure), chain, input.spot)
+    const picked = selectLegs(selectRoute(structure), chain, anchor)
     if (picked.error) return picked
     const pricedLegs = legsArePriced(picked.legs)
     if (!pricedLegs.ok) return { error: pricedLegs.reason }

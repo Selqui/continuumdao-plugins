@@ -154,9 +154,28 @@ function directionalLevels(idea, analysis) {
   const setup = analysis && analysis.chartPatternTradeSetup
   const target = levelPrice(idea && idea.target) ?? num(setup && setup.targetPrice)
   const invalidation = levelPrice(idea && idea.invalidation) ?? num(setup && setup.invalidationPrice)
+  const entry = levelPrice(idea && idea.entry) ?? num(setup && setup.entryPrice)
   const ideaSide = idea && idea.status === 'clear' && (idea.side === 'long' || idea.side === 'short') ? idea.side : null
   const setupSide = setup && setup.status === 'clear' && (setup.side === 'long' || setup.side === 'short') ? setup.side : null
-  return { target, invalidation, side: ideaSide || setupSide }
+  return { target, invalidation, entry, side: ideaSide || setupSide }
+}
+
+/** Keep a stop or target only when it sits on the protective side of the entry. */
+function protectiveLevels(side, entry, target, invalidation) {
+  if (!(entry > 0)) return { target, invalidation }
+  if (side === 'long') {
+    return {
+      invalidation: invalidation != null && invalidation < entry ? invalidation : null,
+      target: target != null && target > entry ? target : null,
+    }
+  }
+  if (side === 'short') {
+    return {
+      invalidation: invalidation != null && invalidation > entry ? invalidation : null,
+      target: target != null && target < entry ? target : null,
+    }
+  }
+  return { target: null, invalidation: null }
 }
 
 /** Analyzer phase. Absent when the setup does not say inside or breakout. */
@@ -172,17 +191,17 @@ function directionalRoute({ analysisType, analysis, idea, phase }) {
   const patternName = analysisType === 'chart_patterns' ? (pattern.name || pattern.id || null) : null
   const levels = directionalLevels(idea, analysis)
   if (!levels.side) return { skip: true, phase, reason: 'No clear trade idea.', pattern: patternName }
-  if (levels.target == null && levels.invalidation == null) {
-    return { skip: true, phase, reason: 'The analysis did not produce an invalidation price or a target price.', pattern: patternName }
-  }
-  if (levels.target == null) return { skip: true, phase, reason: 'The analysis did not produce a target price.', pattern: patternName }
-  if (levels.invalidation == null) return { skip: true, phase, reason: 'The analysis did not produce an invalidation price.', pattern: patternName }
+  const kept = protectiveLevels(levels.side, levels.entry, levels.target, levels.invalidation)
+  const vertical = kept.target != null
   return {
-    structure: levels.side === 'long' ? 'bull-call' : 'bear-put',
+    structure: vertical
+      ? (levels.side === 'long' ? 'bull-call' : 'bear-put')
+      : (levels.side === 'long' ? 'long-call' : 'long-put'),
     side: levels.side,
     pattern: patternName,
-    target: levels.target,
-    invalidation: levels.invalidation,
+    entry: levels.entry,
+    target: kept.target,
+    invalidation: kept.invalidation,
     rangeLow: null,
     rangeHigh: null,
     phase,
@@ -347,6 +366,20 @@ export function selectLegs(route, chain, spot) {
   const expiry = route.expiry
   const calls = strikesOf(chain, expiry, 'call')
   const puts = strikesOf(chain, expiry, 'put')
+  if (route.structure === 'long-call') {
+    const strike = nearestAbove(calls, spot)
+    if (strike == null) return { error: 'No call above spot.' }
+    const bought = legFrom(chain, expiry, 'call', strike, 'buy')
+    if (!bought) return { error: 'The long call is not listed.' }
+    return { legs: [bought] }
+  }
+  if (route.structure === 'long-put') {
+    const strike = nearestBelow(puts, spot)
+    if (strike == null) return { error: 'No put below spot.' }
+    const bought = legFrom(chain, expiry, 'put', strike, 'buy')
+    if (!bought) return { error: 'The long put is not listed.' }
+    return { legs: [bought] }
+  }
   if (route.structure === 'bull-call') {
     const longStrike = nearestAbove(calls, spot)
     if (longStrike == null) return { error: 'No call above spot.' }
@@ -466,6 +499,28 @@ export function selectSurfaceLegs(route, chain, spot, options = {}) {
     }
     if (!best) return { error: `No ${route.structure} in the delta band is priced at or better than fair.` }
     return { legs: best.legs }
+  }
+  if (route.structure === 'long-call') {
+    const built = []
+    for (const strike of calls.filter((row) => row > spot)) {
+      const leg = legFrom(chain, expiry, 'call', strike, 'buy')
+      if (!leg) continue
+      const { debit } = netCash([leg])
+      if (!(debit > 0)) continue
+      built.push({ legs: [leg], width: 1, score: -Math.abs(strike - spot) })
+    }
+    return accept(built, 'No call above spot.')
+  }
+  if (route.structure === 'long-put') {
+    const built = []
+    for (const strike of puts.filter((row) => row < spot)) {
+      const leg = legFrom(chain, expiry, 'put', strike, 'buy')
+      if (!leg) continue
+      const { debit } = netCash([leg])
+      if (!(debit > 0)) continue
+      built.push({ legs: [leg], width: 1, score: -Math.abs(strike - spot) })
+    }
+    return accept(built, 'No put below spot.')
   }
   if (route.structure === 'bull-call') {
     const built = []

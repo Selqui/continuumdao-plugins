@@ -32,11 +32,13 @@ Interactive chart analysis stays available. A later message that asks for a char
 
 | Situation | Result |
 |---|---|
-| No open perpetual, and a clear idea, and momentum confirms when it is on, and candlestick confirms when it is on | unsigned payload that opens |
+| No open perpetual, and a clear idea, and momentum confirms when it is on, and candlestick confirms when it is on | unsigned GTC limit that opens at the idea entry |
 | Open perpetual in the opposite direction | unsigned payload that closes |
 | Open perpetual, and the previous close has reached a stop, trail, add, or remove level | unsigned `update-stop`, `add`, or `remove`. A trail returns `update-stop` again when the close moves it tighter. Several due rules return `decision` `manage` and `actions` in that order |
 | Open perpetual already in that direction, and no rule is due | do nothing |
 | No clear idea, or momentum or candlestick is on and does not confirm an open | do nothing |
+
+An open is a GTC limit at the trade idea's entry. `limitPxHuman` is that entry. Pass it to `ctm_hyperliquid_build_limit_order_multisign` with the returned `isBuy`, `tif` `gtc`, and `szHuman`. `stopLossTriggerPxHuman` is the idea's invalidation and `takeProfitTriggerPxHuman` is the idea's target. Pass each price the result includes, and omit a price that is absent. A candlestick idea often has an invalidation and no target. Do not replace the entry with the mark or the last close. An idea with no entry price returns an error and no order.
 
 An opposite clear idea closes the position and does not also move the stop or change the size. When `actions` has more than one entry, sign them in order and wait until each request is broadcast before the next. The plugin still does not sign.
 

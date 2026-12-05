@@ -90,22 +90,54 @@ test('bear put sells a lower strike than the long put', () => {
   assert.deepEqual(picked.legs.map((leg) => leg.strike), [95, 90])
 })
 
-test('a missing target does nothing and a non-chart type never builds a condor', () => {
+test('a missing target is a long call and a non-chart type never builds a condor', () => {
   const missing = routeStructure({
-    analysisType: 'supertrend',
+    analysisType: 'candlestick_patterns',
     analysis: {},
-    idea: { status: 'clear', side: 'long', invalidation: { price: 90 } },
+    idea: { status: 'clear', side: 'long', entry: { price: 100 }, invalidation: { price: 90 } },
     spot: 100,
   })
-  assert.equal(missing.skip, true)
-  assert.match(missing.reason, /target/)
+  assert.equal(missing.structure, 'long-call')
+  assert.equal(missing.entry, 100)
+  assert.equal(missing.invalidation, 90)
+  assert.equal(missing.target, null)
   const trend = routeStructure({
     analysisType: 'supertrend',
     analysis: { patternName: 'channel' },
-    idea: { status: 'clear', side: 'long', target: { price: 120 }, invalidation: { price: 90 } },
-    spot: 100,
+    idea: { status: 'clear', side: 'long', entry: { price: 100 }, target: { price: 120 }, invalidation: { price: 90 } },
+    spot: 108,
   })
   assert.equal(trend.structure, 'bull-call')
+  assert.equal(trend.entry, 100)
+})
+
+test('the long strike uses the idea entry and a target on the wrong side is left off', () => {
+  const route = routeStructure({
+    analysisType: 'chart_patterns',
+    analysis: {},
+    idea: { status: 'clear', side: 'long', entry: { price: 99 }, target: { price: 80 }, invalidation: { price: 90 } },
+    spot: 110,
+  })
+  assert.equal(route.structure, 'long-call')
+  assert.equal(route.target, null)
+  assert.equal(route.invalidation, 90)
+  const picked = selectLegs({ structure: 'long-call', expiry, entry: 99 }, chain(), 99)
+  assert.deepEqual(picked.legs.map((leg) => [leg.action, leg.type, leg.strike]), [['buy', 'call', 100]])
+  const opened = tryOpen({
+    route: { structure: 'bull-call', side: 'long', entry: 99, target: 120, invalidation: 90 },
+    snapshot: { ts: now, tickers: chain() },
+    pricedRows: chain(),
+    spot: 110,
+    nowSec: now,
+    model: 'black-scholes',
+    percent: 50,
+    collateral: 1000,
+    underlying: 'ETH',
+    buyDeltaDays: 10,
+  })
+  assert.deepEqual(opened.legs.map((leg) => leg.strike), [100, 120])
+  assert.equal(opened.optionTarget, 120)
+  assert.equal(opened.entry, 99)
 })
 
 test('chart channel and symmetrical triangle route to condor and straddle', () => {

@@ -1,6 +1,6 @@
 # trade-bot-derive-analysis-options
 
-Decides Derive option spreads from one or more market names, a candle window, and one technical analysis. The underlyings run one after another, in the order written. A clear long or short idea that also has an invalidation price and a target price becomes a bull call or a bear put. When the analysis is `chart_patterns`, a channel can become an iron condor, and a symmetrical triangle can become a long straddle or a long strangle. A breakout of that pattern closes the inside spread and opens the new one. Each underlying can hold one open entry for each chart pattern.
+Decides Derive option spreads from one or more market names, a candle window, and one technical analysis. The underlyings run one after another, in the order written. A clear long or short idea opens at the idea entry. A target becomes a bull call or a bear put. An idea with no target becomes a long call or a long put. When the analysis is `chart_patterns`, a channel can become an iron condor, and a symmetrical triangle can become a long straddle or a long strangle. A breakout of that pattern closes the inside spread and opens the new one. Each underlying can hold one open entry for each chart pattern.
 
 Dry-run and backtest use a paper balance of 1000 USDC. Live reads the Derive collateral on the selected KeyGen and returns an unsigned order for each leg. The plugin does not sign those orders.
 
@@ -24,19 +24,20 @@ flowchart TD
   analysis --> chart{chart_patterns}
   chart -->|channel or range, spot inside| condor[Iron condor]
   chart -->|symmetrical triangle| straddle[Long straddle else strangle]
-  chart -->|breakout or other pattern| levels[Side, invalidation, and target]
+  chart -->|breakout or other pattern| levels[Side, entry, and any stop or target]
   analysis -->|any other analysis type| levels
-  levels -->|both prices present| vertical[Bull call or bear put]
-  levels -->|either price missing| skip[Do not trade]
+  levels -->|target present| vertical[Bull call or bear put]
+  levels -->|no target| single[Long call or long put]
   vertical --> price[Fair price and richness]
+  single --> price
   condor --> price
   straddle --> price
   price --> budget{Collateral covers one contract}
-  budget -->|no| skip
+  budget -->|no| skip[Do not trade]
   budget -->|yes| order[Unsigned legs or paper fill]
 ```
 
-The plugin loads the Derive index candles for each named market, in order, runs the one analysis over that window, and turns the result into a Trade Idea. Only `chart_patterns` can leave the vertical path. A channel, range, or rectangle with spot strictly inside the bounds is an iron condor. A symmetrical triangle is a long straddle, and a strangle when that straddle is refused. A breakout, from the setup phase or from spot leaving the channel, closes that inside spread and becomes a bull call or a bear put when it has a side and both prices. Every other pattern, and every other analysis type, needs a side plus both prices. A missing invalidation or a missing target is named in the result, and nothing new is opened. The inside spread is still closed when the breakout is clear.
+The plugin loads the Derive index candles for each named market, in order, runs the one analysis over that window, and turns the result into a Trade Idea. Only `chart_patterns` can leave the directional path. A channel, range, or rectangle with spot strictly inside the bounds is an iron condor. A symmetrical triangle is a long straddle, and a strangle when that straddle is refused. A breakout, from the setup phase or from spot leaving the channel, closes that inside spread and opens the directional structure. A clear side opens at the trade idea entry. A target is a bull call or a bear put. An idea with no target is a long call or a long put. A candlestick idea often has an invalidation and no target. A price on the wrong side of the entry is left off. The inside spread is still closed when the breakout is clear.
 
 The chosen legs are then priced. A buy is taken when the ask is at or below fair. A sell is taken when the bid is at or above fair. A rich call refuses the whole structure. Size is a percent of collateral. Fewer than one contract means the run does nothing.
 
@@ -81,15 +82,17 @@ The analysis periods and the chart-pattern confidence come from `trade-desk.yaml
 | `momentum` | Momentum side |
 | `candlestick_patterns` | Candlestick patterns |
 
-`chart_patterns` is the only id that can open an iron condor, a long straddle, or a long strangle. The others open a bull call or a bear put when they produce a side, an invalidation, and a target.
+`chart_patterns` is the only id that can open an iron condor, a long straddle, or a long strangle. The others open at the idea entry: a bull call or a bear put when the idea has a target, and a long call or a long put when it does not.
 
 ## Structures
 
 Every leg of one structure uses the same expiry.
 
-A **bull call** buys the nearest listed call above spot and sells the listed call nearest the option price. That price is `target-range-percent` of the way from the entry to the analysis target. At the default of 100 it is the target. The short strike is strictly above the long strike. When that price lands on the long strike, the short leg steps to the next listed call above it.
+A **bull call** buys the nearest listed call above the idea entry and sells the listed call nearest the option price. That price is `target-range-percent` of the way from the entry to the analysis target. At the default of 100 it is the target. The short strike is strictly above the long strike. When that price lands on the long strike, the short leg steps to the next listed call above it. When the idea has no entry, the latest close is that price.
 
-A **bear put** buys the nearest listed put below spot and sells the listed put nearest the same option price. The short strike is strictly below the long strike. When that price lands on the long strike, the short leg steps to the next listed put below it.
+A **bear put** buys the nearest listed put below the idea entry and sells the listed put nearest the same option price. The short strike is strictly below the long strike. When that price lands on the long strike, the short leg steps to the next listed put below it.
+
+A **long call** is the long idea with no target. It buys the nearest listed call above the idea entry. A **long put** is the short idea with no target. It buys the nearest listed put below the idea entry. The sell day still closes them. An invalidation closes them when the idea has one.
 
 The invalidation is an exit on the underlying, not a strike. A later run closes the spread at the market when spot trades through the invalidation. A touch of the `target-range-percent` price closes the same way. At the default of 100 that price is the analysis target.
 

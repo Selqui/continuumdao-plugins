@@ -40,9 +40,11 @@ A result that has `results` is the analysis. Report it. The login key is registe
 
 ## Decision
 
-A bull call or a bear put needs a clear side and both an invalidation price and a target price. If either price is missing, the result names it and does nothing. That gate applies to every analysis type.
+A clear long or short idea opens at the trade idea's entry. The long strike is the nearest listed strike beyond that entry. When the idea has no entry, that price is the latest close. The idea's invalidation is the stop, and its target is the target. Each is used when the idea has it, and a price on the wrong side of the entry is left off. A candlestick idea often has an invalidation and no target.
 
-An iron condor, a long straddle, or a long strangle is used only when `analysisType` is `chart_patterns`. A channel with spot inside it is an iron condor. A symmetrical triangle is a long straddle, or a strangle when that straddle is refused. A breakout closes that inside spread, then a bull call or a bear put is opened when both prices are present.
+A target makes a bull call or a bear put. The short strike is `targetRangePercent` of the way from the entry to that target. An idea with no target is a long call or a long put at the entry, and the sell day is still the close. An invalidation closes the structure when spot trades through it. A missing invalidation leaves that exit off.
+
+An iron condor, a long straddle, or a long strangle is used only when `analysisType` is `chart_patterns`. A channel with spot inside it is an iron condor. A symmetrical triangle is a long straddle, or a strangle when that straddle is refused. A breakout closes that inside spread, then opens the directional structure for the new idea.
 
 A bull call, a bear put, an iron condor, and a strangle each use a different strike on every leg. A long straddle buys the call and the put at one strike.
 

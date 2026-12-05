@@ -852,24 +852,52 @@ function confirms(idea, side) {
   return isClearSide(idea) && idea.side === side
 }
 
-function orderPayload(action, coin, side, limitPx, size, szDecimals) {
+function orderPayload(action, coin, side, limitPx, size, szDecimals, levels) {
   const limitPxHuman = roundTo(limitPx, 6)
   const szHuman = roundTo(size, szDecimals)
-  return {
-    payload: {
-      kind: 'hyperliquid-perp',
-      action,
-      coin,
-      side,
-      limitPxHuman,
-      szHuman,
-      reduceOnly: action === 'close',
-    },
+  const body = {
+    kind: 'hyperliquid-perp',
+    action,
     coin,
     side,
     limitPxHuman,
     szHuman,
+    reduceOnly: action === 'close',
   }
+  const extra = {}
+  if (action === 'open') {
+    body.tool = 'ctm_hyperliquid_build_limit_order_multisign'
+    body.isBuy = side === 'long'
+    body.tif = 'gtc'
+    const stop = levels && levels.invalidation
+    const target = levels && levels.target
+    if (stop != null) body.stopLossTriggerPxHuman = roundTo(stop, 6)
+    if (target != null) body.takeProfitTriggerPxHuman = roundTo(target, 6)
+    extra.tool = body.tool
+    extra.isBuy = body.isBuy
+    extra.tif = body.tif
+    if (body.stopLossTriggerPxHuman) extra.stopLossTriggerPxHuman = body.stopLossTriggerPxHuman
+    if (body.takeProfitTriggerPxHuman) extra.takeProfitTriggerPxHuman = body.takeProfitTriggerPxHuman
+  }
+  return {
+    payload: body,
+    coin,
+    side,
+    limitPxHuman,
+    szHuman,
+    ...extra,
+  }
+}
+
+// The limit is the idea entry. A stop or target is included only when that
+// level sits on the protective side of the entry. Candlestick ideas often
+// have an invalidation and no target.
+export function openOrderFromIdea(coin, idea, size, szDecimals) {
+  const side = idea && idea.side
+  const entry = ideaEntryPrice(idea)
+  if (side !== 'long' && side !== 'short') return null
+  if (!(entry > 0)) return null
+  return orderPayload('open', coin, side, entry, size, szDecimals, protectiveLevels(side, entry, idea))
 }
 
 function userFolderFromEntrypoint(entrypointUrl) {
@@ -892,7 +920,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price. Returns an unsigned open, close, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price. Returns an unsigned open, close, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -1041,9 +1069,8 @@ export default async function plugin(pi) {
       if (decision.error) return finish({ error: decision.error })
       const rows = candleRows(candles)
       const last = rows.at(-1)
-      const price = decision.idea && decision.idea.entry && decision.idea.entry.price
-        ? decision.idea.entry.price
-        : last && last.close
+      const entry = ideaEntryPrice(decision.idea)
+      const lastClose = last && last.close
       let liveDecision = decision.decision
       let liveReason = decision.reason
       let payload = {}
@@ -1070,19 +1097,29 @@ export default async function plugin(pi) {
           actions: managed.actions,
           ...(managed.actions.length === 1 ? managed.actions[0] : {}),
         }
-      } else if ((decision.decision === 'open' || decision.decision === 'close') && price) {
+      } else if (decision.decision === 'open' || decision.decision === 'close') {
         const collateral = mode === 'live' ? leverageRead.accountValue : book.paperUsdc
         const notional = tradableNotional(collateral, percent, leverageRead.leverage)
-        if (mode === 'live' && decision.decision === 'open' && !(collateral > 0)) {
-          return finish({ error: 'The KeyGen perp account has no collateral for this order.' })
+        if (decision.decision === 'open') {
+          if (!(entry > 0)) return finish({ error: 'The trade idea has no entry price.' })
+          if (mode === 'live' && !(collateral > 0)) {
+            return finish({ error: 'The KeyGen perp account has no collateral for this order.' })
+          }
+          if (mode === 'live' && notional / leverageRead.leverage > collateral) {
+            return finish({ error: 'The KeyGen perp collateral is below the sized order.' })
+          }
+          payload = openOrderFromIdea(market, decision.idea, notional / entry, resolved.szDecimals)
+        } else if (lastClose > 0 || entry > 0) {
+          const closePx = lastClose > 0 ? lastClose : entry
+          payload = orderPayload(
+            'close',
+            market,
+            decision.side,
+            closePx,
+            book.positionSize || 0,
+            resolved.szDecimals,
+          )
         }
-        if (mode === 'live' && decision.decision === 'open' && notional / leverageRead.leverage > collateral) {
-          return finish({ error: 'The KeyGen perp collateral is below the sized order.' })
-        }
-        const size = decision.decision === 'close' && book.positionSize
-          ? book.positionSize
-          : (price > 0 ? notional / price : 0)
-        payload = orderPayload(decision.decision, market, decision.side, price, size, resolved.szDecimals)
       }
       if (messageOn) {
         const events = positionEvents({

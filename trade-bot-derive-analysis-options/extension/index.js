@@ -1,9 +1,10 @@
 /*
  * trade-bot-derive-analysis-options
  *
- * One tool, derive_options_decision. A clear analysis with an invalidation
- * and a target becomes a bull call or a bear put. Only chart_patterns may
- * open an iron condor, a long straddle, or a long strangle.
+ * One tool, derive_options_decision. A clear idea opens at its entry.
+ * A target becomes a bull call or a bear put. Without a target the open is
+ * a long call or a long put. A stop or a target is kept when the idea has it.
+ * Only chart_patterns may open an iron condor, a long straddle, or a long strangle.
  * The plugin never signs and does not check instant auto-broadcast.
  * Dry-run and live check Derive registration. Backtest does not. Login is one signature.
  * Register is the next signature, after that login has been saved.
@@ -298,7 +299,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'derive_options_decision',
-    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Dry-run and live check that the KeyGen address is registered with Derive. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. That call continues the analysis. Each underlying can hold one entry per chart pattern. A breakout closes the inside spread and opens the new one. A side with an invalidation and a target becomes a bull call or a bear put. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live returns an unsigned spread. surface prices the spread from the tested volatility surface and chooses the long strike inside the delta band. Omit surface and the nearest listed strikes are used. When message is on, and mode is not backtest, posts the subaccount balance and each open, close, or no-trade note to Telegram and to one KeyGen thread named trade-bot-derive-analysis-options. Omit message and nothing is posted. Does not sign and does not draw a chart.',
+    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Dry-run and live check that the KeyGen address is registered with Derive. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. That call continues the analysis. Each underlying can hold one entry per chart pattern. A breakout closes the inside spread and opens the new one. A clear idea opens at its entry. A target becomes a bull call or a bear put. Without a target the open is a long call or a long put. A stop or a target is included when the idea has it. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live returns an unsigned spread. surface prices the spread from the tested volatility surface and chooses the long strike inside the delta band. Omit surface and the nearest listed strikes are used. When message is on, and mode is not backtest, posts the subaccount balance and each open, close, or no-trade note to Telegram and to one KeyGen thread named trade-bot-derive-analysis-options. Omit message and nothing is posted. Does not sign and does not draw a chart.',
     parameters: {
       underlyings: { type: 'string', description: 'Derive underlyings in order, such as ETH, BTC or ["ETH", "BTC"]. A contract address is rejected.' },
       asset: { type: 'string', description: 'One Derive underlying, or several separated by commas. A contract address is rejected.' },
@@ -702,6 +703,7 @@ async function decideMarket(input) {
     analysisType,
     structure: opened.structure,
     side: opened.side,
+    ...(opened.entry != null ? { entry: opened.entry } : {}),
     pattern: opened.pattern,
     phase: opened.phase || null,
     target: opened.target,
@@ -728,6 +730,7 @@ async function decideMarket(input) {
     reason: 'A new pattern episode is clear.',
     structure: opened.structure,
     side: opened.side,
+    ...(opened.entry != null ? { entry: opened.entry } : {}),
     target: opened.target,
     ...(opened.optionTarget != null ? { optionTarget: opened.optionTarget, targetRangePercent: opened.targetRangePercent } : {}),
     invalidation: opened.invalidation,

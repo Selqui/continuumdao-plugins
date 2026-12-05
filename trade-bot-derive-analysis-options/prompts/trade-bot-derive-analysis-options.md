@@ -28,7 +28,7 @@ Read the remainder from the left.
 - `buy-delta-days` takes the next whole number. Pass it as `buyDeltaDays`. It is required.
 - `sell-delta-days` takes the next whole number. Pass it as `sellDeltaDays`. It is required and must be below `buyDeltaDays`.
 - `model` takes the next token: `Black-Scholes`, `Binomial`, or `Heston`. Pass it as `model`. When the word is absent, the plugin uses Black-Scholes.
-- `target-range-percent` takes the next token, a number or a number with `%`. Pass it as `targetRangePercent`. When the word is absent, omit it and the plugin uses 100. That token is not `percent`. The short strike uses that share of the entry-to-target distance, and the spread closes when spot trades through that price.
+- `target-range-percent` takes the next token, a number or a number with `%`. Pass it as `targetRangePercent`. When the word is absent, omit it and the plugin uses 100. That token is not `percent`. The short strike uses that share of the entry-to-target distance, and the spread closes when spot trades through that price. The open is at the trade idea entry. A target is a bull call or a bear put. An idea with no target is a long call or a long put. A missing invalidation is left off the exit.
 - A remaining number, or a number with `%`, is `percent`. Otherwise `percent` is 5. The day counts, the model token, and the target-range token are not `percent`.
 - `backtest`, `dry-run`, and `live` choose `mode`. If none is present, use `dry-run`.
 - The word `competition` turns that switch on. Leave it off when the word is absent.
