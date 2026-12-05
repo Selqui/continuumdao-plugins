@@ -7,9 +7,9 @@ export function registrationStep(status) {
     return {
       decision: 'register',
       tool: 'ctm_derive_build_set_session_key_multisign',
-      purposeText: 'Derive: register login key',
+      purposeText: 'Derive: register order book key',
       waitSeconds: REGISTRATION_WAIT_SECONDS,
-      reason: 'The owner login is saved. Open the registration. Wait 1 minute, then call this decision tool again. That call continues once the login key is registered. The key lasts about 7 days.',
+      reason: 'The owner login is saved. Open the registration. It allows option and perp orders. Wait 1 minute, then call this decision tool again. That call continues once the key is registered. The key lasts about 7 days.',
     }
   }
   return {
@@ -17,7 +17,7 @@ export function registrationStep(status) {
     tool: 'ctm_derive_build_owner_login_multisign',
     purposeText: 'Derive: sign owner login',
     waitSeconds: REGISTRATION_WAIT_SECONDS,
-    reason: 'The KeyGen address is not registered with Derive. Open the owner login. Wait 1 minute for auto-agree and auto-broadcast, then call this decision tool again. If the login is saved, the next result registers the address.',
+    reason: 'This KeyGen needs a Derive key that can trade options and perps. A read-only key does not count. Open the owner login. Wait 1 minute for auto-agree and auto-broadcast, then call this decision tool again. If the login is saved, the next result registers the key.',
   }
 }
 
