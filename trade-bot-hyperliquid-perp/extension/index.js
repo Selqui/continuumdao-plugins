@@ -276,6 +276,29 @@ export function protectiveLevels(side, entry, idea) {
   return { invalidation: null, target: null }
 }
 
+function pricesMatch(left, right) {
+  if (!(left > 0) || !(right > 0)) return false
+  return roundTo(left, 6) === roundTo(right, 6)
+}
+
+// A same-direction idea replaces the position stop and target when its own
+// levels differ. A level the idea does not have is left as it is. The caller
+// skips stop-to-entry, add, and remove on that run.
+export function ideaLevelChange(side, positionEntry, idea, current) {
+  if (side !== 'long' && side !== 'short') return null
+  const reference = ideaEntryPrice(idea) || (positionEntry > 0 ? positionEntry : 0)
+  if (!(reference > 0)) return null
+  const next = protectiveLevels(side, reference, idea)
+  const stop = next.invalidation != null && !pricesMatch(next.invalidation, current && current.stop)
+    ? next.invalidation
+    : null
+  const target = next.target != null && !pricesMatch(next.target, current && current.target)
+    ? next.target
+    : null
+  if (stop == null && target == null) return null
+  return { stop, target }
+}
+
 // A bar that trades through the open idea's invalidation, target, or liquidation
 // fills at that level, including when the print goes past it. If more than one
 // is inside the bar, the level closer to the open is first. An equal distance
@@ -456,6 +479,14 @@ const POSITION_EVENT_LINE = {
   'stop-to-entry': (event) => `Stop-to-entry ${event.market}. Stop set to ${event.price}.`,
   'trailing-stop': (event) => `Trailing-stop ${event.market}. Stop set to ${event.price}.`,
   'update-stop': (event) => `Update stop ${event.market}. Stop set to ${event.price}.`,
+  'update-levels': (event) => {
+    const who = [event.market, event.side].filter(Boolean).join(' ')
+    const parts = [who ? `${who} levels` : 'Levels']
+    if (event.entry) parts.push(`Entry ${event.entry}`)
+    if (event.stop) parts.push(`New invalidation ${event.stop}`)
+    if (event.target) parts.push(`New target ${event.target}`)
+    return `${parts.join('. ')}.`
+  },
   add: (event) => `Add ${event.side} ${event.market} at ${event.price}.`,
   remove: (event) => `Remove ${event.side} ${event.market} at ${event.price}.`,
 }
@@ -473,7 +504,7 @@ export function positionEvents(input) {
   const payload = input && input.payload
   const actions = payload && Array.isArray(payload.actions) ? payload.actions : null
   if (actions && actions.length) {
-    return actions.map((item) => positionEventFromAction(market, input.positionSide, item)).filter(Boolean)
+    return actions.map((item) => positionEventFromAction(market, input.positionSide, item, input)).filter(Boolean)
   }
   if (input && input.decision === 'open') {
     return [positionEventFromAction(market, input.decisionSide, { action: 'open', side: input.decisionSide, limitPxHuman: payload && payload.limitPxHuman })].filter(Boolean)
@@ -485,9 +516,16 @@ export function positionEvents(input) {
   return []
 }
 
-function positionEventFromAction(market, side, item) {
+function positionEventFromAction(market, side, item, input) {
   if (!item) return null
   const action = item.rule || item.action
+  if (action === 'update-levels') {
+    const stop = formatTradePrice(item.stopLossTriggerPxHuman)
+    const target = formatTradePrice(item.takeProfitTriggerPxHuman)
+    const entry = formatTradePrice(input && input.entry)
+    if ((!stop && !target) || !POSITION_EVENT_LINE[action]) return null
+    return { action, market, side: item.side || side, entry, stop, target }
+  }
   const price = formatTradePrice(item.stopLossTriggerPxHuman ?? item.limitPxHuman)
   if (!action || !price || !POSITION_EVENT_LINE[action]) return null
   return { action, market, side: item.side || side, price }
@@ -934,7 +972,7 @@ export default async function plugin(pi) {
       addToPosition: { type: 'string', description: 'Two percents, such as "50 25". When the previous candle closes at least the first percent of the way from entry to target, add the second percent of the remaining free collateral once.' },
       removeFromPosition: { type: 'string', description: 'Two percents, such as "75 50". When the previous candle closes at least the first percent of the way from entry to target, close the second percent of the current position once.' },
       trailingStop: { type: 'string', description: 'Two percents, such as "50 5". When the previous candle closes at least the first percent of the way from entry to target, set the stop back from that close by the second percent of the entry-to-target range. Later closes tighten it again.' },
-      message: { type: 'boolean', description: 'When true, and mode is not backtest, at the start post spot USDC available, the perp account value, the unrealised PnL of open perpetuals, and the open position on this market: long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. The first post opens one KeyGen thread. Later posts reply on that thread. The same account text is sent to Telegram when that webhook is configured. An open, a close, or a rule update on that run is a second reply on the same thread, with the action and the price. Backtest does not post.' },
+      message: { type: 'boolean', description: 'When true, and mode is not backtest, at the start post spot USDC available, the perp account value, the unrealised PnL of open perpetuals, and the open position on this market: long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. The first post opens one KeyGen thread. Later posts reply on that thread. The same account text is sent to Telegram when that webhook is configured. An open, a close, or a rule update on that run is a second reply on the same thread, with the action and the price. A level update names the entry, the new invalidation, and the new target, and that same text is sent to Telegram. Backtest does not post.' },
       keygen: { type: 'string', description: 'KeyGen id to read and message. Omit it to use the preferred KeyGen for this chat. An Ethereum address is rejected.' },
       lookbackDays: { type: 'number' },
       percent: { type: 'number' },
@@ -1074,7 +1112,12 @@ export default async function plugin(pi) {
       let liveDecision = decision.decision
       let liveReason = decision.reason
       let payload = {}
-      const managed = decision.decision !== 'close' && book.position && managementActive(management)
+      let levelChange = null
+      if (mode === 'live' && decision.decision === 'nothing' && book.position && decision.side === book.position) {
+        const resting = await restingTriggers(hl, chainId, keyGen.address, market, book.position === 'long', book.entry)
+        if (resting.known) levelChange = ideaLevelChange(book.position, book.entry, decision.idea, resting)
+      }
+      const managed = !levelChange && decision.decision !== 'close' && book.position && managementActive(management)
         ? await liveManagement({
           pi,
           hl,
@@ -1090,7 +1133,12 @@ export default async function plugin(pi) {
           idea: decision.idea,
         })
         : null
-      if (managed && managed.actions.length) {
+      if (levelChange) {
+        const action = levelUpdateAction(market, book.position, levelChange)
+        liveDecision = 'update-levels'
+        liveReason = 'The open perpetual stays in this direction. The stop and target move to the new idea.'
+        payload = { actions: [action], ...action }
+      } else if (managed && managed.actions.length) {
         liveDecision = managed.actions.length === 1 ? managed.actions[0].action : 'manage'
         liveReason = managed.reason
         payload = {
@@ -1127,11 +1175,14 @@ export default async function plugin(pi) {
           positionSide: book.position,
           decisionSide: decision.side,
           decision: liveDecision,
+          entry: book.entry,
           payload,
         })
         const body = positionEventMessage(events)
         if (body) {
-          const posted = await postPositionNote(pi, body, keyGen.address, keyGen.keyGenId)
+          const posted = await postPositionNote(pi, body, keyGen.address, keyGen.keyGenId, {
+            telegram: liveDecision === 'update-levels',
+          })
           if (posted.error) return finish({ error: posted.error })
           accountNotice = { ...(accountNotice || {}), ...posted.notice }
         } else if (mode !== 'backtest') {
@@ -1226,15 +1277,18 @@ async function postNoTradeNote(pi, address, keyGenId) {
   }
 }
 
-async function postPositionNote(pi, body, address, keyGenId) {
+async function postPositionNote(pi, body, address, keyGenId, options) {
   const sent = await sendAccountThread(pi, address, body, keyGenId)
   if (sent.error) return sent
+  const telegram = options && options.telegram ? await sendTelegramStatus(pi, body) : null
   return {
     notice: {
       positionMessage: body,
       ...(sent.posted && sent.posted.id ? { positionMessageId: sent.posted.id } : {}),
       ...(sent.threadId ? { keyGenThreadId: sent.threadId } : {}),
       ...(sent.threadError ? { threadError: sent.threadError } : {}),
+      ...(telegram ? { telegramSent: telegram.sent } : {}),
+      ...(telegram && telegram.error ? { telegramError: telegram.error } : {}),
     },
   }
 }
@@ -1303,6 +1357,21 @@ async function readBook(hl, chainId, market, mode, address) {
   }
 }
 
+async function restingTriggers(hl, chainId, address, market, isLong, entry) {
+  if (!hl || typeof hl.hyperliquidFetchOrdersForExecutor !== 'function') {
+    return { stop: null, target: null, known: false }
+  }
+  try {
+    const fetched = await hl.hyperliquidFetchOrdersForExecutor({ chainId, executorAddress: address })
+    return {
+      ...positionTriggers(hl, fetched && fetched.orders, market, isLong, entry),
+      known: true,
+    }
+  } catch {
+    return { stop: null, target: null, known: false }
+  }
+}
+
 function positionTriggers(hl, orders, coin, isLong, entry) {
   const classify = hl && hl.hyperliquidOpenOrderTpslKind
   let stop = null
@@ -1326,6 +1395,19 @@ function positionTriggers(hl, orders, coin, isLong, entry) {
 
 function managementAction(body) {
   return { payload: body, ...body }
+}
+
+function levelUpdateAction(coin, side, change) {
+  const body = {
+    kind: 'hyperliquid-perp',
+    action: 'update-levels',
+    tool: 'ctm_hyperliquid_build_update_position_tpsl_multisign',
+    coin,
+    side,
+  }
+  if (change.stop != null) body.stopLossTriggerPxHuman = roundTo(change.stop, 6)
+  if (change.target != null) body.takeProfitTriggerPxHuman = roundTo(change.target, 6)
+  return managementAction(body)
 }
 
 function managementActions(planned, coin, side, szDecimals) {
@@ -1396,19 +1478,14 @@ async function liveManagement(input) {
   if (!(prevClose > 0) || !(fillPrice > 0) || !(entry > 0) || !(qty > 0)) {
     return { actions: [], reason: '' }
   }
-  let triggers = { stop: null, target: null }
-  if (typeof input.hl.hyperliquidFetchOrdersForExecutor === 'function') {
-    try {
-      const address = input.address
-      const fetched = await input.hl.hyperliquidFetchOrdersForExecutor({
-        chainId: input.chainId,
-        executorAddress: address,
-      })
-      triggers = positionTriggers(input.hl, fetched && fetched.orders, input.market, book.position === 'long', entry)
-    } catch {
-      triggers = { stop: null, target: null }
-    }
-  }
+  const triggers = await restingTriggers(
+    input.hl,
+    input.chainId,
+    input.address,
+    input.market,
+    book.position === 'long',
+    entry,
+  )
   const fromIdea = protectiveLevels(book.position, entry, input.idea).target
   const target = triggers.target || fromIdea
   const margin = book.margin > 0 ? book.margin : qty * entry / input.leverage
@@ -1541,6 +1618,7 @@ export async function backtest(input) {
       pnl: Number((extra.pnl || 0).toFixed(6)),
       balanceUsdc: Number(markedEquity(extra.mark).toFixed(6)),
       ...(extra.stopPrice != null ? { stopPrice: Number(extra.stopPrice.toFixed(6)) } : {}),
+      ...(extra.targetPrice != null ? { targetPrice: Number(extra.targetPrice.toFixed(6)) } : {}),
       ...(extra.fillPrice != null ? { fillPrice: Number(extra.fillPrice.toFixed(6)) } : {}),
     })
   }
@@ -1600,7 +1678,24 @@ export async function backtest(input) {
     const price = bar && bar.close
     const flatAtStart = !position
     walked += 1
-    if (position && qty > 0 && i > openedAt && managementActive(rules)) {
+    let adoptedLevels = false
+    if (position && qty > 0 && i > openedAt && primary && isClearSide(primary.idea) && primary.idea.side === position) {
+      const change = ideaLevelChange(position, entry, primary.idea, {
+        stop: levels && levels.invalidation,
+        target: levels && levels.target,
+      })
+      if (change && levels) {
+        if (change.stop != null) levels.invalidation = change.stop
+        if (change.target != null) levels.target = change.target
+        adoptedLevels = true
+        pushAdjusted('idea-levels', i, {
+          mark: price,
+          ...(change.stop != null ? { stopPrice: change.stop } : {}),
+          ...(change.target != null ? { targetPrice: change.target } : {}),
+        })
+      }
+    }
+    if (position && qty > 0 && i > openedAt && managementActive(rules) && !adoptedLevels) {
       const prevClose = rows[i - 1] && rows[i - 1].close
       const fillPrice = bar && (bar.open != null ? bar.open : bar.close)
       const planned = planManagement({
