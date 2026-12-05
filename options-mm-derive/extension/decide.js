@@ -6,6 +6,7 @@ export const SIGNATURE_CAP = 10
 export const PAPER_COLLATERAL = 1000
 export const EXPIRY_START_DAYS = 7
 export const QUOTE_NAMES = 1
+export const TARGET_DELTA = 0.25
 
 function finite(value) {
   const n = Number(value)
@@ -75,21 +76,28 @@ function restingOrders(rows, currency) {
   return orders
 }
 
-/** The nearest expiry in the window, then the cheapest contracts that can still be bid. */
+/** Every expiry in the window, nearest first, and within an expiry the names closest to targetDelta. The caller keeps the first names that can bid and offer. */
 export function chooseContracts(contracts, count, options = {}) {
   const halfSpread = options.halfSpread ?? 1
   const minDelta = options.minDelta ?? 0.05
   const maxDelta = options.maxDelta ?? 0.95
+  const target = options.targetDelta ?? TARGET_DELTA
   const rows = (contracts ?? []).filter((row) => {
     const delta = Math.abs(Number(row.delta))
     return row.fair > halfSpread && row.expiry != null && delta >= minDelta && delta <= maxDelta
   })
   if (!rows.length) return []
-  const expiry = Math.min(...rows.map((row) => Number(row.expiry)))
   const names = Math.max(1, Math.floor(count) || 1)
   return rows
-    .filter((row) => Number(row.expiry) === expiry)
-    .sort((a, b) => a.fair - b.fair)
+    .sort((a, b) => {
+      const expiry = Number(a.expiry) - Number(b.expiry)
+      if (expiry !== 0) return expiry
+      const distance = Math.abs(Math.abs(Number(a.delta)) - target) - Math.abs(Math.abs(Number(b.delta)) - target)
+      if (distance !== 0) return distance
+      const name = String(a.instrumentName || '').localeCompare(String(b.instrumentName || ''))
+      if (name !== 0) return name
+      return a.fair - b.fair
+    })
     .slice(0, names)
 }
 
@@ -150,12 +158,14 @@ export function decideUnderlying(rows, options = {}) {
     events: options.events,
   })
   const halfSpread = options.halfSpread ?? 1
+  const quoteNames = options.quoteNames ?? QUOTE_NAMES
   const chosen = options.fullBook
     ? fitted.contracts
-    : chooseContracts(fitted.contracts, options.quoteNames ?? QUOTE_NAMES, {
+    : chooseContracts(fitted.contracts, Number.POSITIVE_INFINITY, {
       halfSpread,
       minDelta: options.minDelta,
       maxDelta: options.maxDelta,
+      targetDelta: options.targetDelta,
     })
   const budget = (options.collateral ?? PAPER_COLLATERAL) * ((options.percent ?? 5) / 100)
   const orders = quoteOrders(chosen, {
@@ -165,6 +175,9 @@ export function decideUnderlying(rows, options = {}) {
     budget,
     inventory: inventoryOf(options.positions, currency),
     openOrders: restingOrders(options.openOrders, currency),
+    targetDelta: options.targetDelta,
+    passMinutes: options.passMinutes ?? 30,
+    ...(options.fullBook ? {} : { maxNames: quoteNames }),
   })
   const book = bookOf(options.positions, fitted.contracts, currency)
   const hedge = perpHedge(book.rows, book.deltas, {
@@ -190,6 +203,16 @@ export function decideUnderlying(rows, options = {}) {
     ? 'Free collateral cannot cover the short option margin, so no option orders are placed.'
     : null
   const actions = quoteSkipped ? selected.actions.filter((action) => !optionOrder(action)) : selected.actions
+  const liveNames = new Set(actions.filter((action) => optionOrder(action)).map((action) => action.instrumentName))
+  const quoted = []
+  const seen = new Set()
+  for (const action of orders) {
+    if (action.kind !== 'place' || action.side !== 'buy' || !action.quoteReason) continue
+    if (!liveNames.has(action.instrumentName) || seen.has(action.instrumentName)) continue
+    seen.add(action.instrumentName)
+    quoted.push(`Quoted ${action.instrumentName}. ${action.quoteReason}`)
+  }
+  const notes = [...(orders.skipped || []), ...quoted, ...(orders.kept || [])]
   return {
     currency,
     model: fitted.model,
@@ -209,6 +232,7 @@ export function decideUnderlying(rows, options = {}) {
     })),
     hedge,
     actions,
+    notes,
     deferred: selected.deferred,
     ...(quoteSkipped ? { quoteSkipped } : {}),
   }

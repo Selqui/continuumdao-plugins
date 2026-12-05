@@ -52,6 +52,7 @@ export function mapDeriveTicker(name, row) {
     contractCount: scalar(statsOf(row), ['c', 'contracts']),
     bidSize: scalar(row, ['B', 'best_bid_amount']),
     askSize: scalar(row, ['A', 'best_ask_amount']),
+    tick: scalar(row, ['tick_size', 'tickSize', 'tick']),
   }
 }
 

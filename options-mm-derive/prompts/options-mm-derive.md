@@ -1,6 +1,6 @@
 ---
 description: Quote listed Derive options and hedge with the perpetual.
-argument-hint: <underlyings> [dry-run|backtest|live] [message] [fullBook] [halfSpread <points>] [percent <share>] [quoteNames <count>] [minDelta <floor>] [maxDelta <cap>] [expiryStartDays <days>] [expiryDurationDays <days>] [minResidual <delta>] [outerResidual <delta>] [keygen <id>] [tradingAccount <id>] [perpLimitPrice <price>]
+argument-hint: <underlyings> [dry-run|backtest|live] [message] [fullBook] [halfSpread <points>] [percent <share>] [quoteNames <count>] [minDelta <floor>] [maxDelta <cap>] [targetDelta <delta>] [expiryStartDays <days>] [expiryDurationDays <days>] [minResidual <delta>] [outerResidual <delta>] [keygen <id>] [tradingAccount <id>] [perpLimitPrice <price>]
 ---
 
 Load the `options-mm-derive` skill, then call `plugin_options_mm_derive_options_mm_decision` once.
@@ -19,6 +19,7 @@ Read the rest from the left. Leave a named argument off when its word is absent.
 - `quoteNames` takes the next number. Pass it as `quoteNames`. Absent, the plugin uses 1. `fullBook` ignores it.
 - `minDelta` takes the next number. Pass it as `minDelta`. Absent, the plugin uses 0.05.
 - `maxDelta` takes the next number. Pass it as `maxDelta`. Absent, the plugin uses 0.95.
+- `targetDelta` takes the next number. Pass it as `targetDelta`. Absent, the plugin uses 0.25. This chooses the option. The perpetual hedge stays at zero.
 - `expiryStartDays` takes the next number. Pass it as `expiryStartDays`. Absent, the plugin uses 7.
 - `expiryDurationDays` takes the next number. Pass it as `expiryDurationDays`. Absent, the plugin uses 179.
 - `minResidual` takes the next number. Pass it as `minResidual`. Absent, the plugin uses 0.

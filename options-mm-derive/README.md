@@ -17,7 +17,7 @@ The default pass places two resting limit orders on one contract:
 
 The fair price is what the volatility model says that contract is worth. The bid is the fair price minus a half-spread. The ask is the fair price plus the same half-spread. The half-spread is an argument, in price points of the option. Worked example, using round numbers so the arithmetic is visible: the model says the 3000-strike ETH call is worth 120. The half-spread is 5. The bid is 115 and the ask is 125.
 
-Both prices are then pulled back to stay on the maker side of the current book. If 115 is already at or above the best ask, the bid is lowered to the best bid. If 125 is already at or below the best bid, the ask is raised to the best ask. Each order is sent with `timeInForce: post_only`. Derive rejects a post-only order that would trade immediately, so a stale price cannot turn into a take.
+Both prices stay on the maker side of the current book. If 115 is already at or above the best ask, the bid is lowered to the best bid. If 125 is already at or below the best bid, the ask is raised to the best ask. When the fair price sits inside a tighter book and the model quote is behind that book, each side improves the touch by one tick and stays on its own side of fair. If either side would still rest strictly behind the touch, that strike is skipped. A strike that can bid and offer is still skipped when its expected value over the next 30 minutes is not positive. That value is the chance of a fill, from the day's volume scaled to 30 minutes, times the smaller edge after gamma and vega, minus 0.20 USDC for the two-signature batch. No reported volume means no expected fill. A replace has to clear another 0.10 USDC for that signature. When no name can be posted, no option orders are sent and resting orders are left in place. Each order is sent with `timeInForce: post_only`. Derive rejects a post-only order that would trade immediately, so a stale price cannot turn into a take.
 
 Which contract gets those two orders:
 
@@ -25,13 +25,13 @@ Which contract gets those two orders:
 - The expiry must sit inside a window of days from now. The default starts at 7 days and runs for 179 days, so the one-day book is left alone. `expiryStartDays` and `expiryDurationDays` change it. `expiryStartDays` of 1 includes the near expiries.
 - Absolute delta must sit inside a band. A 0.50-delta option moves about half as much as the coin. The default band is 0.05 to 0.95. `minDelta` and `maxDelta` change it. A contract with no published delta is skipped.
 - The contract must pass the model test below. A failed test means no new orders, and any bid or ask already resting on that name is cancelled.
-- Of the contracts that pass, the default keeps the nearest expiry in the window, then the cheapest name on it whose fair price is still above the half-spread. Both sides of that one name are quoted. `quoteNames` raises the count. `fullBook` quotes every contract that passed, on every expiry in the window.
+- Of the contracts that pass, the default walks every expiry in the window, nearest first. On an expiry it tries the name whose absolute delta is closest to `targetDelta` and whose fair price is still above the half-spread. `targetDelta` defaults to 0.25. A strike that cannot bid and offer is skipped for the next name, and an expiry where none can is skipped for the next expiry. `quoteNames` raises the count. `fullBook` quotes every contract that can carry both sides, on every expiry in the window.
 
 Size uses free collateral, the cash the account can still commit. The argument `percent` is the share of that cash the quotes may use. The default is 5, so 1,000 USDC of paper collateral allows 50 USDC, and 10,000 USDC of free collateral allows 500 USDC. The default spends that whole sum on the one quoted contract. `fullBook` splits the same sum in equal parts across the contracts that passed. Each part is turned into a number of contracts by dividing by the fair price, then rounded down to the exchange amount step. A result below one step places no order on that name. The bid and the ask on one name use the same size.
 
 After a fill the next quote leans against the inventory. Suppose the bid in the example is hit, so the account is long 1 call. The next ask is lowered, so the long is easier to sell, and the next bid is also lowered, so the account is less willing to buy a second call. A short position does the opposite: the bid moves up and the ask moves up. The shift is the number of contracts held times a price-point multiplier. This version keeps that multiplier at 0, so a fill does not move the next quote. The perpetual hedge still sees the position.
 
-An order that is already resting is left alone while the new model price stays within the half-spread of the resting price. Once the model price moves by more than that, the resting order is replaced. A replace is one cancel-and-new-order on that same name, side, and size.
+An order that is already resting at the touch is left alone while the new model price stays within the half-spread of the resting price. A resting price strictly behind the current touch is replaced. Once the model price moves by more than the half-spread, the resting order is replaced. A replace is one cancel-and-new-order on that same name, side, and size.
 
 This version quotes the public book. Request-for-quote send, replace, and execute are a later version.
 
@@ -94,8 +94,8 @@ Each quoting pass then:
 
 - Loads the chain for the named coins, inside the delta band and the expiry window.
 - Fits the surface above. The volatility error cap is 0.02. The option amount step is 0.01. The perpetual amount step is 0.001.
-- Keeps the nearest expiry in the window, then the cheapest contract on it. `quoteNames` raises that to two or more. The budget goes to those names. `fullBook` quotes every contract that passes and splits the budget across them, up to 10 signatures.
-- Compares the new quotes with the open orders. A new contract is a place. A resting order whose limit has moved by more than the half-spread is a replace. A contract that is no longer quoted is a cancel. A resting order inside the half-spread is left unsigned.
+- Walks every expiry in the window, nearest first, and on each expiry the contract whose absolute delta is closest to `targetDelta` and which can carry both a bid and an offer. `targetDelta` defaults to 0.25. A strike that cannot do both is skipped for the next name, and an expiry where none can is skipped for the next expiry. `quoteNames` raises that to two or more. The budget goes to those names. `fullBook` quotes every contract that can carry both sides and splits the budget across them, up to 10 signatures.
+- Compares the new quotes with the open orders. A new contract is a place. A resting order whose limit has moved by more than the half-spread is a replace. A resting order strictly behind the touch is a replace. A contract that is no longer quoted is a cancel. A resting order at the touch and inside the half-spread is left unsigned.
 - Adds the perpetual hedge for the band the net delta sits in.
 
 Dry-run is the default. It uses the latest Derive snapshot in `user_folder/data/databases/options.sqlite` when that file has the coin. Those snapshots come from `options-data-storage`. When the file is missing, the pass reads the public Derive tickers. Paper collateral is 1000 USDC. The result is the fitted model, the contracts that failed a test, the quotes, and the hedge. It does not return an order payload.
@@ -116,16 +116,17 @@ The result is `results`, one object per coin, in the order given. A failure befo
 - `mode` — `dry-run`, `backtest`, or `live`. Default `dry-run`. A dry-run that would place or replace option quotes also opens the payoff of those quotes. The result still lists the contracts, the limits, and the hedge.
 - `halfSpread` — option price points around fair. Default `1`. The worked example above uses `5`.
 - `percent` — share of free collateral for the quoted contracts. Default `5`. Paper collateral is 1000 USDC, so the default budget is 50 USDC, spent on the one quoted contract.
-- `quoteNames` — how many contracts to quote, both sides, on the nearest expiry in the window. Default `1`.
+- `quoteNames` — how many contracts to quote, both sides. The search starts at the nearest expiry in the window and continues through the window. Default `1`.
 - `fullBook` — quote every contract that passes, split the budget across them, and sign at most 10 orders. Set `expiryStartDays` to `1` with this to include near expiries. A resting quote inside the half-spread is still left unsigned.
 - `minDelta` — absolute delta floor. Default `0.05`. A contract with no published delta is skipped.
 - `maxDelta` — absolute delta cap. Default `0.95`.
+- `targetDelta` — absolute delta the quoted contract should be closest to. Default `0.25`. The perpetual hedge stays at zero.
 - `expiryStartDays` — nearest expiry, in days from now. Default `7`.
 - `positions` and `openOrders` — live reads these from the KeyGen subaccount. A passed list is used on dry-run.
 - `expiryDurationDays` — length of the window after that start. Default `179`.
 - `minResidual` — perpetual dead-band, in coin delta. Inside it, no hedge. Default `0`.
 - `outerResidual` — residual above which the hedge is a TWAP. Default is no outer band, so every hedge that trades is one post-only limit.
-- `message` — omit it, or include the word. On dry-run and live the plugin posts one note: the collateral, the quotes, and the hedge. The first KeyGen post opens a thread titled `options-mm-derive`. Later posts reply on that thread. The same text is sent to Telegram when a webhook is configured. Backtest does not post, even when the word is present. Omit `message` and nothing is posted.
+- `message` — omit it, or include the word. On dry-run and live the plugin posts one note to the KeyGen thread and the same text to Telegram: the collateral, the quotes, the hedge, why a strike was skipped, and why a resting quote was replaced, cancelled, or left in place. The first KeyGen post opens a thread titled `options-mm-derive`. Later posts reply on that thread. The same text is sent to Telegram when a webhook is configured. Backtest does not post, even when the word is present. Omit `message` and nothing is posted.
 - `keygen` — KeyGen id. Omit it for the preferred KeyGen. Dry-run and live check that address. Live also reads its collateral. The note uses that KeyGen.
 - `tradingAccount` — Derive subaccount id. Live reads collateral, positions, and open orders from that account, and writes the same id on each order. Omit it and the pass uses the first subaccount, which is the empty fallback when a trading account also exists.
 - `perpLimitPrice` — public perpetual bid for a buy hedge, or ask for a sell hedge. The first live result omits `signatures` until this is set. Pass it with one underlying.

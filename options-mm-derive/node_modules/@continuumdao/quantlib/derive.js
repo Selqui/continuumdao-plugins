@@ -62,6 +62,7 @@ export function readDeriveTicker(row, now) {
     contractCount: num(row?.contractCount ?? row?.stats?.c ?? row?.stats?.contracts),
     bidSize: num(row?.bidSize ?? row?.B ?? row?.best_bid_amount),
     askSize: num(row?.askSize ?? row?.A ?? row?.best_ask_amount),
+    tick: num(row?.tick ?? row?.tickSize ?? row?.tick_size),
   }
 }
 

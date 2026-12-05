@@ -41,6 +41,30 @@ test('a quote pass lists both sides and the hedge', () => {
   assert.match(text, /sell 0\.51 BTC-20261203-57000-P @ 98\.92/)
 })
 
+test('a pass explains a skipped strike and a replaced bid', () => {
+  const text = passNote('live', 320.06, [{
+    currency: 'ETH',
+    model: 'svi',
+    notes: [
+      'Skipped ETH-20261207-1600-C. The bid would rest behind the venue bid 2.7.',
+      'Quoted ETH-20261207-1450-C. Absolute delta 0.21 is the closest to 0.25 that can bid and offer. Trade score 0.15 USDC after the 0.20 USDC batch.',
+      'Left the resting offer of ETH-20261207-1450-C at 13.8. It is still at the touch and inside the half-spread.',
+    ],
+    actions: [
+      { kind: 'replace', side: 'buy', amount: 0.18, instrumentName: 'ETH-20261207-1450-C', limitPrice: 11.3, reason: 'The resting bid at 11 is behind the venue bid 11.1.', tradeScore: 'Trade score 0.15 USDC after the 0.20 USDC batch.' },
+      { kind: 'place', side: 'sell', amount: 0.18, instrumentName: 'ETH-20261207-1450-C', limitPrice: 13.8, tradeScore: 'Trade score 0.15 USDC after the 0.20 USDC batch.' },
+    ],
+    hedge: { message: 'No hedge. Net delta 0 is within one step of target 0.' },
+  }], 124298)
+  assert.match(text, /Subaccount 124298/)
+  assert.match(text, /Skipped ETH-20261207-1600-C\. The bid would rest behind the venue bid 2\.7/)
+  assert.match(text, /Quoted ETH-20261207-1450-C\. Absolute delta 0\.21/)
+  assert.match(text, /sell 0\.18 ETH-20261207-1450-C @ 13\.8\. Trade score 0\.15 USDC/)
+  assert.match(text, /Replace buy 0\.18 ETH-20261207-1450-C @ 11\.3\. The resting bid at 11 is behind the venue bid 11\.1/)
+  assert.match(text, /Left the resting offer/)
+  assert.doesNotMatch(text, /No new quotes/)
+})
+
 test('a skipped quote names the collateral limit', () => {
   const text = passNote('live', 20, [{
     currency: 'ETH',

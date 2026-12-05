@@ -2,7 +2,7 @@ import { spendableCollateral, tradingSubaccount } from './account.js'
 import { composeSignatures } from './compose.js'
 import { fetchDeriveInstrumentTick } from './derivePublic.js'
 import { snapLiveLimits } from './price.js'
-import { decideUnderlying, payloadsFor, PAPER_COLLATERAL } from './decide.js'
+import { decideUnderlying, payloadsFor, PAPER_COLLATERAL, TARGET_DELTA } from './decide.js'
 import { replayBook } from './backtest.js'
 import { fetchChain, storedChain } from './chain.js'
 import { messageRequested, passNote, publishPassNote, threadStatePath } from './notify.js'
@@ -116,16 +116,17 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'options_mm_decision',
-    description: 'Quote Derive options from a tested volatility surface and hedge net delta with the same-currency perpetual. The default quotes one contract from 7 days out and leaves a resting quote unsigned when it is still inside the half-spread. fullBook quotes every passing contract, up to 10 signatures, and expiryStartDays 1 includes the near book. message posts one KeyGen note and the same text to Telegram on dry-run and live. Backtest does not post. Dry-run and live check Derive registration. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. Dry-run and backtest are paper. Live returns one unsigned EIP-712 compose batch and does not sign.',
+    description: 'Quote Derive options from a tested volatility surface and hedge net delta with the same-currency perpetual. The default quotes one contract from 7 days out, the name whose absolute delta is closest to targetDelta, default 0.25, and which can carry both a bid and an offer. A strike that cannot do both is skipped for the next name, and an expiry where none can is skipped for the next expiry in the window. A fair inside a tighter book improves the touch by one tick. A resting order already behind the touch is replaced. A resting quote still at the touch and inside the half-spread is left unsigned. fullBook quotes every passing contract, up to 10 signatures, and expiryStartDays 1 includes the near book. message posts one KeyGen note and the same text to Telegram on dry-run and live. Backtest does not post. Dry-run and live check Derive registration. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. Dry-run and backtest are paper. Live returns one unsigned EIP-712 compose batch and does not sign.',
     parameters: {
       underlyings: { type: 'string', description: 'Derive underlyings in order, such as ETH, SOL.' },
       mode: { type: 'string', description: 'dry-run, backtest, or live. Default dry-run.' },
       halfSpread: { type: 'number', description: 'Option price points around fair. Default 1.' },
       percent: { type: 'number', description: 'Percent of free collateral for the quoted contracts. Default 5.' },
-      quoteNames: { type: 'number', description: 'How many contracts to quote, both sides, on the nearest expiry in the window. Default 1. Ignored when fullBook is set.' },
+      quoteNames: { type: 'number', description: 'How many contracts to quote, both sides. The search starts at the nearest expiry in the window and continues through the window. Default 1. Ignored when fullBook is set.' },
       fullBook: { type: 'boolean', description: 'Quote every contract that passes, split the budget across them, and sign at most 10 orders. Set expiryStartDays to 1 to include near expiries.' },
       minDelta: { type: 'number', description: 'Absolute delta floor. Default 0.05.' },
       maxDelta: { type: 'number', description: 'Absolute delta cap. Default 0.95.' },
+      targetDelta: { type: 'number', description: 'Absolute delta the quoted contract should be closest to. Default 0.25. The perpetual hedge stays at zero.' },
       expiryStartDays: { type: 'number', description: 'Nearest expiry, in days. Default 7, so the one-day book is left alone.' },
       expiryDurationDays: { type: 'number', description: 'Length of the expiry window after the start. Default 179.' },
       minResidual: { type: 'number', description: 'Perp dead-band. Inside it, no hedge.' },
@@ -155,6 +156,7 @@ export default async function plugin(pi) {
         fullBook: args.fullBook === true || ['true', 'yes', '1'].includes(String(args.fullBook ?? '').trim().toLowerCase()),
         minDelta: finite(args.minDelta) ?? 0.05,
         maxDelta: finite(args.maxDelta) ?? 0.95,
+        targetDelta: Math.abs(finite(args.targetDelta) ?? TARGET_DELTA),
         minResidual: finite(args.minResidual) ?? 0,
         outerResidual: finite(args.outerResidual) ?? Infinity,
         expiryStartDays: window.expiryStartDays,

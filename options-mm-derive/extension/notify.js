@@ -50,7 +50,7 @@ function actionLine(action) {
     const price = limit ? ` @ ${limit}` : ''
     return `Hedge ${side} ${amount} ${name}${price}`.replace(/\s+/g, ' ').trim()
   }
-  const verb = action.kind === 'replace' ? 'Replace' : side
+  const verb = action.kind === 'replace' ? `Replace ${side}` : side
   const price = limit ? ` @ ${limit}` : ''
   return `${verb} ${amount} ${name}${price}`.replace(/\s+/g, ' ').trim()
 }
@@ -63,12 +63,17 @@ export function passNote(mode, collateral, results, subaccountId) {
     const model = row && row.model ? ` ${row.model}` : ''
     lines.push(`${name}${model}`)
     const actions = Array.isArray(row && row.actions) ? row.actions : []
+    const notes = Array.isArray(row && row.notes) ? row.notes.filter(Boolean) : []
     const quotes = actions.filter((action) => action && action.kind !== 'hedge')
     if (row && row.quoteSkipped) lines.push(row.quoteSkipped)
-    else if (!quotes.length) lines.push('No new quotes.')
+    else if (!quotes.length && !notes.length) lines.push('No new quotes.')
+    for (const note of notes) lines.push(note)
     for (const action of actions) {
       const line = actionLine(action)
-      if (line) lines.push(line)
+      if (!line) continue
+      const score = action.tradeScore ? ` ${action.tradeScore}` : ''
+      if ((action.kind === 'replace' || action.kind === 'cancel') && action.reason) lines.push(`${line}. ${action.reason}${score}`)
+      else lines.push(score ? `${line}. ${action.tradeScore}` : line)
     }
     if (row && row.deferred > 0) lines.push(`Deferred ${row.deferred}.`)
     if (row && row.hedge && row.hedge.message) lines.push(row.hedge.message)

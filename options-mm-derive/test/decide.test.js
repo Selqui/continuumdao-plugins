@@ -30,7 +30,7 @@ function chain() {
         time,
         indexPx: 100,
         forward: 100,
-        bidPx: 1,
+        bidPx: 0.01,
         askPx: 40,
         greeks: { iv: 0.3, delta: row.delta },
       })
@@ -171,7 +171,7 @@ test('insufficient free collateral places no option orders and keeps the hedge',
   assert.equal(decision.actions.some((row) => row.kind === 'cancel'), true)
 })
 
-test('the quoted contract is the cheapest name on the nearest expiry', () => {
+test('the quoted contract is the nearest expiry name closest to a 0.25 delta', () => {
   const rows = chain()
   const decision = decideUnderlying(rows, {
     now: NOW,
@@ -182,8 +182,90 @@ test('the quoted contract is the cheapest name on the nearest expiry', () => {
   })
   const chosen = chooseContracts(decision.contracts, 1, { halfSpread: 0.5 })
   const quoted = decision.actions.find((row) => row.kind === 'place')
+  const nearest = Math.min(...decision.contracts.map((row) => row.expiry))
+  const band = decision.contracts.filter((row) => row.expiry === nearest && row.fair > 0.5)
+  const best = Math.min(...band.map((row) => Math.abs(Math.abs(row.delta) - 0.25)))
   assert.equal(quoted.instrumentName, chosen[0].instrumentName)
-  assert.equal(quoted.expiry ?? decision.contracts.find((row) => row.instrumentName === quoted.instrumentName).expiry, Math.min(...decision.contracts.map((row) => row.expiry)))
+  assert.equal(chosen[0].expiry, nearest)
+  assert.equal(Math.abs(Math.abs(chosen[0].delta) - 0.25), best)
+  assert.match(decision.notes.join('\n'), /Trade score/)
+  assert.match(quoted.tradeScore, /Trade score/)
+})
+
+test('a strike that cannot bid and offer is skipped for the next name', () => {
+  const rows = chain().map((row) => ({ ...row, bidPx: 1, askPx: 10 }))
+  const decision = decideUnderlying(rows, {
+    now: NOW,
+    currency: 'ETH',
+    halfSpread: 0.5,
+    errorCap: 0.05,
+    collateral: 1000,
+  })
+  const placed = decision.actions.filter((row) => row.kind === 'place')
+  assert.deepEqual(placed.map((row) => row.instrumentName), ['ETH-40-100-C', 'ETH-40-100-C'])
+  assert.deepEqual(placed.map((row) => row.side), ['buy', 'sell'])
+  assert.ok(placed[0].limitPrice < placed[1].limitPrice)
+  assert.match(decision.notes.join('\n'), /Skipped ETH-40-110-C/)
+  assert.match(decision.notes.join('\n'), /Quoted ETH-40-100-C\. Absolute delta/)
+})
+
+test('the next expiry is quoted when the nearest cannot bid and offer', () => {
+  const rows = chain().map((row) => {
+    const near = String(row.instrumentName).startsWith('ETH-40-')
+    return { ...row, bidPx: near ? 5 : 0.01, askPx: near ? 6 : 80 }
+  })
+  const decision = decideUnderlying(rows, {
+    now: NOW,
+    currency: 'ETH',
+    halfSpread: 0.5,
+    errorCap: 0.05,
+    collateral: 1000,
+  })
+  const placed = decision.actions.filter((row) => row.kind === 'place')
+  assert.equal(placed.length, 2)
+  assert.ok(placed.every((row) => row.instrumentName.startsWith('ETH-80-')))
+  assert.equal(placed[0].instrumentName, placed[1].instrumentName)
+  const text = decision.notes.join('\n')
+  assert.match(text, /Skipped ETH-40-/)
+  assert.match(text, /The nearer expiry had no strike that could bid and offer/)
+})
+
+test('a chain with no volume posts no option orders', () => {
+  const rows = chain().map((row) => ({ ...row, volume: 0 }))
+  const decision = decideUnderlying(rows, {
+    now: NOW,
+    currency: 'ETH',
+    halfSpread: 0.5,
+    errorCap: 0.05,
+    collateral: 1000,
+  })
+  assert.equal(decision.actions.some((row) => row.kind === 'place'), false)
+  assert.match(decision.notes.join('\n'), /No volume/)
+})
+
+test('targetDelta 0.5 quotes the name closest to that delta', () => {
+  const decision = decideUnderlying(chain(), {
+    now: NOW,
+    currency: 'ETH',
+    halfSpread: 0.5,
+    errorCap: 0.05,
+    collateral: 1000,
+    targetDelta: 0.5,
+  })
+  const placed = decision.actions.filter((row) => row.kind === 'place')
+  assert.deepEqual(placed.map((row) => row.instrumentName), ['ETH-40-100-C', 'ETH-40-100-C'])
+  assert.deepEqual(placed.map((row) => row.side), ['buy', 'sell'])
+})
+
+test('chooseContracts prefers a delta near 0.25 over the cheapest wing', () => {
+  const expiry = 100
+  const rows = [
+    { instrumentName: 'ETH-1600-C', expiry, fair: 3.4, delta: 0.06 },
+    { instrumentName: 'ETH-1450-C', expiry, fair: 12.5, delta: 0.21 },
+    { instrumentName: 'ETH-1350-C', expiry, fair: 31, delta: 0.52 },
+  ]
+  const chosen = chooseContracts(rows, 1, { halfSpread: 1.2, minDelta: 0.05, maxDelta: 0.6 })
+  assert.equal(chosen[0].instrumentName, 'ETH-1450-C')
 })
 
 test('a replay ledger splits spread, greeks, and the hedge', () => {
