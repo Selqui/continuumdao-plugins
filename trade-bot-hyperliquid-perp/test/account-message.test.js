@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  accountPositionLine,
+  accountStatusMessage,
+  openPositionSnapshot,
+} from '../extension/index.js'
+
+const hl = {
+  hyperliquidOpenOrderTpslKind(order) {
+    return order.kind
+  },
+}
+
+test('the opening note names a long, its entry, target, invalidation, and price', () => {
+  const position = openPositionSnapshot('BTC', [
+    { coin: 'BTC', isLong: true, entryPx: '60399' },
+    { coin: 'ETH', isLong: false, entryPx: '3000' },
+  ], [
+    { coin: 'BTC', kind: 'tp', triggerPx: '65000' },
+    { coin: 'BTC', kind: 'sl', triggerPx: '59000' },
+  ], '61000', hl)
+  const body = accountStatusMessage(0, 329, 1.2, position)
+  assert.equal(body, [
+    'trade-bot-hyperliquid-perp',
+    'Spot USDC available: 0.00. Perp account: 329.00. Unrealised PnL: +1.20.',
+    'BTC long. Entry 60399. Target 65000. Invalidation 59000. Price 61000.',
+  ].join('\n'))
+})
+
+test('a flat market still names the mark price', () => {
+  const position = openPositionSnapshot('BTC', [], [], 61000.5, hl)
+  assert.equal(accountPositionLine(position), 'No currently open BTC position. Price 61000.5.')
+})
+
+test('a position without a resting target or stop leaves those words off', () => {
+  assert.equal(accountPositionLine({
+    market: 'BTC',
+    side: 'short',
+    entry: 62000,
+    target: null,
+    invalidation: null,
+    price: 61500,
+  }), 'BTC short. Entry 62000. Price 61500.')
+})

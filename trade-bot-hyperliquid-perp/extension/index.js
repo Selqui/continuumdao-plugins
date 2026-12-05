@@ -404,8 +404,44 @@ export function sumUnrealisedPnl(positions) {
   return total
 }
 
-export function accountStatusMessage(spotUsdc, perpAccountUsd, unrealisedPnlUsd) {
-  return pluginMessage(`Spot USDC available: ${formatUsdAmount(spotUsdc)}. Perp account: ${formatUsdAmount(perpAccountUsd)}. Unrealised PnL: ${formatSignedUsd(unrealisedPnlUsd)}.`)
+export function accountPositionLine(position) {
+  const market = String((position && position.market) || '').trim()
+  const price = formatTradePrice(position && position.price)
+  if (!position || !position.side) {
+    const none = market ? `No currently open ${market} position.` : 'No currently open position.'
+    return price ? `${none} Price ${price}.` : none
+  }
+  const parts = [`${market} ${position.side}`.trim()]
+  const entry = formatTradePrice(position.entry)
+  if (entry) parts.push(`Entry ${entry}`)
+  const target = formatTradePrice(position.target)
+  if (target) parts.push(`Target ${target}`)
+  const invalidation = formatTradePrice(position.invalidation)
+  if (invalidation) parts.push(`Invalidation ${invalidation}`)
+  if (price) parts.push(`Price ${price}`)
+  return `${parts.join('. ')}.`
+}
+
+export function openPositionSnapshot(market, positions, orders, markPx, hl) {
+  const name = String(market || '').trim()
+  const row = (positions || []).find((item) => String(item.coin || '').toLowerCase() === name.toLowerCase())
+  const price = num(markPx)
+  if (!row) return { market: name, side: null, price: price > 0 ? price : null }
+  const entry = num(row.entryPx) || 0
+  const triggers = positionTriggers(hl, orders, row.coin || name, !!row.isLong, entry)
+  return {
+    market: row.coin || name,
+    side: row.isLong ? 'long' : 'short',
+    entry: entry > 0 ? entry : null,
+    target: triggers.target,
+    invalidation: triggers.stop,
+    price: price > 0 ? price : null,
+  }
+}
+
+export function accountStatusMessage(spotUsdc, perpAccountUsd, unrealisedPnlUsd, position) {
+  const figures = `Spot USDC available: ${formatUsdAmount(spotUsdc)}. Perp account: ${formatUsdAmount(perpAccountUsd)}. Unrealised PnL: ${formatSignedUsd(unrealisedPnlUsd)}.`
+  return pluginMessage(`${figures}\n${accountPositionLine(position)}`)
 }
 
 export function formatTradePrice(value) {
@@ -856,7 +892,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, and unrealised PnL on one KeyGen thread, and the same text to Telegram when that webhook is configured. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price. Returns an unsigned open, close, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price. Returns an unsigned open, close, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -870,7 +906,7 @@ export default async function plugin(pi) {
       addToPosition: { type: 'string', description: 'Two percents, such as "50 25". When the previous candle closes at least the first percent of the way from entry to target, add the second percent of the remaining free collateral once.' },
       removeFromPosition: { type: 'string', description: 'Two percents, such as "75 50". When the previous candle closes at least the first percent of the way from entry to target, close the second percent of the current position once.' },
       trailingStop: { type: 'string', description: 'Two percents, such as "50 5". When the previous candle closes at least the first percent of the way from entry to target, set the stop back from that close by the second percent of the entry-to-target range. Later closes tighten it again.' },
-      message: { type: 'boolean', description: 'When true, and mode is not backtest, at the start post spot USDC available, the perp account value, and the unrealised PnL of open perpetuals. The first post opens one KeyGen thread. Later posts reply on that thread. The same account text is sent to Telegram when that webhook is configured. An open, a close, or a rule update on that run is a second reply on the same thread, with the action and the price. Backtest does not post.' },
+      message: { type: 'boolean', description: 'When true, and mode is not backtest, at the start post spot USDC available, the perp account value, the unrealised PnL of open perpetuals, and the open position on this market: long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. The first post opens one KeyGen thread. Later posts reply on that thread. The same account text is sent to Telegram when that webhook is configured. An open, a close, or a rule update on that run is a second reply on the same thread, with the action and the price. Backtest does not post.' },
       keygen: { type: 'string', description: 'KeyGen id to read and message. Omit it to use the preferred KeyGen for this chat. An Ethereum address is rejected.' },
       lookbackDays: { type: 'number' },
       percent: { type: 'number' },
@@ -937,7 +973,16 @@ export default async function plugin(pi) {
       if (leverageRead.error) return finish({ error: leverageRead.error })
 
       if (messageOn && mode !== 'backtest') {
-        const posted = await postAccountStatus(pi, hl, chainId, keyGen.address, keyGen.keyGenId, leverageRead.accountValue)
+        const posted = await postAccountStatus(
+          pi,
+          hl,
+          chainId,
+          keyGen.address,
+          keyGen.keyGenId,
+          leverageRead.accountValue,
+          market,
+          leverageRead.markPx,
+        )
         if (posted.error) return finish({ error: posted.error })
         accountNotice = posted.notice
       }
@@ -1090,22 +1135,29 @@ async function sendTelegramStatus(pi, body) {
   }
 }
 
-async function postAccountStatus(pi, hl, chainId, address, keyGenId, perpAccountUsd) {
+async function postAccountStatus(pi, hl, chainId, address, keyGenId, perpAccountUsd, market, markPx) {
   let balances
   let positions
+  let orders = []
   try {
-    const pair = await Promise.all([
+    const jobs = [
       hl.hyperliquidFetchUsdClassBalancesSummary({ chainId, executorAddress: address }),
       hl.hyperliquidFetchPositionsForExecutor({ chainId, executorAddress: address }),
-    ])
-    balances = pair[0]
-    positions = pair[1]
+    ]
+    if (typeof hl.hyperliquidFetchOrdersForExecutor === 'function') {
+      jobs.push(hl.hyperliquidFetchOrdersForExecutor({ chainId, executorAddress: address }).catch(() => ({ orders: [] })))
+    }
+    const fetched = await Promise.all(jobs)
+    balances = fetched[0]
+    positions = fetched[1]
+    orders = fetched[2] && fetched[2].orders ? fetched[2].orders : []
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) }
   }
   const spot = num(balances && balances.balances && balances.balances.spotUsdcAvailable) || 0
   const unrealised = sumUnrealisedPnl(positions && positions.positions)
-  const body = accountStatusMessage(spot, perpAccountUsd, unrealised)
+  const position = openPositionSnapshot(market, positions && positions.positions, orders, markPx, hl)
+  const body = accountStatusMessage(spot, perpAccountUsd, unrealised, position)
   const sent = await sendAccountThread(pi, address, body, keyGenId)
   if (sent.error) return sent
   const telegram = await sendTelegramStatus(pi, body)
@@ -1191,7 +1243,8 @@ async function readKeyGenLeverage(hl, chainId, market, address) {
   }
   const accountValue = num(context && context.account && context.account.accountValueUsd) || 0
   const withdrawable = num(context && context.account && context.account.withdrawableUsd) || 0
-  return { leverage, accountValue, withdrawable }
+  const markPx = num(context && context.activeAsset && context.activeAsset.markPx) || 0
+  return { leverage, accountValue, withdrawable, markPx }
 }
 
 async function readBook(hl, chainId, market, mode, address) {
