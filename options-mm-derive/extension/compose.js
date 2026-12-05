@@ -1,11 +1,4 @@
 const PLACEHOLDER_KEY = { pubkeyhex: '11'.repeat(32), keylist: [] }
-const ORDER_NONCE_LEAD_MS = 4 * 60 * 1000
-
-/** Derive accepts an order only when its nonce is within five minutes of delivery. */
-function orderNonce(nowMs = Date.now()) {
-  const nanos = BigInt(nowMs + ORDER_NONCE_LEAD_MS) * 1_000_000n + BigInt(Math.floor(Math.random() * 1_000_000))
-  return nanos.toString()
-}
 
 function signatureOf(built) {
   const body = built && built.bodyForSign
@@ -46,7 +39,6 @@ export async function composeSignatures(derive, wallet, orders) {
       direction: order.direction,
       amount: order.amount,
       limitPrice: order.limitPrice,
-      nonce: orderNonce(),
       maxFee: '1000',
       orderType: 'limit',
       timeInForce: order.timeInForce,
