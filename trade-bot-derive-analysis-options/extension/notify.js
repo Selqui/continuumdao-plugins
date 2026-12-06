@@ -38,12 +38,6 @@ export function statusMessage(subaccountId, balance, detail, after) {
   return `${BOT_NAME}\n${balanceLine(subaccountId, balance, after)}\n${detail}`
 }
 
-function clip(text) {
-  const value = String(text || '').replace(/\s+/g, ' ').trim()
-  if (value.length <= 90) return value
-  return `${value.slice(0, 87)}...`
-}
-
 function sentence(parts) {
   const text = parts.filter(Boolean).join('. ').replace(/\s+/g, ' ').trim()
   if (!text) return ''
@@ -64,6 +58,35 @@ function legText(action) {
   const bought = ((action && action.bought) || []).map((leg) => `buy ${leg.type} ${leg.strike}`)
   const sold = ((action && action.sold) || []).map((leg) => `sell ${leg.type} ${leg.strike}`)
   return [...bought, ...sold].join(', ')
+}
+
+function formatPrice(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return 'none'
+  return n.toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1')
+}
+
+function liveSentence(live) {
+  const parts = []
+  for (const position of live || []) {
+    const legs = (position.legs || []).map((leg) => {
+      const name = leg.instrumentName || [leg.type, leg.strike].filter((part) => part != null && part !== '').join(' ')
+      return [leg.action, name].filter(Boolean).join(' ')
+    }).filter(Boolean)
+    if (!legs.length) continue
+    const entry = position.entry != null ? formatPrice(position.entry) : 'none'
+    parts.push(`Entry ${entry}. ${legs.join(', ')}`)
+  }
+  return parts.join('. ')
+}
+
+/** Target, invalidation, and the open options. An empty book says there is no trade. */
+export function passDetail(row) {
+  const target = row && row.target != null ? formatPrice(row.target) : 'none'
+  const invalidation = row && row.invalidation != null ? formatPrice(row.invalidation) : 'none'
+  const levels = `Target ${target}. Invalidation ${invalidation}.`
+  const live = liveSentence(row && row.live)
+  return live ? `${levels}\n${live}.` : `${levels}\nNo trade.`
 }
 
 function levelText(action) {
@@ -96,48 +119,18 @@ export function closeDetail(action) {
   ])
 }
 
-export function noTradeDetail(rows) {
-  const bits = (rows || []).map((row) => `${row.market || 'market'}: ${clip(row.reason || 'no setup')}`)
-  return `No trade. ${bits.join(' ')}`.trim()
-}
-
 export function tradeNotices(results, account) {
   const subaccountId = account && account.subaccountId
   const balance = account && account.balance
   const balanceAfter = account && account.balanceAfter != null ? account.balanceAfter : balance
   const notices = []
-  const idle = []
   for (const row of results || []) {
-    if (!row || row.error) {
-      idle.push({ market: row && row.market, reason: row && row.error })
-      continue
-    }
-    const actions = Array.isArray(row.actions) ? row.actions : []
-    let traded = false
-    for (const action of actions) {
-      if (action && action.decision === 'close') {
-        traded = true
-        notices.push({
-          kind: 'close',
-          body: statusMessage(subaccountId, balanceAfter, closeDetail(action), true),
-        })
-      } else if (action && action.decision === 'open') {
-        traded = true
-        notices.push({
-          kind: 'open',
-          body: statusMessage(subaccountId, balance, openDetail(action), false),
-        })
-      }
-    }
-    if (!traded) {
-      const nothing = actions.find((action) => action && action.decision === 'nothing')
-      idle.push({ market: row.market, reason: nothing && nothing.reason })
-    }
-  }
-  if (idle.length) {
+    const actions = row && Array.isArray(row.actions) ? row.actions : []
+    const closed = actions.some((action) => action && action.decision === 'close')
+    const live = row && Array.isArray(row.live) && row.live.length > 0
     notices.push({
-      kind: 'none',
-      body: statusMessage(subaccountId, balance, noTradeDetail(idle), false),
+      kind: live ? 'open' : 'none',
+      body: statusMessage(subaccountId, closed ? balanceAfter : balance, passDetail(row), closed),
     })
   }
   return notices

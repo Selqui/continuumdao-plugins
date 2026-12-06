@@ -190,7 +190,18 @@ function directionalRoute({ analysisType, analysis, idea, phase }) {
   const pattern = readPattern(analysis)
   const patternName = analysisType === 'chart_patterns' ? (pattern.name || pattern.id || null) : null
   const levels = directionalLevels(idea, analysis)
-  if (!levels.side) return { skip: true, phase, reason: 'No clear trade idea.', pattern: patternName }
+  if (!levels.side) {
+    return {
+      skip: true,
+      phase,
+      reason: 'No clear trade idea.',
+      pattern: patternName,
+      target: levels.target,
+      invalidation: levels.invalidation,
+      statedTarget: levels.target,
+      statedInvalidation: levels.invalidation,
+    }
+  }
   const kept = protectiveLevels(levels.side, levels.entry, levels.target, levels.invalidation)
   const vertical = kept.target != null
   return {
@@ -202,6 +213,8 @@ function directionalRoute({ analysisType, analysis, idea, phase }) {
     entry: levels.entry,
     target: kept.target,
     invalidation: kept.invalidation,
+    statedTarget: levels.target,
+    statedInvalidation: levels.invalidation,
     rangeLow: null,
     rangeHigh: null,
     phase,
@@ -209,17 +222,26 @@ function directionalRoute({ analysisType, analysis, idea, phase }) {
 }
 
 /** Route one analysis to a structure, or a skip reason. A breakout phase closes an inside spread. */
+function withStatedLevels(route, idea, analysis) {
+  const levels = directionalLevels(idea, analysis)
+  return {
+    ...route,
+    statedTarget: levels.target,
+    statedInvalidation: levels.invalidation,
+  }
+}
+
 export function routeStructure({ analysisType, analysis, idea, spot }) {
   const pattern = readPattern(analysis)
   const phase = explicitPhase(analysis)
   if (analysisType === 'chart_patterns' && patternFamily(analysis) === 'channel') {
     const bounds = channelBounds(analysis)
     const name = pattern.name || pattern.id
-    if (!bounds) return { skip: true, phase: phase || 'inside', reason: 'Channel has no bounds.', pattern: name }
+    if (!bounds) return withStatedLevels({ skip: true, phase: phase || 'inside', reason: 'Channel has no bounds.', pattern: name }, idea, analysis)
     const insideSpot = spot > bounds.rangeLow && spot < bounds.rangeHigh
     const broken = phase === 'breakout' || (phase !== 'inside' && !insideSpot)
     if (!broken) {
-      return {
+      return withStatedLevels({
         structure: 'iron-condor',
         side: 'neutral',
         pattern: name,
@@ -228,14 +250,14 @@ export function routeStructure({ analysisType, analysis, idea, spot }) {
         rangeLow: bounds.rangeLow,
         rangeHigh: bounds.rangeHigh,
         phase: 'inside',
-      }
+      }, idea, analysis)
     }
     return directionalRoute({ analysisType, analysis, idea, phase: 'breakout' })
   }
   if (analysisType === 'chart_patterns' && patternFamily(analysis) === 'triangle') {
     const name = pattern.name || pattern.id
     if (phase === 'breakout') return directionalRoute({ analysisType, analysis, idea, phase: 'breakout' })
-    return {
+    return withStatedLevels({
       structure: 'straddle',
       side: 'neutral',
       pattern: name,
@@ -245,7 +267,7 @@ export function routeStructure({ analysisType, analysis, idea, spot }) {
       rangeHigh: null,
       allowStrangle: true,
       phase: 'inside',
-    }
+    }, idea, analysis)
   }
   return directionalRoute({
     analysisType,

@@ -23,20 +23,17 @@ test('message is on only when the argument is present', () => {
   assert.equal(messageRequested('on'), true)
 })
 
-test('an open note names the bot, the subaccount balance, the pattern, and the size', () => {
+test('a note states the target and invalidation, and the live options when a position is open', () => {
   const notes = tradeNotices([{
     market: 'ETH',
-    actions: [{
-      decision: 'open',
-      market: 'ETH',
-      structure: 'bull-call',
-      pattern: 'channel up',
-      qty: 2,
-      netPremium: -1.25,
-      bought: [{ type: 'call', strike: 105 }],
-      sold: [{ type: 'call', strike: 110 }],
-      target: 110,
-      invalidation: 90,
+    target: 1400,
+    invalidation: 1280.5,
+    live: [{
+      entry: 1346,
+      legs: [
+        { action: 'buy', instrumentName: 'ETH-20261211-1350-C' },
+        { action: 'sell', instrumentName: 'ETH-20261211-1400-C' },
+      ],
     }],
   }], account)
   assert.equal(notes.length, 1)
@@ -44,55 +41,53 @@ test('an open note names the bot, the subaccount balance, the pattern, and the s
   assert.equal(notes[0].body, [
     BOT_NAME,
     'Subaccount 42 balance 1000.00 USDC',
-    'Opened ETH bull-call, channel up, qty 2, debit 1.25. buy call 105, sell call 110. target 110, invalidation 90.',
+    'Target 1400. Invalidation 1280.5.',
+    'Entry 1346. buy ETH-20261211-1350-C, sell ETH-20261211-1400-C.',
   ].join('\n'))
 })
 
-test('a close note uses the balance after the close', () => {
+test('a close that leaves no position says there is no trade and uses the balance after the close', () => {
   const notes = tradeNotices([{
     market: 'ETH',
-    actions: [{
-      decision: 'close',
-      market: 'ETH',
-      structure: 'iron-condor',
-      pattern: 'channel up',
-      qty: 1,
-      reason: 'breakout',
-      legs: [
-        { action: 'buy', type: 'put', strike: 90 },
-        { action: 'sell', type: 'put', strike: 95 },
-      ],
-    }],
+    target: 1400,
+    invalidation: 1280,
+    live: [],
+    actions: [{ decision: 'close', market: 'ETH', reason: 'breakout' }],
   }], account)
-  assert.equal(notes[0].kind, 'close')
-  assert.match(notes[0].body, new RegExp(`^${BOT_NAME}\\nSubaccount 42 balance after 1040.00 USDC\\n`))
-  assert.match(notes[0].body, /Closed ETH iron-condor, channel up, qty 1, breakout/)
-  assert.match(notes[0].body, /buy put 90, sell put 95/)
-})
-
-test('no open or close says there was no trade', () => {
-  const notes = tradeNotices([
-    { market: 'ETH', actions: [{ decision: 'nothing', reason: 'This chart pattern already has an entry.' }] },
-    { market: 'BTC', error: 'Derive returned 0 candles.' },
-  ], account)
-  assert.equal(notes.length, 1)
   assert.equal(notes[0].kind, 'none')
-  assert.match(notes[0].body, /^trade-bot-derive-analysis-options\nSubaccount 42 balance 1000.00 USDC\nNo trade\. ETH: This chart pattern already has an entry\. BTC: Derive returned 0 candles\./)
+  assert.match(notes[0].body, new RegExp(`^${BOT_NAME}\\nSubaccount 42 balance after 1040.00 USDC\\n`))
+  assert.match(notes[0].body, /Target 1400\. Invalidation 1280\.\nNo trade\.$/)
 })
 
-test('a breakout close is posted before the new open, and an idle market is still named', () => {
+test('no open position says there is no trade', () => {
+  const notes = tradeNotices([
+    { market: 'ETH', target: null, invalidation: null },
+    { market: 'BTC', target: 90000, invalidation: 80000, error: 'Derive returned 0 candles.' },
+  ], account)
+  assert.deepEqual(notes.map((note) => note.kind), ['none', 'none'])
+  assert.match(notes[0].body, /Target none\. Invalidation none\.\nNo trade\.$/)
+  assert.match(notes[1].body, /Target 90000\. Invalidation 80000\.\nNo trade\.$/)
+  assert.doesNotMatch(notes[0].body, /ETH 1346/)
+})
+
+test('a breakout that opens a new position names the options still live', () => {
   const notes = tradeNotices([
     {
       market: 'ETH',
+      target: 1400,
+      invalidation: 1280,
+      live: [{ legs: [{ action: 'buy', type: 'call', strike: 1350 }, { action: 'sell', type: 'call', strike: 1400 }] }],
       actions: [
-        { decision: 'close', market: 'ETH', structure: 'iron-condor', pattern: 'channel up', qty: 1, reason: 'breakout' },
-        { decision: 'open', market: 'ETH', structure: 'bull-call', pattern: 'channel up', qty: 1, netPremium: -2, side: 'long' },
+        { decision: 'close', market: 'ETH', reason: 'breakout' },
+        { decision: 'open', market: 'ETH' },
       ],
     },
-    { market: 'BTC', actions: [{ decision: 'nothing', reason: 'no setup' }] },
+    { market: 'BTC', target: null, invalidation: null, actions: [{ decision: 'nothing', reason: 'no setup' }] },
   ], account)
-  assert.deepEqual(notes.map((note) => note.kind), ['close', 'open', 'none'])
-  assert.match(notes[2].body, /No trade\. BTC: no setup/)
+  assert.deepEqual(notes.map((note) => note.kind), ['open', 'none'])
+  assert.match(notes[0].body, /balance after 1040\.00 USDC/)
+  assert.match(notes[0].body, /buy call 1350, sell call 1400\./)
+  assert.match(notes[1].body, /No trade\.$/)
 })
 
 test('a new KeyGen post opens the bot thread and a later post replies', () => {

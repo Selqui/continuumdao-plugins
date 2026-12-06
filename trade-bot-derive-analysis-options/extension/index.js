@@ -504,6 +504,17 @@ async function decideMarket(input) {
   let spot = 0
   let nowSec = 0
   let bookNote = ''
+  function withLevels(result, route) {
+    const levels = { ...result }
+    if (spot > 0) levels.spot = spot
+    if (route) {
+      const statedTarget = route.statedTarget !== undefined ? route.statedTarget : route.target
+      const statedInvalidation = route.statedInvalidation !== undefined ? route.statedInvalidation : route.invalidation
+      levels.target = statedTarget ?? null
+      levels.invalidation = statedInvalidation ?? null
+    }
+    return levels
+  }
   const finish = (result) => {
     const noted = candleNote
       ? { ...result, candlesRequested: candleCount, candlesUsed: candles.length, candleNote }
@@ -544,6 +555,27 @@ async function decideMarket(input) {
   }
   const entries = bookEntries(state[market])
   state[market] = { entries }
+  function listedOpen(book) {
+    const live = []
+    for (const entry of Object.values(book || {})) {
+      const open = entry && entry.open
+      if (!open || !Array.isArray(open.legs) || !open.legs.length) continue
+      live.push({
+        qty: open.qty,
+        entry: open.entry ?? null,
+        legs: open.legs.map((leg) => ({
+          action: leg.action,
+          type: leg.type,
+          strike: leg.strike,
+          instrumentName: leg.instrumentName ?? null,
+        })),
+      })
+    }
+    return live
+  }
+  function withLive(result, route) {
+    return { ...withLevels(result, route), live: listedOpen(entries) }
+  }
   const last = candles[candles.length - 1]
   spot = num(last.close)
   nowSec = last.timestampMs != null ? last.timestampMs / 1000 : Date.now() / 1000
@@ -558,7 +590,7 @@ async function decideMarket(input) {
     interval,
     surfaceOn,
   )
-  if (chain.error) return finish({ market, error: chain.error })
+  if (chain.error) return finish(withLive({ market, error: chain.error }))
 
   const actions = []
   let dirty = false
@@ -630,7 +662,7 @@ async function decideMarket(input) {
   const primary = await runAnalysis(pi, ideas, analysisType, candles, settings)
   if (primary.error) {
     if (dirty) await writePositionState(stateFile, state)
-    return finish({ market, error: primary.error, actions })
+    return finish(withLive({ market, error: primary.error, actions }))
   }
   const route = routeStructure({ analysisType, analysis: primary.analysis, idea: primary.idea, spot })
   const slot = entrySlot({ analysisType, pattern: route.pattern })
@@ -646,7 +678,7 @@ async function decideMarket(input) {
         pattern: route.pattern,
         model,
       })
-      return finish({ market, actions })
+      return finish(withLive({ market, actions }, route))
     }
   }
   if (route.skip) {
@@ -660,7 +692,7 @@ async function decideMarket(input) {
     if (!actions.length || actions.some((row) => row.reason === 'breakout')) {
       actions.push({ market, decision: 'nothing', reason: route.reason, pattern: route.pattern, model })
     }
-    return finish({ market, actions })
+    return finish(withLive({ market, actions }, route))
   }
   const key = episodeKey({ analysisType, pattern: route.pattern, side: route.side })
   if (current.open) {
@@ -673,7 +705,7 @@ async function decideMarket(input) {
       pattern: current.open.pattern || route.pattern,
       model,
     })
-    return finish({ market, actions })
+    return finish(withLive({ market, actions }, route))
   }
   if (current.consumedEpisode && current.consumedEpisode !== key) {
     current.consumedEpisode = null
@@ -682,7 +714,7 @@ async function decideMarket(input) {
   if (current.consumedEpisode === key) {
     if (dirty) await writePositionState(stateFile, state)
     actions.push({ market, decision: 'nothing', reason: 'This pattern episode was already traded.', pattern: route.pattern, model })
-    return finish({ market, actions })
+    return finish(withLive({ market, actions }, route))
   }
   let opened = tryOpen({
     route,
@@ -725,7 +757,7 @@ async function decideMarket(input) {
   if (opened.error) {
     if (dirty) await writePositionState(stateFile, state)
     actions.push({ market, decision: 'nothing', reason: opened.error, model, priceSource: chain.priceSource })
-    return finish({ market, actions })
+    return finish(withLive({ market, actions }, route))
   }
   const reserved = opened.risk * opened.qty
   const open = {
@@ -775,7 +807,7 @@ async function decideMarket(input) {
     expiryShifted: opened.expiryShifted,
     ...(mode === 'live' ? { payload: payloadFor('open', opened, opened.qty, subaccountId), subaccountId } : {}),
   })
-  return finish({ market, actions })
+  return finish(withLive({ market, actions }, route))
 }
 
 function liveBook(open) {
