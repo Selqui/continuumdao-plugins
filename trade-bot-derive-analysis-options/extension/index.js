@@ -296,8 +296,9 @@ async function readLiveCollateral(derive, wallet, tradingAccount) {
   const subaccountId = chosen.subaccountId
   try {
     const desk = await derive.deriveFetchAccountDeskSummary({ wallet, subaccountId })
-    const free = num(desk && desk.margin && desk.margin.freeOnEquity)
-    return { collateral: free != null ? free : 0, subaccountId }
+    const margin = desk && desk.margin
+    const deposit = num(margin && margin.collateralsValue) ?? num(desk && desk.collateralsValue)
+    return { collateral: deposit != null ? deposit : 0, subaccountId }
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) }
   }

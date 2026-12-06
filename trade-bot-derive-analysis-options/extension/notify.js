@@ -74,19 +74,24 @@ function liveSentence(live) {
       return [leg.action, name].filter(Boolean).join(' ')
     }).filter(Boolean)
     if (!legs.length) continue
-    const entry = position.entry != null ? formatPrice(position.entry) : 'none'
-    parts.push(`Entry ${entry}. ${legs.join(', ')}`)
+    const entry = position.entry != null ? `Entry ${formatPrice(position.entry)}. ` : ''
+    parts.push(`${entry}${legs.join(', ')}`)
   }
   return parts.join('. ')
 }
 
-/** Target, invalidation, and the open options. An empty book says there is no trade. */
+/** Open options name their target and invalidation when those prices exist. An empty book says there is no trade. */
 export function passDetail(row) {
-  const target = row && row.target != null ? formatPrice(row.target) : 'none'
-  const invalidation = row && row.invalidation != null ? formatPrice(row.invalidation) : 'none'
-  const levels = `Target ${target}. Invalidation ${invalidation}.`
   const live = liveSentence(row && row.live)
-  return live ? `${levels}\n${live}.` : `${levels}\nNo trade.`
+  if (!live) {
+    const name = row && row.market ? String(row.market).trim() : ''
+    const price = row && Number(row.spot) > 0 ? formatPrice(row.spot) : ''
+    return name && price ? `No trade. ${name} price ${price}.` : 'No trade.'
+  }
+  const levels = []
+  if (row && row.target != null) levels.push(`Target ${formatPrice(row.target)}.`)
+  if (row && row.invalidation != null) levels.push(`Invalidation ${formatPrice(row.invalidation)}.`)
+  return levels.length ? `${levels.join(' ')}\n${live}.` : `${live}.`
 }
 
 function levelText(action) {

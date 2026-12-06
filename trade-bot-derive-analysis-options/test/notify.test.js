@@ -56,18 +56,20 @@ test('a close that leaves no position says there is no trade and uses the balanc
   }], account)
   assert.equal(notes[0].kind, 'none')
   assert.match(notes[0].body, new RegExp(`^${BOT_NAME}\\nSubaccount 42 balance after 1040.00 USDC\\n`))
-  assert.match(notes[0].body, /Target 1400\. Invalidation 1280\.\nNo trade\.$/)
+  assert.match(notes[0].body, /No trade\.$/)
+  assert.doesNotMatch(notes[0].body, /Target/)
 })
 
-test('no open position says there is no trade', () => {
+test('no open position says there is no trade and names the asset price', () => {
   const notes = tradeNotices([
-    { market: 'ETH', target: null, invalidation: null },
-    { market: 'BTC', target: 90000, invalidation: 80000, error: 'Derive returned 0 candles.' },
+    { market: 'ETH', spot: 1346.2, target: 1509.42, invalidation: null },
+    { market: 'BTC', spot: 98000, target: 90000, invalidation: 80000, error: 'Derive returned 0 candles.' },
   ], account)
   assert.deepEqual(notes.map((note) => note.kind), ['none', 'none'])
-  assert.match(notes[0].body, /Target none\. Invalidation none\.\nNo trade\.$/)
-  assert.match(notes[1].body, /Target 90000\. Invalidation 80000\.\nNo trade\.$/)
-  assert.doesNotMatch(notes[0].body, /ETH 1346/)
+  assert.match(notes[0].body, /No trade\. ETH price 1346\.2\.$/)
+  assert.match(notes[1].body, /No trade\. BTC price 98000\.$/)
+  assert.doesNotMatch(notes[0].body, /Target/)
+  assert.doesNotMatch(notes[1].body, /Target 90000/)
 })
 
 test('a breakout that opens a new position names the options still live', () => {
