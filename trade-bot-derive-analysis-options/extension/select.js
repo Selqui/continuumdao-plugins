@@ -432,6 +432,73 @@ export function legsToClose(legs, qty, book) {
   return { legs: [], waiting: null, done: true }
 }
 
+function mentionedOrders(actions) {
+  const names = new Set()
+  const opening = new Set()
+  for (const action of actions || []) {
+    if (!action) continue
+    const legs = [
+      ...((action.payload && action.payload.legs) || []),
+      ...(action.bought || []),
+      ...(action.sold || []),
+    ]
+    for (const leg of legs) {
+      const name = instrumentKey(leg)
+      if (!name) continue
+      names.add(name)
+      const direction = String(leg.direction || leg.action || '').toLowerCase()
+      if (action.decision === 'open' && direction === 'buy') opening.add(name)
+    }
+    if (action.decision === 'open') {
+      for (const leg of action.bought || []) {
+        const name = instrumentKey(leg)
+        if (name) opening.add(name)
+      }
+    }
+  }
+  return { names, opening }
+}
+
+function planKeepsOption(name, amount, plans, book, opening) {
+  for (const open of plans || []) {
+    const legs = (open && open.legs) || []
+    const leg = legs.find((row) => instrumentKey(row) === name)
+    if (!leg) continue
+    if (leg.action === 'buy' && amount > 0) return true
+    if (leg.action !== 'sell' || !(amount < 0)) continue
+    const longs = legs.filter((row) => row.action === 'buy')
+    if (!longs.length) continue
+    const covered = longs.every((row) => (book.held.get(instrumentKey(row)) || 0) > 1e-9)
+    const buying = longs.some((row) => opening.has(instrumentKey(row)))
+    if (covered || buying) return true
+  }
+  return false
+}
+
+/**
+ * Held options this decision does not use.
+ * A planned long stays. A short stays when a covering long is already on the account,
+ * or this run is buying that long. Anything else is closed after the planned actions.
+ */
+export function unexplainedOptions(book, plans, actions, underlying) {
+  if (!book || !book.held) return []
+  const prefix = String(underlying || '').trim().toUpperCase()
+  if (!prefix) return []
+  const { names, opening } = mentionedOrders(actions)
+  const leftovers = []
+  for (const [name, amount] of book.held) {
+    if (!name.startsWith(`${prefix}-`) || !/-\d{8}-\d/.test(name)) continue
+    if (names.has(name)) continue
+    if (planKeepsOption(name, amount, plans, book, opening)) continue
+    leftovers.push({
+      instrumentName: name,
+      amount,
+      side: amount > 0 ? 'long' : 'short',
+    })
+  }
+  return leftovers
+}
+
 /** Legs that are already positions or have a resting order. An unsent short stays off the note. */
 export function legsOnTheBook(legs, qty, book) {
   if (!book) return legs || []

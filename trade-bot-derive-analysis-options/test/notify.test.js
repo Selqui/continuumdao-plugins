@@ -91,6 +91,23 @@ test('an open pair states its mark value and the unrealised pnl', () => {
   assert.doesNotMatch(unpriced[0].body, /PnL/)
 })
 
+test('a leftover option is named when the book has no planned position', () => {
+  const notes = tradeNotices([{
+    market: 'ETH',
+    spot: 1438,
+    target: 1554,
+    live: [],
+    actions: [{
+      decision: 'close',
+      reason: 'The short option has no covering long.',
+      instrumentName: 'ETH-20261211-1550-C',
+      payload: { legs: [{ instrumentName: 'ETH-20261211-1550-C', direction: 'buy' }] },
+    }],
+  }], account)
+  assert.match(notes[0].body, /Closing ETH-20261211-1550-C\./)
+  assert.doesNotMatch(notes[0].body, /No trade/)
+})
+
 test('a close that leaves no position says there is no trade and uses the balance after the close', () => {
   const notes = tradeNotices([{
     market: 'ETH',

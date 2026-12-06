@@ -112,10 +112,25 @@ function liveSentence(live) {
   return parts.join('. ')
 }
 
+function leftoverClose(row) {
+  const names = []
+  for (const action of (row && row.actions) || []) {
+    if (!action || action.decision !== 'close') continue
+    const reason = String(action.reason || '')
+    if (reason !== 'The short option has no covering long.' && reason !== 'The option is not part of the open structure.') continue
+    const leg = action.payload && action.payload.legs && action.payload.legs[0]
+    const name = action.instrumentName || (leg && leg.instrumentName)
+    if (name && !names.includes(name)) names.push(name)
+  }
+  return names.length ? `Closing ${names.join(', ')}.` : ''
+}
+
 /** Open options name their target and invalidation when those prices exist. An empty book says there is no trade. */
 export function passDetail(row) {
   const live = liveSentence(row && row.live)
+  const closing = leftoverClose(row)
   if (!live) {
+    if (closing) return closing
     const name = row && row.market ? String(row.market).trim() : ''
     const price = row && Number(row.spot) > 0 ? formatPrice(row.spot) : ''
     return name && price ? `No trade. ${name} price ${price}.` : 'No trade.'
@@ -128,7 +143,8 @@ export function passDetail(row) {
     ? `Options ${formatUsdc(worth.value)}. Unrealised PnL: ${formatSignedUsdc(worth.pnl)}.`
     : ''
   const head = [valueLine, levels.join(' ')].filter(Boolean).join('\n')
-  return head ? `${head}\n${live}.` : `${live}.`
+  const body = head ? `${head}\n${live}.` : `${live}.`
+  return closing ? `${body}\n${closing}` : body
 }
 
 function levelText(action) {

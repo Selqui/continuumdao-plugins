@@ -9,6 +9,7 @@ import {
   episodeKey,
   parseUnderlyings,
   accountBook,
+  unexplainedOptions,
   legsToClose,
   legsToOpen,
   positionConflict,
@@ -447,6 +448,48 @@ test('a short waits until the covering long is a position, and a close buys the 
   const shortFlat = accountBook([{ instrumentName: 'ETH-20261211-1450-C', amount: '3' }], [])
   assert.deepEqual(legsToClose(bull, 3, shortFlat).legs.map((leg) => leg.instrumentName), ['ETH-20261211-1450-C'])
   assert.equal(legsToClose(bull, 3, empty).done, true)
+})
+
+test('a lone option is closed only when the decision does not use it', () => {
+  const plan = {
+    qty: 3,
+    legs: [
+      { action: 'buy', instrumentName: 'ETH-20261211-1450-C' },
+      { action: 'sell', instrumentName: 'ETH-20261211-1550-C' },
+    ],
+  }
+  const loneLong = accountBook([{ instrumentName: 'ETH-20261211-1450-C', amount: '3' }], [])
+  assert.deepEqual(unexplainedOptions(loneLong, [plan], [], 'ETH'), [])
+  const nakedShort = accountBook([{ instrumentName: 'ETH-20261211-1550-C', amount: '-3' }], [])
+  assert.deepEqual(unexplainedOptions(nakedShort, [plan], [], 'ETH'), [{
+    instrumentName: 'ETH-20261211-1550-C',
+    amount: -3,
+    side: 'short',
+  }])
+  const buyingLong = [{
+    decision: 'open',
+    payload: { legs: [{ instrumentName: 'ETH-20261211-1450-C', direction: 'buy' }] },
+  }]
+  assert.deepEqual(unexplainedOptions(nakedShort, [plan], buyingLong, 'ETH'), [])
+  const covered = accountBook([
+    { instrumentName: 'ETH-20261211-1450-C', amount: '3' },
+    { instrumentName: 'ETH-20261211-1550-C', amount: '-3' },
+  ], [])
+  assert.deepEqual(unexplainedOptions(covered, [plan], [], 'ETH'), [])
+  const single = { qty: 1, legs: [{ action: 'buy', instrumentName: 'ETH-20261211-1400-C' }] }
+  const longCall = accountBook([{ instrumentName: 'ETH-20261211-1400-C', amount: '1' }], [])
+  assert.deepEqual(unexplainedOptions(longCall, [single], [], 'ETH'), [])
+  const stray = accountBook([{ instrumentName: 'ETH-20261211-1600-C', amount: '2' }], [])
+  assert.deepEqual(unexplainedOptions(stray, [plan], [], 'ETH'), [{
+    instrumentName: 'ETH-20261211-1600-C',
+    amount: 2,
+    side: 'long',
+  }])
+  const alreadyClosing = [{
+    decision: 'close',
+    payload: { legs: [{ instrumentName: 'ETH-20261211-1600-C', direction: 'sell' }] },
+  }]
+  assert.deepEqual(unexplainedOptions(stray, [plan], alreadyClosing, 'ETH'), [])
 })
 
 test('an opposite direction conflicts with the open options, and a skipped idea does not', () => {
