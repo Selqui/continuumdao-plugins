@@ -9,7 +9,7 @@ Fair value is the selected model's price of the stored Derive snapshot. Dry-run 
 Chat command:
 
 ```text
-/trade-bot-derive-analysis-options <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [target-range-percent <percent>] [surface] [message] [keygen <KeyGen id>]
+/trade-bot-derive-analysis-options <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [target-range-percent <percent>] [surface] [message] [keygen <KeyGen id>] [tradingAccount <id>]
 ```
 
 The first word is one market, or several markets separated by commas. Then come the interval, the candle count, and the analysis. The rest may follow in any order. `buy-delta-days` and `sell-delta-days` are required.
@@ -59,6 +59,7 @@ Each underlying can hold one open entry per chart pattern, so a channel and a tr
 - `target-range-percent` — a percentage, written as `80` or `80%`. Default `100`. The short strike of a bull call or a bear put is placed at this share of the distance from the entry to the analysis target, and the spread closes when spot trades through that same price. `100` uses the target itself. The analysis target is not the exit, because that price is not always met. An iron condor, a straddle, and a strangle do not use this price.
 - `message` — omit it, or include the word. With the word, and when the mode is not backtest, the plugin posts each note to Telegram and to the KeyGen. Without the word, nothing is posted.
 - `keygen` — omit it to use the preferred KeyGen for this chat, or pass a KeyGen id. Dry-run and live check whether that Ethereum address is registered with Derive. Backtest does not. Registration lasts about 7 days. An unregistered address returns a login signature. The caller waits 1 minute, then calls again. A saved login returns the registration signature. After another 1 minute wait, the next call continues the analysis. The plugin does not sign either one. Live also reads that address for collateral.
+- `tradingAccount` — Derive subaccount id. Live reads collateral from that account and writes the same id on each order. Omit it and the pass uses the first subaccount, which is the empty fallback when a trading account also exists.
 
 The analysis periods and the chart-pattern confidence come from `trade-desk.yaml` on the node. The plugin does not read that file. The agent passes the desk lines in with the call.
 

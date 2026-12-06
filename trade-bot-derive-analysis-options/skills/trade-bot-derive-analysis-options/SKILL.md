@@ -27,6 +27,7 @@ Do not call an `analyze_` chart tool in the same turn, and do not draw a chart f
 - `targetRangePercent` is the share of the distance from the entry to the analysis target. The default is 100. `80` and `80%` are the same. The short strike of a bull call or a bear put uses that price, and the spread closes when spot trades through it. The stored `target` stays the analysis target. `optionTarget` is the close price and the strike price. An iron condor, a straddle, and a strangle do not use it.
 - `message` is optional. Omit it and nothing is posted. When it is on, and `mode` is not `backtest`, the plugin posts the notes below. Dry-run then reads the Derive subaccount only for that note.
 - `keygen` is optional. Omit it for the preferred KeyGen. Dry-run and live check that address. Backtest does not. Live also reads its Derive collateral.
+- `tradingAccount` is the Derive subaccount id the live pass reads and trades. Omit it and the pass uses the first subaccount Derive returns, which is the empty fallback when a trading account also exists. The result and the note name that id.
 
 ## Registration
 
@@ -68,4 +69,4 @@ Report `ledger` and `skipped`. `candle` is 1-based. 1 is the oldest candle. An `
 
 ## Live
 
-Live puts `payload` on each open or close action, with `kind` `derive-spread`. Pass each leg to `ctm_derive_build_place_order_multisign` in order. Wait until each request is broadcast before the next. Finish one underlying's actions before the next underlying. This plugin does not sign. A decision of nothing is finished.
+Live puts `payload` on each open or close action, with `kind` `derive-spread`. Pass each leg to `ctm_derive_build_place_order_multisign` in order, with `subaccountId` from that action. Wait until each request is broadcast before the next. Finish one underlying's actions before the next underlying. This plugin does not sign. A decision of nothing is finished.

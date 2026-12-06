@@ -10,6 +10,7 @@
  * Register is the next signature, after that login has been saved.
  */
 
+import { tradingSubaccount } from './account.js'
 import { fallbackChain, priceSnapshotChain, priceSurfaceChain, realizedVol, surfaceRequested, venueRows } from './price.js'
 import { tryOpen, walkBacktest } from './backtest.js'
 import {
@@ -184,7 +185,13 @@ function optionList(legs, quantity, priceOf) {
   }))
 }
 
-function payloadFor(action, built, quantity) {
+function finiteAccount(value) {
+  if (value == null || value === '') return null
+  const n = Number(value)
+  return Number.isFinite(n) ? n : value
+}
+
+function payloadFor(action, built, quantity, subaccountId) {
   const legs = built.legs.map((leg) => ({
     instrumentName: leg.instrumentName,
     direction: action === 'close' ? (leg.action === 'buy' ? 'sell' : 'buy') : leg.action,
@@ -192,11 +199,13 @@ function payloadFor(action, built, quantity) {
     limitPrice: String(action === 'close'
       ? (leg.action === 'buy' ? leg.bid : leg.ask)
       : (leg.action === 'buy' ? leg.ask : leg.bid)),
+    ...(subaccountId != null ? { subaccountId } : {}),
   }))
   return {
     kind: 'derive-spread',
     action,
     structure: built.structure,
+    ...(subaccountId != null ? { subaccountId } : {}),
     legs,
   }
 }
@@ -267,15 +276,16 @@ async function registrationFor(derive, keyGen) {
   }
 }
 
-async function readLiveCollateral(derive, wallet) {
+async function readLiveCollateral(derive, wallet, tradingAccount) {
   let subs
   try {
     subs = await derive.deriveFetchSubaccountsSummary({ wallet })
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) }
   }
-  const subaccountId = Array.isArray(subs && subs.subaccounts) ? subs.subaccounts[0] : null
-  if (!subaccountId) return { error: 'No Derive subaccount, so collateral cannot be read.' }
+  const chosen = tradingSubaccount(subs && subs.subaccounts, tradingAccount)
+  if (chosen.error) return chosen
+  const subaccountId = chosen.subaccountId
   try {
     const desk = await derive.deriveFetchAccountDeskSummary({ wallet, subaccountId })
     const free = num(desk && desk.margin && desk.margin.freeOnEquity)
@@ -317,6 +327,7 @@ export default async function plugin(pi) {
       analysisSettings: { type: 'object', description: 'Desk settings passed in by the caller. This plugin does not read trade-desk.yaml.' },
       message: { type: 'boolean', description: 'When true, and mode is not backtest, post the subaccount balance and each open, close, or no-trade note to Telegram and to one KeyGen thread. Omit it and nothing is posted.' },
       keygen: { type: 'string', description: 'KeyGen id whose Ethereum address is checked for Derive registration. Omit it for the preferred KeyGen. Live also reads that address for collateral.' },
+      tradingAccount: { type: 'number', description: 'Derive subaccount id the live pass reads and trades. Omit it and the pass uses the first subaccount, which is the empty fallback when a trading account also exists.' },
       initialBalanceUsdc: { type: 'string', description: 'Paper collateral for dry-run and backtest. Default 1000.' },
     },
     async execute(args) {
@@ -352,6 +363,7 @@ export default async function plugin(pi) {
       const parsedRange = parseTargetRangePercent(args.targetRangePercent)
       if (parsedRange.error) return { error: parsedRange.error }
       const percent = Number(args.percent) > 0 ? Number(args.percent) : 5
+      const tradingAccount = finiteAccount(args.tradingAccount ?? args['trading-account'] ?? args.subaccount)
       const settings = args.analysisSettings && typeof args.analysisSettings === 'object' ? { ...args.analysisSettings } : {}
       const state = mode === 'backtest' ? {} : await readPositionState(stateFile)
       let collateral = Number(args.initialBalanceUsdc) > 0 ? Number(args.initialBalanceUsdc) : PAPER_COLLATERAL
@@ -370,15 +382,16 @@ export default async function plugin(pi) {
       }
       let desk = { subaccountId: null, balance: null }
       if (mode === 'live') {
-        const account = await readLiveCollateral(derive, keyGen.wallet)
-        if (account.error) return { decision: 'nothing', reason: account.error }
+        const account = await readLiveCollateral(derive, keyGen.wallet, tradingAccount)
+        if (account.error) return tradingAccount != null ? { error: account.error } : { decision: 'nothing', reason: account.error }
         collateral = account.collateral
         subaccountId = account.subaccountId
         desk = { subaccountId: account.subaccountId, balance: account.collateral }
       } else if (mode === 'dry-run') {
         collateral = Math.max(0, collateral - reservedTotal(state))
         if (messageOn && keyGen.wallet) {
-          const account = await readLiveCollateral(derive, keyGen.wallet)
+          const account = await readLiveCollateral(derive, keyGen.wallet, tradingAccount)
+          if (account.error && tradingAccount != null) return { error: account.error }
           if (!account.error) {
             subaccountId = account.subaccountId
             desk = { subaccountId: account.subaccountId, balance: account.collateral }
@@ -419,7 +432,7 @@ export default async function plugin(pi) {
       let balanceAfter = desk.balance
       const closed = results.some((row) => row && Array.isArray(row.actions) && row.actions.some((action) => action && action.decision === 'close'))
       if (closed && keyGen.wallet) {
-        const again = await readLiveCollateral(derive, keyGen.wallet)
+        const again = await readLiveCollateral(derive, keyGen.wallet, tradingAccount)
         if (!again.error) {
           balanceAfter = again.collateral
           if (again.subaccountId != null) desk.subaccountId = again.subaccountId
@@ -569,7 +582,7 @@ async function decideMarket(input) {
       })),
       model,
       priceSource: priced.source || chain.priceSource,
-      ...(mode === 'live' ? { payload: payloadFor('close', closed, closed.qty), subaccountId } : {}),
+      ...(mode === 'live' ? { payload: payloadFor('close', closed, closed.qty, subaccountId), subaccountId } : {}),
     })
     return true
   }
@@ -744,7 +757,7 @@ async function decideMarket(input) {
     model: opened.model || model,
     priceSource: opened.priceSource,
     expiryShifted: opened.expiryShifted,
-    ...(mode === 'live' ? { payload: payloadFor('open', opened, opened.qty), subaccountId } : {}),
+    ...(mode === 'live' ? { payload: payloadFor('open', opened, opened.qty, subaccountId), subaccountId } : {}),
   })
   return finish({ market, actions })
 }

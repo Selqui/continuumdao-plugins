@@ -1,6 +1,6 @@
 ---
 description: Derive option spreads for one or more markets and one analysis type
-argument-hint: <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] [buy-delta-days <n>] [sell-delta-days <n>] [model <name>] [percent] [target-range-percent <percent>] [surface] [message] [keygen <id>]
+argument-hint: <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] [buy-delta-days <n>] [sell-delta-days <n>] [model <name>] [percent] [target-range-percent <percent>] [surface] [message] [keygen <id>] [tradingAccount <id>]
 ---
 
 Load the `trade-bot-derive-analysis-options` skill once, then follow it. Do not load that skill a second time.
@@ -35,6 +35,7 @@ Read the remainder from the left.
 - When the word `surface` is present, pass `surface` true. Otherwise leave it off. The plugin then prices from the tested volatility surface and chooses the long strike inside the delta band. A failed surface refuses the trade. Do not reprice that run with another model.
 - When the word `message` is present, pass `message` true. Otherwise leave it off. On dry-run and live the plugin then posts the notes. Backtest does not post, even when the word is present.
 - `keygen` takes the next token, the KeyGen id. Pass it as `keygen`. Omit it to use the preferred KeyGen for this chat.
+- `tradingAccount` takes the next number, the Derive subaccount id. Pass it as `tradingAccount`. Omit it and live uses the first subaccount.
 
 Dry-run and live check whether the KeyGen Ethereum address is registered with Derive. Backtest does not. Registration lasts about 7 days. If `decision` is `login`, call `tool` once with `toolArguments`, wait `waitSeconds` (1 minute), then call this decision tool again with the same arguments. Do not stop for a person to sign. If that next result is `register`, call `tool` once with `toolArguments`, wait `waitSeconds`, then call this decision tool again. That call continues the analysis. Report `results` when they are present. If the same `decision` is still there after the wait, say that step did not finish and do not open a second copy of that signature.
 
@@ -42,6 +43,6 @@ The tool returns `results` in the same order as `underlyings`. Report each resul
 
 When `message` was passed, dry-run and live post the notes. Without it, and on a backtest, nothing is posted. Do not call `send_keygen_message` or `send_telegram_message` for them. Each note starts with `trade-bot-derive-analysis-options` and the Derive balance of the trading subaccount. A close uses the balance after the close. No open and no close is a note that says `No trade`. The first KeyGen post opens one thread titled `trade-bot-derive-analysis-options`. Later posts reply on it. Quote `messages` when they are present. If `telegramSent` is true, say Telegram received the same text. If `keyGenError` or `telegramError` is set, quote it. The decision still stands.
 
-Only `live` may be followed by a multi-sign request. Walk `results` in order. For each result, walk `actions` in order. Each action with a payload is one structure. Each leg of that payload is one `ctm_derive_build_place_order_multisign` call, in the payload order. Wait until each request is broadcast before the next leg, and finish that structure before the next action. The plugin does not sign. An action of do nothing is finished. Do not invent an order for it.
+Only `live` may be followed by a multi-sign request. Walk `results` in order. For each result, walk `actions` in order. Each action with a payload is one structure. Each leg of that payload is one `ctm_derive_build_place_order_multisign` call, in the payload order. Pass `subaccountId` from that action on every leg. Wait until each request is broadcast before the next leg, and finish that structure before the next action. The plugin does not sign. An action of do nothing is finished. Do not invent an order for it.
 
 On a backtest, each result has its own `ledger` and `skipped`. Report them in underlying order. Quote the underlying, `candle`, the structure, the pattern, `target` and `invalidation` or `rangeLow` and `rangeHigh`, every option bought, every option sold, `pnl`, and `balanceUsdc` on each row. If `analysisError` is set, quote it. Use the `reasons` counts as the explanation.
