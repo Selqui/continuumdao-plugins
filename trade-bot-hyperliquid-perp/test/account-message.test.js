@@ -33,6 +33,28 @@ test('a flat market still names the mark price', () => {
   assert.equal(accountPositionLine(position), 'No currently open BTC position. Price 61000.5.')
 })
 
+test('a flat market names a resting entry, its stop, and its target', () => {
+  const position = openPositionSnapshot('BTC', [], [
+    {
+      coin: 'BTC',
+      side: 'B',
+      limitPx: '45409.0',
+      oid: 1,
+      orderType: 'Limit',
+      triggerPx: '0.0',
+      reduceOnly: false,
+      children: [
+        { coin: 'BTC', side: 'A', oid: 2, orderType: 'Stop Limit', triggerPx: '45364.0', reduceOnly: true },
+        { coin: 'BTC', side: 'A', oid: 3, orderType: 'Take Profit Limit', triggerPx: '48092.0', reduceOnly: true },
+      ],
+    },
+  ], 45973.5, hl)
+  assert.equal(
+    accountPositionLine(position),
+    'No currently open BTC position. BTC long order resting. Entry 45409. Invalidation 45364. Target 48092. Price 45973.5.',
+  )
+})
+
 test('a position without a resting target or stop leaves those words off', () => {
   assert.equal(accountPositionLine({
     market: 'BTC',

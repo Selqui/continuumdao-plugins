@@ -40,7 +40,7 @@ The note has the account figures and the open position on the market being trade
 - **Spot USDC available** is the KeyGen spot USDC that is not on hold.
 - **Perp account** is the Hyperliquid perp account value. A live open is sized from this figure.
 - **Unrealised PnL** is the sum of unrealised profit or loss on open perpetual positions. Each position contributes its own unrealised PnL. A book with no open perpetual is `0.00`. Amounts are shown to two decimal places. A profit has a leading `+`.
-- **Position** is the open perpetual on this market. It names long or short, the entry, the resting target, and the resting stop as the invalidation. The mark price is the current price. A market with no position says there is no currently open position. A missing target or stop is left off the line.
+- **Position** is the open perpetual on this market. It names long or short, the entry, the resting target, and the resting stop as the invalidation. The mark price is the current price. A market with no position says there is no currently open position. A resting unfilled entry is named on that same line, with the side, the entry, the invalidation, and the target. A missing target or stop is left off the line.
 
 The text looks like this:
 
@@ -61,11 +61,11 @@ trade-bot-hyperliquid-perp
 No trade
 ```
 
-When that run opens, closes, or moves a stop, adds, or removes, the second note is posted on the same thread and not on Telegram. A same-direction idea that changes the stop or the target posts that note on the thread and sends the same text to Telegram. The line names the market, the side, the entry, and each new price. Backtest does not post it. An open, a close, an add, and a remove name the side and the market. A stop move names the rule and the new stop. Several actions in one run are one reply, one line each.
+When that run opens, closes, or moves a stop, adds, or removes, the second note is posted on the same thread and not on Telegram. A same-direction idea that changes the stop or the target posts that note on the thread and sends the same text to Telegram. The line names the market, the side, the entry, and each new price. Backtest does not post it. An open names the side, the market, the price, and the trade idea, such as Head and Shoulders or Double Bottom. A close, an add, and a remove name the side and the market. A stop move names the rule and the new stop. Several actions in one run are one reply, one line each.
 
 ```text
 trade-bot-hyperliquid-perp
-Open long BTC at 60399.
+Open long BTC at 60399. Head and Shoulders.
 Close short BTC at 59676.64.
 Stop-to-entry BTC. Stop set to 60399.
 Trailing-stop BTC. Stop set to 60472.

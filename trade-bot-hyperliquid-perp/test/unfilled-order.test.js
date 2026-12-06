@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { planUnfilledEntries, positionEventMessage, positionEvents } from '../extension/index.js'
+import { planUnfilledEntries, positionEventMessage, positionEvents, tradeIdeaLabel } from '../extension/index.js'
 
 const idea = {
   status: 'clear',
@@ -120,6 +120,20 @@ test('an empty book does not cancel', () => {
   const plan = planUnfilledEntries([], 'BTC', idea, 5)
   assert.equal(plan.hold, null)
   assert.equal(plan.cancel.length, 0)
+})
+
+test('an open names the chart pattern', () => {
+  const label = tradeIdeaLabel({
+    analysisSetup: { kind: 'chart_pattern', setup: { patternName: 'Head and Shoulders' } },
+  })
+  const text = positionEventMessage(positionEvents({
+    market: 'BTC',
+    decision: 'open',
+    decisionSide: 'short',
+    ideaLabel: label,
+    payload: { limitPxHuman: '45409' },
+  }))
+  assert.equal(text, 'trade-bot-hyperliquid-perp\nOpen short BTC at 45409. Head and Shoulders.')
 })
 
 test('the cancel and resting notes name the prices', () => {

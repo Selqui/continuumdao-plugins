@@ -608,12 +608,23 @@ export function sumUnrealisedPnl(positions) {
   return total
 }
 
+function restingOrderSentences(orders) {
+  return (orders || []).map((order) => unfilledOrderLine({
+    market: order.market,
+    side: order.side,
+    entry: formatTradePrice(order.entry),
+    stop: formatTradePrice(order.stop),
+    target: formatTradePrice(order.target),
+  }, 'resting')).filter(Boolean)
+}
+
 export function accountPositionLine(position) {
   const market = String((position && position.market) || '').trim()
   const price = formatTradePrice(position && position.price)
+  const orders = restingOrderSentences(position && position.orders).join(' ')
   if (!position || !position.side) {
     const none = market ? `No currently open ${market} position.` : 'No currently open position.'
-    return price ? `${none} Price ${price}.` : none
+    return [none, orders, price ? `Price ${price}.` : ''].filter(Boolean).join(' ')
   }
   const parts = [`${market} ${position.side}`.trim()]
   const entry = formatTradePrice(position.entry)
@@ -623,14 +634,38 @@ export function accountPositionLine(position) {
   const invalidation = formatTradePrice(position.invalidation)
   if (invalidation) parts.push(`Invalidation ${invalidation}`)
   if (price) parts.push(`Price ${price}`)
-  return `${parts.join('. ')}.`
+  const line = `${parts.join('. ')}.`
+  return orders ? `${line} ${orders}` : line
+}
+
+function restingOrdersOnMarket(market, orders) {
+  const name = String(market || '')
+  const coinOrders = (orders || []).filter((order) => String(order.coin || '').toLowerCase() === name.toLowerCase())
+  return coinOrders.filter(isRestingEntry).map((order) => {
+    const entry = describeEntry(order, coinOrders)
+    return {
+      market: name,
+      side: entry.side,
+      entry: entry.limit,
+      stop: entry.stop,
+      target: entry.target,
+    }
+  })
 }
 
 export function openPositionSnapshot(market, positions, orders, markPx, hl) {
   const name = String(market || '').trim()
   const row = (positions || []).find((item) => String(item.coin || '').toLowerCase() === name.toLowerCase())
   const price = num(markPx)
-  if (!row) return { market: name, side: null, price: price > 0 ? price : null }
+  const resting = restingOrdersOnMarket(name, orders)
+  if (!row) {
+    return {
+      market: name,
+      side: null,
+      price: price > 0 ? price : null,
+      ...(resting.length ? { orders: resting } : {}),
+    }
+  }
   const entry = num(row.entryPx) || 0
   const triggers = positionTriggers(hl, orders, row.coin || name, !!row.isLong, entry)
   return {
@@ -640,7 +675,16 @@ export function openPositionSnapshot(market, positions, orders, markPx, hl) {
     target: triggers.target,
     invalidation: triggers.stop,
     price: price > 0 ? price : null,
+    ...(resting.length ? { orders: resting } : {}),
   }
+}
+
+export function tradeIdeaLabel(idea) {
+  const setup = idea && idea.analysisSetup && idea.analysisSetup.setup
+  const pattern = setup && typeof setup.patternName === 'string' ? setup.patternName.trim() : ''
+  if (pattern) return pattern
+  const candle = idea && typeof idea.candlestickPattern === 'string' ? idea.candlestickPattern.trim() : ''
+  return candle
 }
 
 export function accountStatusMessage(spotUsdc, perpAccountUsd, unrealisedPnlUsd, position) {
@@ -655,7 +699,10 @@ export function formatTradePrice(value) {
 }
 
 const POSITION_EVENT_LINE = {
-  open: (event) => `Open ${event.side} ${event.market} at ${event.price}.`,
+  open: (event) => {
+    const base = `Open ${event.side} ${event.market} at ${event.price}.`
+    return event.idea ? `${base} ${event.idea}.` : base
+  },
   close: (event) => `Close ${event.side} ${event.market} at ${event.price}.`,
   'stop-to-entry': (event) => `Stop-to-entry ${event.market}. Stop set to ${event.price}.`,
   'trailing-stop': (event) => `Trailing-stop ${event.market}. Stop set to ${event.price}.`,
@@ -699,7 +746,12 @@ export function positionEvents(input) {
   if (actions && actions.length) {
     events.push(...actions.map((item) => positionEventFromAction(market, input.positionSide, item, input)).filter(Boolean))
   } else if (input && input.decision === 'open') {
-    events.push(...[positionEventFromAction(market, input.decisionSide, { action: 'open', side: input.decisionSide, limitPxHuman: payload && payload.limitPxHuman })].filter(Boolean))
+    events.push(...[positionEventFromAction(market, input.decisionSide, {
+      action: 'open',
+      side: input.decisionSide,
+      limitPxHuman: payload && payload.limitPxHuman,
+      idea: input.ideaLabel,
+    })].filter(Boolean))
   } else if (input && input.decision === 'close') {
     const side = input.positionSide || input.decisionSide
     events.push(...[positionEventFromAction(market, side, { action: 'close', side, limitPxHuman: payload && payload.limitPxHuman })].filter(Boolean))
@@ -730,7 +782,9 @@ function positionEventFromAction(market, side, item, input) {
   }
   const price = formatTradePrice(item.stopLossTriggerPxHuman ?? item.limitPxHuman)
   if (!action || !price || !POSITION_EVENT_LINE[action]) return null
-  return { action, market, side: item.side || side, price }
+  const event = { action, market, side: item.side || side, price }
+  if (action === 'open' && item.idea) event.idea = String(item.idea).trim()
+  return event
 }
 
 const threadIds = new Map()
@@ -1400,6 +1454,7 @@ export default async function plugin(pi) {
           decision: liveDecision,
           entry: book.entry,
           payload,
+          ideaLabel: tradeIdeaLabel(decision.idea),
           resting: restingHoldNote(restingPlan && restingPlan.hold),
         })
         const body = positionEventMessage(events)
