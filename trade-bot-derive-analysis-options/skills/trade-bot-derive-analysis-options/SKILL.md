@@ -49,7 +49,7 @@ An iron condor, a long straddle, or a long strangle is used only when `analysisT
 
 A bull call, a bear put, an iron condor, and a strangle each use a different strike on every leg. A long straddle buys the call and the put at one strike.
 
-The plugin runs the underlyings one after another, in the order supplied. Each underlying can hold one open entry for each chart pattern, so a channel and a symmetrical triangle can both be open. A breakout closes the inside spread on that pattern and opens the new one. A second entry for the same phase does nothing. A non-chart analysis has one entry of its own. The same analysis type, pattern name, and side does not open again after that entry has closed, until a bar with no structure ends the episode.
+The plugin runs the underlyings one after another, in the order supplied. A different chart pattern, or a change from bullish to bearish or the other way, closes the open options and can open the new structure on that pass. A breakout closes the inside spread on that pattern and opens the new one. A second entry for the same pattern and direction does nothing. A non-chart analysis has one entry of its own. The same analysis type, pattern name, and side does not open again after that entry has closed, until a bar with no structure ends the episode.
 
 Report `results` in order. Each result is one underlying. Dry-run and live put closes and opens in `actions`. A backtest puts the ledger on that result. Live signs each action's payload before the next action, and each leg before the next leg.
 

@@ -8,6 +8,7 @@ import {
   entrySlot,
   episodeKey,
   parseUnderlyings,
+  positionConflict,
   legsArePriced,
   spreadIsPriced,
   snapshotAt,
@@ -409,7 +410,15 @@ test('underlyings keep the supplied order and a chart pattern has its own slot',
   assert.equal(entries['chart:channel up'].open.structure, 'iron-condor')
 })
 
-test('two chart patterns on one underlying can both be open', async () => {
+test('a new pattern or direction conflicts with the open options, and a skipped idea does not', () => {
+  const open = { pattern: 'Channel Up', side: 'long' }
+  assert.equal(positionConflict(open, { pattern: 'head and shoulders', side: 'long' }), 'The chart pattern changed.')
+  assert.equal(positionConflict(open, { pattern: 'channel up', side: 'short' }), 'The direction changed.')
+  assert.equal(positionConflict(open, { pattern: 'channel up', side: 'long' }), null)
+  assert.equal(positionConflict(open, { skip: true, pattern: 'head and shoulders', side: 'short' }), null)
+})
+
+test('a changed chart pattern closes the open options and opens the new pattern', async () => {
   const day = Date.UTC(2026, 0, 10) / 1000
   function tape(ts) {
     return [105, 110].map((strike) => {
@@ -462,11 +471,80 @@ test('two chart patterns on one underlying can both be open', async () => {
     },
   })
   const opened = result.ledger.filter((row) => row.status === 'opened')
+  const closed = result.ledger.filter((row) => row.status === 'closed')
   const still = result.ledger.filter((row) => row.status === 'open')
   assert.deepEqual(opened.map((row) => row.pattern), ['double bottom', 'cup and handle'])
-  assert.deepEqual(still.map((row) => row.pattern), ['double bottom', 'cup and handle'])
+  assert.deepEqual(closed.map((row) => row.pattern), ['double bottom'])
+  assert.equal(closed[0].reason, 'The chart pattern changed.')
+  assert.deepEqual(still.map((row) => row.pattern), ['cup and handle'])
   assert.equal(opened[0].underlying, 'ETH')
   assert.equal(opened[1].underlying, 'ETH')
+})
+
+test('a direction change closes the open options and opens the new side', async () => {
+  const day = Date.UTC(2026, 0, 10) / 1000
+  function tape(ts) {
+    return [90, 95, 105, 110].flatMap((strike) => ['call', 'put'].map((type) => {
+      const time = yearFraction(ts, expiry)
+      const model = blackScholesMerton({ type, spot: 100, strike, vol: 0.2, time, rate: 0, dividend: 0 }).price
+      return {
+        instrumentName: `ETH-20260120-${strike}-${type === 'call' ? 'C' : 'P'}`,
+        type,
+        strike,
+        expiry,
+        index: 100,
+        forward: 100,
+        iv: 0.2,
+        mark: model,
+        delta: type === 'call' ? 0.4 : -0.4,
+        bid: model,
+        ask: model,
+      }
+    }))
+  }
+  const snapshots = [
+    { ts: day - 3 * 86400, spot: 100, tickers: tape(day - 3 * 86400) },
+    { ts: day + 2 * 3600, spot: 100, tickers: tape(day + 2 * 3600) },
+  ]
+  const candles = [1, 2].map((hour) => ({
+    timestampMs: (day + hour * 3600) * 1000,
+    open: 100,
+    high: 101,
+    low: 99,
+    close: 100,
+  }))
+  const sides = ['long', 'short']
+  const result = await walkBacktest({
+    snapshots,
+    candles,
+    buyDeltaDays: 2,
+    sellDeltaDays: 1,
+    percent: 50,
+    model: 'black-scholes',
+    competition: false,
+    analysisType: 'chart_patterns',
+    underlying: 'ETH',
+    initialBalanceUsdc: 1000,
+    startIndex: 0,
+    analysisAt(index) {
+      const side = sides[index]
+      return {
+        analysis: { patternName: 'double bottom' },
+        idea: {
+          status: 'clear',
+          side,
+          target: { price: side === 'long' ? 110 : 90 },
+          invalidation: { price: side === 'long' ? 90 : 110 },
+        },
+      }
+    },
+  })
+  const opened = result.ledger.filter((row) => row.status === 'opened')
+  const closed = result.ledger.filter((row) => row.status === 'closed')
+  const still = result.ledger.filter((row) => row.status === 'open')
+  assert.deepEqual(opened.map((row) => row.side), ['long', 'short'])
+  assert.equal(closed[0].reason, 'The direction changed.')
+  assert.deepEqual(still.map((row) => row.side), ['short'])
 })
 
 test('a breakout closes the inside spread and opens the new one', async () => {

@@ -41,7 +41,7 @@ The plugin loads the Derive index candles for each named market, in order, runs 
 
 The chosen legs are then priced. Dry-run and live read the current Derive option book, every listed expiry. Backtest reads the stored snapshots, and every expiry saved at the same time is one book. A spread may pay the ask and hit the bid. The extra debit may be as large as the quoted width of the legs, and a wider gap is refused. With `surface` on, each leg still has to be at or better than the surface. Size is a percent of collateral. Fewer than one contract means the run does nothing.
 
-Each underlying can hold one open entry per chart pattern, so a channel and a triangle can both be open on ETH while BTC is decided next. A breakout replaces the inside entry on that same pattern. A second entry for the same phase does nothing. A non-chart analysis, such as supertrend, has one entry of its own on that underlying. The same analysis type, pattern name, and side is bought once, including after that entry has closed. A bar with no structure ends that episode. The next signal for a free pattern may buy once.
+Each underlying holds the open options for the current chart pattern and direction. A different pattern, or a change from bullish to bearish or the other way, closes those options. A breakout replaces the inside entry on that same pattern. A second entry for the same pattern and direction does nothing. A non-chart analysis, such as supertrend, has one entry of its own on that underlying. The same analysis type, pattern name, and side is bought once, including after that entry has closed. A bar with no structure ends that episode. The next signal for a free pattern may buy once.
 
 ## Arguments
 

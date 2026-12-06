@@ -277,6 +277,21 @@ export function routeStructure({ analysisType, analysis, idea, spot }) {
   })
 }
 
+/**
+ * A new chart pattern, or a change of direction, closes the open options.
+ * A skipped idea has no new pattern or direction, so the position stays.
+ */
+export function positionConflict(open, route) {
+  if (!open || !route || route.skip) return null
+  const openPattern = String(open.pattern || '').trim().toLowerCase()
+  const nextPattern = String(route.pattern || '').trim().toLowerCase()
+  if (openPattern && nextPattern && openPattern !== nextPattern) return 'The chart pattern changed.'
+  const openSide = String(open.side || '').trim().toLowerCase()
+  const nextSide = String(route.side || '').trim().toLowerCase()
+  if (openSide && nextSide && openSide !== nextSide) return 'The direction changed.'
+  return null
+}
+
 /** An iron condor, straddle, or strangle, or a position stored as inside. */
 export function positionIsInside(open) {
   if (!open) return false

@@ -11,6 +11,7 @@ import {
   episodeKey,
   spreadIsPriced,
   num,
+  positionConflict,
   positionIsInside,
   routeStructure,
   optionTargetPrice,
@@ -280,6 +281,15 @@ export async function walkBacktest(input) {
             noteSkip(failed)
             breakoutCloseFailed = true
           } else positions.delete(slotForRoute)
+        }
+      }
+      if (!breakoutCloseFailed && !route.skip) {
+        for (const [heldSlot, held] of [...positions]) {
+          const reason = positionConflict(held, route)
+          if (!reason) continue
+          const failed = closeHeld(reason, held)
+          if (failed) noteSkip(failed)
+          else positions.delete(heldSlot)
         }
       }
       if (!breakoutCloseFailed && route.skip) {
