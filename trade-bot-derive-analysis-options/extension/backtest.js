@@ -11,6 +11,7 @@ import {
   episodeKey,
   spreadIsPriced,
   num,
+  applySameDirection,
   positionConflict,
   positionIsInside,
   routeStructure,
@@ -304,10 +305,25 @@ export async function walkBacktest(input) {
           pattern: route.pattern,
           side: route.side,
         })
-        if (positions.has(slot)) {
-          noteSkip(input.analysisType === 'chart_patterns'
-            ? 'This chart pattern already has an entry.'
-            : 'This analysis already has an entry.')
+        const sameSideOpen = [...positions.values()].filter((held) => (
+          held.side === route.side && (route.side === 'long' || route.side === 'short')
+        ))
+        if (sameSideOpen.length && !positions.has(slot)) {
+          const moved = sameSideOpen.some((held) => applySameDirection(held, route))
+          noteSkip(moved
+            ? 'The open options stay in this direction. The stop and target move to the new idea.'
+            : 'The open options are already in this direction.')
+        } else if (positions.has(slot)) {
+          const held = positions.get(slot)
+          if (held && applySameDirection(held, route)) {
+            noteSkip('The open options stay in this direction. The stop and target move to the new idea.')
+          } else {
+            noteSkip(input.analysisType === 'chart_patterns'
+              ? 'This chart pattern already has an entry.'
+              : 'This analysis already has an entry.')
+          }
+        } else if ([...positions.keys()].some((heldSlot) => heldSlot !== slot)) {
+          noteSkip('An open structure is still on this market.')
         } else if (consumed.get(slot) === key) {
           noteSkip('This pattern episode was already traded.')
         } else {

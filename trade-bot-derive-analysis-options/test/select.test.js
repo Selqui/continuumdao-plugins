@@ -8,7 +8,11 @@ import {
   entrySlot,
   episodeKey,
   parseUnderlyings,
+  accountBook,
+  legsToClose,
+  legsToOpen,
   positionConflict,
+  sameDirectionLevels,
   legsArePriced,
   spreadIsPriced,
   snapshotAt,
@@ -410,15 +414,53 @@ test('underlyings keep the supplied order and a chart pattern has its own slot',
   assert.equal(entries['chart:channel up'].open.structure, 'iron-condor')
 })
 
-test('a new pattern or direction conflicts with the open options, and a skipped idea does not', () => {
-  const open = { pattern: 'Channel Up', side: 'long' }
-  assert.equal(positionConflict(open, { pattern: 'head and shoulders', side: 'long' }), 'The chart pattern changed.')
+test('a short waits until the covering long is a position, and a close buys the short back first', () => {
+  const bull = [
+    { action: 'buy', instrumentName: 'ETH-20261211-1450-C' },
+    { action: 'sell', instrumentName: 'ETH-20261211-1550-C' },
+  ]
+  const bear = [
+    { action: 'buy', instrumentName: 'ETH-20261211-1400-P' },
+    { action: 'sell', instrumentName: 'ETH-20261211-1300-P' },
+  ]
+  const condor = [
+    { action: 'buy', instrumentName: 'ETH-20261211-1300-P' },
+    { action: 'sell', instrumentName: 'ETH-20261211-1350-P' },
+    { action: 'sell', instrumentName: 'ETH-20261211-1500-C' },
+    { action: 'buy', instrumentName: 'ETH-20261211-1550-C' },
+  ]
+  const empty = accountBook([], [])
+  assert.deepEqual(legsToOpen(bull, 3, empty).legs.map((leg) => leg.instrumentName), ['ETH-20261211-1450-C'])
+  assert.deepEqual(legsToOpen(bear, 3, empty).legs.map((leg) => leg.instrumentName), ['ETH-20261211-1400-P'])
+  assert.deepEqual(legsToOpen(condor, 1, empty).legs.map((leg) => leg.instrumentName), ['ETH-20261211-1300-P', 'ETH-20261211-1550-C'])
+  const longOn = accountBook([{ instrumentName: 'ETH-20261211-1450-C', amount: '3' }], [])
+  assert.deepEqual(legsToOpen(bull, 3, longOn).legs.map((leg) => leg.instrumentName), ['ETH-20261211-1550-C'])
+  const resting = accountBook([], [{ instrumentName: 'ETH-20261211-1450-C', direction: 'buy' }])
+  assert.deepEqual(legsToOpen(bull, 3, resting).legs, [])
+  assert.equal(legsToOpen(bull, 3, resting).waiting, 'The long option is not a position yet.')
+  const both = accountBook([
+    { instrumentName: 'ETH-20261211-1450-C', amount: '3' },
+    { instrumentName: 'ETH-20261211-1550-C', amount: '-3' },
+  ], [])
+  assert.equal(legsToOpen(bull, 3, both).complete, true)
+  assert.deepEqual(legsToClose(bull, 3, both).legs.map((leg) => leg.instrumentName), ['ETH-20261211-1550-C'])
+  const shortFlat = accountBook([{ instrumentName: 'ETH-20261211-1450-C', amount: '3' }], [])
+  assert.deepEqual(legsToClose(bull, 3, shortFlat).legs.map((leg) => leg.instrumentName), ['ETH-20261211-1450-C'])
+  assert.equal(legsToClose(bull, 3, empty).done, true)
+})
+
+test('an opposite direction conflicts with the open options, and a skipped idea does not', () => {
+  const open = { pattern: 'Channel Up', side: 'long', entry: 100, target: 110, optionTarget: 110, invalidation: 90 }
+  assert.equal(positionConflict(open, { pattern: 'head and shoulders', side: 'long' }), null)
   assert.equal(positionConflict(open, { pattern: 'channel up', side: 'short' }), 'The direction changed.')
   assert.equal(positionConflict(open, { pattern: 'channel up', side: 'long' }), null)
   assert.equal(positionConflict(open, { skip: true, pattern: 'head and shoulders', side: 'short' }), null)
+  assert.deepEqual(sameDirectionLevels(open, { side: 'long', target: 120, invalidation: 95 }), { target: 120, invalidation: 95 })
+  assert.equal(sameDirectionLevels(open, { side: 'long', target: 110, invalidation: 90 }), null)
+  assert.equal(sameDirectionLevels(open, { side: 'short', target: 80, invalidation: 105 }), null)
 })
 
-test('a changed chart pattern closes the open options and opens the new pattern', async () => {
+test('a new pattern in the same direction keeps the open options and moves the stop and target', async () => {
   const day = Date.UTC(2026, 0, 10) / 1000
   function tape(ts) {
     return [105, 110].map((strike) => {
@@ -464,21 +506,28 @@ test('a changed chart pattern closes the open options and opens the new pattern'
     initialBalanceUsdc: 1000,
     startIndex: 0,
     analysisAt(index) {
+      const last = index === 2
       return {
         analysis: { patternName: names[index] },
-        idea: { status: 'clear', side: 'long', target: { price: 110 }, invalidation: { price: 90 } },
+        idea: {
+          status: 'clear',
+          side: 'long',
+          target: { price: last ? 120 : 110 },
+          invalidation: { price: last ? 95 : 90 },
+        },
       }
     },
   })
   const opened = result.ledger.filter((row) => row.status === 'opened')
   const closed = result.ledger.filter((row) => row.status === 'closed')
   const still = result.ledger.filter((row) => row.status === 'open')
-  assert.deepEqual(opened.map((row) => row.pattern), ['double bottom', 'cup and handle'])
-  assert.deepEqual(closed.map((row) => row.pattern), ['double bottom'])
-  assert.equal(closed[0].reason, 'The chart pattern changed.')
-  assert.deepEqual(still.map((row) => row.pattern), ['cup and handle'])
+  assert.deepEqual(opened.map((row) => row.pattern), ['double bottom'])
+  assert.deepEqual(closed, [])
+  assert.deepEqual(still.map((row) => row.pattern), ['double bottom'])
+  assert.equal(still[0].target, 120)
+  assert.equal(still[0].invalidation, 95)
   assert.equal(opened[0].underlying, 'ETH')
-  assert.equal(opened[1].underlying, 'ETH')
+  assert.equal(result.skipped.reasons['The open options stay in this direction. The stop and target move to the new idea.'], 1)
 })
 
 test('a direction change closes the open options and opens the new side', async () => {

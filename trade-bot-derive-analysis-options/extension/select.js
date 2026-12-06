@@ -277,19 +277,169 @@ export function routeStructure({ analysisType, analysis, idea, spot }) {
   })
 }
 
+function pricesMatch(left, right) {
+  if (left == null || right == null) return false
+  return Number(Number(left).toFixed(6)) === Number(Number(right).toFixed(6))
+}
+
 /**
- * A new chart pattern, or a change of direction, closes the open options.
- * A skipped idea has no new pattern or direction, so the position stays.
+ * An opposite direction closes the open options.
+ * A new pattern on the same side leaves them open. A skipped idea leaves them open.
  */
 export function positionConflict(open, route) {
   if (!open || !route || route.skip) return null
-  const openPattern = String(open.pattern || '').trim().toLowerCase()
-  const nextPattern = String(route.pattern || '').trim().toLowerCase()
-  if (openPattern && nextPattern && openPattern !== nextPattern) return 'The chart pattern changed.'
   const openSide = String(open.side || '').trim().toLowerCase()
   const nextSide = String(route.side || '').trim().toLowerCase()
   if (openSide && nextSide && openSide !== nextSide) return 'The direction changed.'
   return null
+}
+
+/**
+ * A same-direction idea keeps the open options.
+ * A new stop or target replaces the stored one. A level the idea does not have stays.
+ * The returned target is the price the spread closes through.
+ */
+export function sameDirectionLevels(open, route) {
+  if (!open || !route || route.skip) return null
+  const openSide = String(open.side || '').trim().toLowerCase()
+  const nextSide = String(route.side || '').trim().toLowerCase()
+  if ((openSide !== 'long' && openSide !== 'short') || openSide !== nextSide) return null
+  const nextTarget = route.target != null
+    ? optionTargetPrice(open.entry, route.target, open.targetRangePercent)
+    : null
+  const currentTarget = open.optionTarget != null ? open.optionTarget : open.target
+  const target = nextTarget != null && !pricesMatch(nextTarget, currentTarget) ? nextTarget : null
+  const invalidation = route.invalidation != null && !pricesMatch(route.invalidation, open.invalidation)
+    ? route.invalidation
+    : null
+  if (target == null && invalidation == null) return null
+  return { target, invalidation }
+}
+
+/** Write a same-direction stop or target onto the open options. */
+export function applySameDirection(open, route) {
+  const change = sameDirectionLevels(open, route)
+  if (!change) return null
+  if (change.invalidation != null) open.invalidation = change.invalidation
+  if (change.target != null) {
+    open.target = route.target
+    open.optionTarget = change.target
+  }
+  return change
+}
+
+function instrumentKey(row) {
+  return String((row && (row.instrumentName || row.instrument_name)) || '').trim().toUpperCase()
+}
+
+/** Signed size by instrument, and working orders as `NAME|buy` or `NAME|sell`. */
+export function accountBook(positions, orders) {
+  const held = new Map()
+  for (const row of positions || []) {
+    const name = instrumentKey(row)
+    const amount = num(row && row.amount)
+    if (!name || amount == null || amount === 0) continue
+    held.set(name, (held.get(name) || 0) + amount)
+  }
+  const working = new Set()
+  for (const row of orders || []) {
+    const name = instrumentKey(row)
+    const direction = String(row && row.direction || '').trim().toLowerCase()
+    if (name && (direction === 'buy' || direction === 'sell')) working.add(`${name}|${direction}`)
+  }
+  return { held, working }
+}
+
+function heldAmount(book, leg) {
+  return book.held.get(instrumentKey(leg)) || 0
+}
+
+function orderWorking(book, leg, direction) {
+  return book.working.has(`${instrumentKey(leg)}|${direction}`)
+}
+
+/** `held` is a full qty. `partial` is a smaller position. `working` is a resting order. `flat` can be sent. */
+function legCoverage(book, leg, qty, direction) {
+  const amount = direction === 'sell' ? -heldAmount(book, leg) : heldAmount(book, leg)
+  if (amount + 1e-9 >= qty) return 'held'
+  if (amount > 1e-9) return 'partial'
+  if (orderWorking(book, leg, direction)) return 'working'
+  return 'flat'
+}
+
+/**
+ * Buys go out first. A short goes out only after every long in the structure is a position.
+ * A bull call buys the call, then sells the higher call. A bear put buys the put, then sells the lower put.
+ * An iron condor buys both wings before either short. A resting order is not sent again.
+ */
+export function legsToOpen(legs, qty, book) {
+  if (!book) return { legs: [], waiting: 'The Derive positions were not read.', complete: false }
+  const rows = legs || []
+  const buys = rows.filter((leg) => leg.action === 'buy')
+  const sells = rows.filter((leg) => leg.action === 'sell')
+  const buyState = buys.map((leg) => legCoverage(book, leg, qty, 'buy'))
+  if (buyState.some((state) => state !== 'held')) {
+    const ready = buys.filter((leg, index) => buyState[index] === 'flat')
+    return {
+      legs: ready,
+      waiting: ready.length ? null : 'The long option is not a position yet.',
+      complete: false,
+    }
+  }
+  const sellState = sells.map((leg) => legCoverage(book, leg, qty, 'sell'))
+  if (sellState.some((state) => state !== 'held')) {
+    const ready = sells.filter((leg, index) => sellState[index] === 'flat')
+    return {
+      legs: ready,
+      waiting: ready.length ? null : 'The short option is not a position yet.',
+      complete: false,
+    }
+  }
+  return { legs: [], waiting: null, complete: true }
+}
+
+/**
+ * A close buys the shorts back before it sells the longs.
+ * The long stays until every short is flat.
+ */
+export function legsToClose(legs, qty, book) {
+  if (!book) return { legs: [], waiting: 'The Derive positions were not read.', done: false }
+  const rows = legs || []
+  const shortState = rows.filter((leg) => leg.action === 'sell').map((leg) => ({
+    leg,
+    state: legCoverage(book, leg, qty, 'sell'),
+  }))
+  if (shortState.some((row) => row.state === 'held' || row.state === 'partial' || row.state === 'working')) {
+    const ready = shortState.filter((row) => row.state === 'held').map((row) => row.leg)
+    return {
+      legs: ready,
+      waiting: ready.length ? null : 'The short option is not flat yet.',
+      done: false,
+    }
+  }
+  const longState = rows.filter((leg) => leg.action === 'buy').map((leg) => ({
+    leg,
+    state: legCoverage(book, leg, qty, 'buy'),
+  }))
+  if (longState.some((row) => row.state === 'held' || row.state === 'partial' || row.state === 'working')) {
+    const ready = longState.filter((row) => row.state === 'held').map((row) => row.leg)
+    return {
+      legs: ready,
+      waiting: ready.length ? null : 'The long option is not flat yet.',
+      done: false,
+    }
+  }
+  return { legs: [], waiting: null, done: true }
+}
+
+/** Legs that are already positions or have a resting order. An unsent short stays off the note. */
+export function legsOnTheBook(legs, qty, book) {
+  if (!book) return legs || []
+  return (legs || []).filter((leg) => {
+    const direction = leg.action === 'buy' ? 'buy' : 'sell'
+    const state = legCoverage(book, leg, qty, direction)
+    return state === 'held' || state === 'partial' || state === 'working'
+  })
 }
 
 /** An iron condor, straddle, or strangle, or a position stored as inside. */

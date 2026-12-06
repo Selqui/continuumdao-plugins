@@ -32,9 +32,14 @@ import {
   calendarExit,
   closeIsFavourable,
   competitionAllows,
+  accountBook,
   entrySlot,
   episodeKey,
+  legsOnTheBook,
+  legsToClose,
+  legsToOpen,
   num,
+  applySameDirection,
   positionConflict,
   positionIsInside,
   parseModel,
@@ -298,7 +303,8 @@ async function readLiveCollateral(derive, wallet, tradingAccount) {
     const desk = await derive.deriveFetchAccountDeskSummary({ wallet, subaccountId })
     const margin = desk && desk.margin
     const deposit = num(margin && margin.collateralsValue) ?? num(desk && desk.collateralsValue)
-    return { collateral: deposit != null ? deposit : 0, subaccountId }
+    const book = accountBook(margin && margin.positions, desk && desk.orders)
+    return { collateral: deposit != null ? deposit : 0, subaccountId, book }
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) }
   }
@@ -318,7 +324,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'derive_options_decision',
-    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Dry-run and live check that the KeyGen address is registered with Derive. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. That call continues the analysis. A changed chart pattern or direction closes the open options. A breakout closes the inside spread and opens the new one. A clear idea opens at its entry. A target becomes a bull call or a bear put. Without a target the open is a long call or a long put. A stop or a target is included when the idea has it. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live returns an unsigned spread. surface prices the spread from the tested volatility surface and chooses the long strike inside the delta band. Omit surface and the nearest listed strikes are used. When message is on, and mode is not backtest, posts the subaccount balance and each open, close, or no-trade note to Telegram and to one KeyGen thread named trade-bot-derive-analysis-options. Omit message and nothing is posted. Does not sign and does not draw a chart.',
+    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Dry-run and live check that the KeyGen address is registered with Derive. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. That call continues the analysis. An opposite direction closes the open options. A new pattern in the same direction keeps them and can move the stop and target. A breakout closes the inside spread and opens the new one. A clear idea opens at its entry. A target becomes a bull call or a bear put. Without a target the open is a long call or a long put. A stop or a target is included when the idea has it. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live buys the longs before it sells, and a short waits until those longs are positions. A close buys the shorts back first. surface prices the spread from the tested volatility surface and chooses the long strike inside the delta band. Omit surface and the nearest listed strikes are used. When message is on, and mode is not backtest, posts the subaccount balance and each open, close, or no-trade note to Telegram and to one KeyGen thread named trade-bot-derive-analysis-options. Omit message and nothing is posted. Does not sign and does not draw a chart.',
     parameters: {
       underlyings: { type: 'string', description: 'Derive underlyings in order, such as ETH, BTC or ["ETH", "BTC"]. A contract address is rejected.' },
       asset: { type: 'string', description: 'One Derive underlying, or several separated by commas. A contract address is rejected.' },
@@ -395,7 +401,7 @@ export default async function plugin(pi) {
         if (account.error) return tradingAccount != null ? { error: account.error } : { decision: 'nothing', reason: account.error }
         collateral = account.collateral
         subaccountId = account.subaccountId
-        desk = { subaccountId: account.subaccountId, balance: account.collateral }
+        desk = { subaccountId: account.subaccountId, balance: account.collateral, book: account.book }
       } else if (mode === 'dry-run') {
         collateral = Math.max(0, collateral - reservedTotal(state))
         if (messageOn && keyGen.wallet) {
@@ -430,6 +436,7 @@ export default async function plugin(pi) {
           userFolder,
           budget,
           subaccountId,
+          accountBook: mode === 'live' ? desk.book : null,
           pi,
           ideas,
           ohlcv,
@@ -474,7 +481,7 @@ export default async function plugin(pi) {
 async function decideMarket(input) {
   const {
     market, interval, candleCount, analysisType, mode, buyDeltaDays, sellDeltaDays, model,
-    competition, surface: surfaceOn, targetRangePercent, percent, settings, state, stateFile, userFolder, budget, subaccountId, pi, ideas, ohlcv, derive,
+    competition, surface: surfaceOn, targetRangePercent, percent, settings, state, stateFile, userFolder, budget, subaccountId, accountBook: account, pi, ideas, ohlcv, derive,
   } = input
   if (competition && !competitionAllows(market)) {
     return { market, error: `competition only trades ${['NVDA', 'US100', 'US500', 'WTI', 'ANT', 'GOLD', 'XAU'].join(', ')}.` }
@@ -509,7 +516,19 @@ async function decideMarket(input) {
   function withLevels(result, route) {
     const levels = { ...result }
     if (spot > 0) levels.spot = spot
-    if (route) {
+    let held = null
+    for (const entry of Object.values(entries)) {
+      const open = entry && entry.open
+      if (!open) continue
+      const target = open.optionTarget != null ? open.optionTarget : open.target
+      if (target == null && open.invalidation == null) continue
+      held = { target: target ?? null, invalidation: open.invalidation ?? null }
+      break
+    }
+    if (held) {
+      levels.target = held.target
+      levels.invalidation = held.invalidation
+    } else if (route) {
       const statedTarget = route.statedTarget !== undefined ? route.statedTarget : route.target
       const statedInvalidation = route.statedInvalidation !== undefined ? route.statedInvalidation : route.invalidation
       levels.target = statedTarget ?? null
@@ -557,15 +576,29 @@ async function decideMarket(input) {
   }
   const entries = bookEntries(state[market])
   state[market] = { entries }
-  function listedOpen(book) {
+  function listedOpen(book, actions) {
+    const sending = new Set()
+    if (account) {
+      for (const action of actions || []) {
+        if (!action || action.decision !== 'open' || !action.payload) continue
+        for (const leg of action.payload.legs || []) {
+          if (leg.instrumentName) sending.add(String(leg.instrumentName).toUpperCase())
+        }
+      }
+    }
     const live = []
     for (const entry of Object.values(book || {})) {
       const open = entry && entry.open
       if (!open || !Array.isArray(open.legs) || !open.legs.length) continue
+      const visible = account
+        ? open.legs.filter((leg) => sending.has(String(leg.instrumentName || '').toUpperCase())
+          || legsOnTheBook([leg], open.qty, account).length)
+        : open.legs
+      if (!visible.length) continue
       live.push({
         qty: open.qty,
         entry: open.entry ?? null,
-        legs: open.legs.map((leg) => ({
+        legs: visible.map((leg) => ({
           action: leg.action,
           type: leg.type,
           strike: leg.strike,
@@ -576,7 +609,7 @@ async function decideMarket(input) {
     return live
   }
   function withLive(result, route) {
-    return { ...withLevels(result, route), live: listedOpen(entries) }
+    return { ...withLevels(result, route), live: listedOpen(entries, result.actions) }
   }
   const last = candles[candles.length - 1]
   spot = num(last.close)
@@ -596,34 +629,82 @@ async function decideMarket(input) {
 
   const actions = []
   let dirty = false
-  function closeEntry(slot, entry, reason) {
-    if (!entry || !entry.open) return false
-    const priced = surfaceOn && reason !== 'sell-delta'
-      ? { rows: venueRows(chain.snapshot, entry.open.expiry), source: 'venue' }
+  function pricedFor(open, reason) {
+    return surfaceOn && reason !== 'sell-delta'
+      ? { rows: venueRows(chain.snapshot, open.expiry), source: 'venue' }
       : surfaceOn
-        ? priceSurfaceChain(chain.snapshot, nowSec, entry.open.expiry, { buyDeltaDays })
+        ? priceSurfaceChain(chain.snapshot, nowSec, open.expiry, { buyDeltaDays })
         : chain.pricedRows
           ? { rows: chain.pricedRows, source: chain.priceSource }
-          : priceSnapshotChain(chain.snapshot, model, entry.open.expiry)
-    if (priced.error) return false
-    const liveLegs = entry.open.legs.map((leg) => {
-      const quote = (priced.rows || []).find((row) => row.instrumentName === leg.instrumentName
+          : priceSnapshotChain(chain.snapshot, model, open.expiry)
+  }
+  function quoteLegs(open, rows) {
+    return (open.legs || []).map((leg) => {
+      const quote = (rows || []).find((row) => row.instrumentName === leg.instrumentName
         || (row.type === leg.type && num(row.strike) === num(leg.strike) && num(row.expiry) === num(leg.expiry)))
       return quote ? { ...leg, bid: num(quote.bid), ask: num(quote.ask), modelPrice: num(quote.modelPrice), side: quote.side } : { ...leg, bid: null, ask: null, modelPrice: null }
     })
-    const closed = { ...entry.open, legs: liveLegs }
-    if (mode !== 'live') budget.collateral += reservedOf(entry.open)
-    entry.open = null
+  }
+  function closeEntry(slot, entry, reason) {
+    if (!entry || !entry.open) return 'failed'
+    const priced = pricedFor(entry.open, reason)
+    if (priced.error) return 'failed'
+    const liveLegs = quoteLegs(entry.open, priced.rows)
+    if (mode !== 'live') {
+      const closed = { ...entry.open, legs: liveLegs }
+      budget.collateral += reservedOf(entry.open)
+      entry.open = null
+      dirty = true
+      actions.push({
+        market,
+        decision: 'close',
+        reason,
+        structure: closed.structure,
+        pattern: closed.pattern || null,
+        slot,
+        qty: closed.qty,
+        legs: closed.legs.map((leg) => ({
+          action: leg.action,
+          type: leg.type,
+          strike: leg.strike,
+          expiry: leg.expiry,
+          price: leg.action === 'buy' ? leg.bid : leg.ask,
+        })),
+        model,
+        priceSource: priced.source || chain.priceSource,
+      })
+      return 'closed'
+    }
+    const step = legsToClose(liveLegs, entry.open.qty, account)
+    entry.open.legs = liveLegs
+    entry.open.closing = reason
     dirty = true
+    if (step.done) {
+      budget.collateral += reservedOf(entry.open)
+      entry.open = null
+      return 'closed'
+    }
+    const ready = step.legs.filter((leg) => (leg.action === 'buy' ? leg.bid : leg.ask) > 0)
+    if (!ready.length) {
+      actions.push({
+        market,
+        decision: 'nothing',
+        reason: step.waiting || 'The closing option has no quote.',
+        pattern: entry.open.pattern || null,
+        model,
+      })
+      return 'staged'
+    }
+    const closing = { ...entry.open, legs: ready }
     actions.push({
       market,
       decision: 'close',
       reason,
-      structure: closed.structure,
-      pattern: closed.pattern || null,
+      structure: closing.structure,
+      pattern: closing.pattern || null,
       slot,
-      qty: closed.qty,
-      legs: closed.legs.map((leg) => ({
+      qty: closing.qty,
+      legs: ready.map((leg) => ({
         action: leg.action,
         type: leg.type,
         strike: leg.strike,
@@ -632,12 +713,17 @@ async function decideMarket(input) {
       })),
       model,
       priceSource: priced.source || chain.priceSource,
-      ...(mode === 'live' ? { payload: payloadFor('close', closed, closed.qty, subaccountId), subaccountId } : {}),
+      payload: payloadFor('close', closing, closing.qty, subaccountId),
+      subaccountId,
     })
-    return true
+    return 'staged'
   }
   for (const [slot, entry] of Object.entries(entries)) {
     if (!entry || !entry.open) continue
+    if (mode === 'live' && entry.open.closing) {
+      closeEntry(slot, entry, entry.open.closing)
+      continue
+    }
     const level = underlyingExit({ ...entry.open, ...liveBook(entry.open) }, last)
     let favourable = false
     if (!level) {
@@ -671,15 +757,17 @@ async function decideMarket(input) {
   const current = entries[slot] || { open: null, consumedEpisode: null }
   if (route.phase === 'breakout' && positionIsInside(current.open)) {
     const closed = closeEntry(slot, current, 'breakout')
-    if (!closed) {
+    if (closed !== 'closed') {
       if (dirty) await writePositionState(stateFile, state)
-      actions.push({
-        market,
-        decision: 'nothing',
-        reason: 'The inside spread could not be priced for the breakout close.',
-        pattern: route.pattern,
-        model,
-      })
+      if (closed === 'failed') {
+        actions.push({
+          market,
+          decision: 'nothing',
+          reason: 'The inside spread could not be priced for the breakout close.',
+          pattern: route.pattern,
+          model,
+        })
+      }
       return finish(withLive({ market, actions }, route))
     }
   }
@@ -705,11 +793,76 @@ async function decideMarket(input) {
   }
   const key = episodeKey({ analysisType, pattern: route.pattern, side: route.side })
   if (current.open) {
+    const moved = applySameDirection(current.open, route)
+    if (moved) dirty = true
+    if (current.open.closing) {
+      if (dirty) await writePositionState(stateFile, state)
+      return finish(withLive({ market, actions }, route))
+    }
+    if (mode === 'live') {
+      const priced = pricedFor(current.open)
+      if (priced.error) {
+        if (dirty) await writePositionState(stateFile, state)
+        actions.push({
+          market,
+          decision: 'nothing',
+          reason: 'The option could not be priced.',
+          structure: current.open.structure,
+          pattern: current.open.pattern || route.pattern,
+          model,
+        })
+        return finish(withLive({ market, actions }, route))
+      }
+      {
+        const liveLegs = quoteLegs(current.open, priced.rows)
+        const step = legsToOpen(liveLegs, current.open.qty, account)
+        const ready = step.legs.filter((leg) => (leg.action === 'buy' ? leg.ask : leg.bid) > 0)
+        if (ready.length) {
+          current.open.legs = liveLegs
+          dirty = true
+          await writePositionState(stateFile, state)
+          const sent = { ...current.open, legs: ready }
+          actions.push({
+            market,
+            decision: 'open',
+            reason: ready.some((leg) => leg.action === 'sell')
+              ? 'The long option is on the account.'
+              : 'The long option is not on the account yet.',
+            structure: sent.structure,
+            side: sent.side,
+            ...(sent.entry != null ? { entry: sent.entry } : {}),
+            pattern: sent.pattern || route.pattern,
+            qty: sent.qty,
+            bought: optionList(ready.filter((leg) => leg.action === 'buy'), sent.qty, (leg) => leg.ask),
+            sold: optionList(ready.filter((leg) => leg.action === 'sell'), sent.qty, (leg) => leg.bid),
+            model,
+            priceSource: priced.source || chain.priceSource,
+            payload: payloadFor('open', sent, sent.qty, subaccountId),
+            subaccountId,
+          })
+          return finish(withLive({ market, actions }, route))
+        }
+        if (step.waiting || (step.legs.length && !ready.length)) {
+          if (dirty) await writePositionState(stateFile, state)
+          actions.push({
+            market,
+            decision: 'nothing',
+            reason: step.waiting || 'The option has no quote.',
+            structure: current.open.structure,
+            pattern: current.open.pattern || route.pattern,
+            model,
+          })
+          return finish(withLive({ market, actions }, route))
+        }
+      }
+    }
     if (dirty) await writePositionState(stateFile, state)
     actions.push({
       market,
       decision: 'nothing',
-      reason: analysisType === 'chart_patterns' ? 'This chart pattern already has an entry.' : 'This analysis already has an entry.',
+      reason: moved
+        ? 'The open options stay in this direction. The stop and target move to the new idea.'
+        : (analysisType === 'chart_patterns' ? 'This chart pattern already has an entry.' : 'This analysis already has an entry.'),
       structure: current.open.structure,
       pattern: current.open.pattern || route.pattern,
       model,
@@ -723,6 +876,34 @@ async function decideMarket(input) {
   if (current.consumedEpisode === key) {
     if (dirty) await writePositionState(stateFile, state)
     actions.push({ market, decision: 'nothing', reason: 'This pattern episode was already traded.', pattern: route.pattern, model })
+    return finish(withLive({ market, actions }, route))
+  }
+  const stillOpen = Object.values(entries).filter((entry) => entry && entry.open)
+  const sameSide = stillOpen.filter((entry) => entry.open.side === route.side && (route.side === 'long' || route.side === 'short'))
+  if (sameSide.length) {
+    const moved = sameSide.some((entry) => applySameDirection(entry.open, route))
+    if (moved) dirty = true
+    if (dirty) await writePositionState(stateFile, state)
+    actions.push({
+      market,
+      decision: 'nothing',
+      reason: moved
+        ? 'The open options stay in this direction. The stop and target move to the new idea.'
+        : 'The open options are already in this direction.',
+      pattern: route.pattern,
+      model,
+    })
+    return finish(withLive({ market, actions }, route))
+  }
+  if (stillOpen.length) {
+    if (dirty) await writePositionState(stateFile, state)
+    actions.push({
+      market,
+      decision: 'nothing',
+      reason: 'An open structure is still on this market.',
+      pattern: route.pattern,
+      model,
+    })
     return finish(withLive({ market, actions }, route))
   }
   let opened = tryOpen({
@@ -768,6 +949,19 @@ async function decideMarket(input) {
     actions.push({ market, decision: 'nothing', reason: opened.error, model, priceSource: chain.priceSource })
     return finish(withLive({ market, actions }, route))
   }
+  const staged = mode === 'live' ? legsToOpen(opened.legs, opened.qty, account) : { legs: opened.legs }
+  const sending = (staged.legs || []).filter((leg) => (leg.action === 'buy' ? leg.ask : leg.bid) > 0)
+  if (mode === 'live' && !sending.length) {
+    if (dirty) await writePositionState(stateFile, state)
+    actions.push({
+      market,
+      decision: 'nothing',
+      reason: staged.waiting || 'The long option has no quote.',
+      model,
+      priceSource: opened.priceSource,
+    })
+    return finish(withLive({ market, actions }, route))
+  }
   const reserved = opened.risk * opened.qty
   const open = {
     analysisType,
@@ -792,8 +986,9 @@ async function decideMarket(input) {
   entries[slot] = { open, consumedEpisode: key }
   budget.collateral = Math.max(0, budget.collateral - reserved)
   await writePositionState(stateFile, state)
-  const bought = optionList(opened.legs.filter((leg) => leg.action === 'buy'), opened.qty, (leg) => leg.ask)
-  const sold = optionList(opened.legs.filter((leg) => leg.action === 'sell'), opened.qty, (leg) => leg.bid)
+  const reported = mode === 'live' ? sending : opened.legs
+  const bought = optionList(reported.filter((leg) => leg.action === 'buy'), opened.qty, (leg) => leg.ask)
+  const sold = optionList(reported.filter((leg) => leg.action === 'sell'), opened.qty, (leg) => leg.bid)
   actions.push({
     market,
     decision: 'open',
@@ -814,7 +1009,7 @@ async function decideMarket(input) {
     model: opened.model || model,
     priceSource: opened.priceSource,
     expiryShifted: opened.expiryShifted,
-    ...(mode === 'live' ? { payload: payloadFor('open', opened, opened.qty, subaccountId), subaccountId } : {}),
+    ...(mode === 'live' ? { payload: payloadFor('open', { ...opened, legs: sending }, opened.qty, subaccountId), subaccountId } : {}),
   })
   return finish(withLive({ market, actions }, route))
 }

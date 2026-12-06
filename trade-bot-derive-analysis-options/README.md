@@ -1,6 +1,6 @@
 # trade-bot-derive-analysis-options
 
-Decides Derive option spreads from one or more market names, a candle window, and one technical analysis. The underlyings run one after another, in the order written. A clear long or short idea opens at the idea entry. A target becomes a bull call or a bear put. An idea with no target becomes a long call or a long put. When the analysis is `chart_patterns`, a channel can become an iron condor, and a symmetrical triangle can become a long straddle or a long strangle. A breakout of that pattern closes the inside spread and opens the new one. Each underlying can hold one open entry for each chart pattern.
+Decides Derive option spreads from one or more market names, a candle window, and one technical analysis. The underlyings run one after another, in the order written. A clear long or short idea opens at the idea entry. A target becomes a bull call or a bear put. An idea with no target becomes a long call or a long put. When the analysis is `chart_patterns`, a channel can become an iron condor, and a symmetrical triangle can become a long straddle or a long strangle. A breakout of that pattern closes the inside spread and opens the new one. Each underlying holds one open directional structure. A new pattern in the same direction keeps it.
 
 Dry-run and backtest use a paper balance of 1000 USDC. Live reads the Derive collateral on the selected KeyGen and returns an unsigned order for each leg. The plugin does not sign those orders.
 
@@ -41,7 +41,7 @@ The plugin loads the Derive index candles for each named market, in order, runs 
 
 The chosen legs are then priced. Dry-run and live read the current Derive option book, every listed expiry. Backtest reads the stored snapshots, and every expiry saved at the same time is one book. A spread may pay the ask and hit the bid. The extra debit may be as large as the quoted width of the legs, and a wider gap is refused. With `surface` on, each leg still has to be at or better than the surface. Size is a percent of collateral. Fewer than one contract means the run does nothing.
 
-Each underlying holds the open options for the current chart pattern and direction. A different pattern, or a change from bullish to bearish or the other way, closes those options. A breakout replaces the inside entry on that same pattern. A second entry for the same pattern and direction does nothing. A non-chart analysis, such as supertrend, has one entry of its own on that underlying. The same analysis type, pattern name, and side is bought once, including after that entry has closed. A bar with no structure ends that episode. The next signal for a free pattern may buy once.
+Each underlying holds one open directional structure. A new chart pattern in the same direction keeps those options. A new stop or target on that idea replaces the stored one. A level the new idea does not have stays. A change from bullish to bearish, or the other way, closes those options. A breakout replaces the inside entry on that same pattern. A second entry for the same pattern and direction does nothing. A non-chart analysis, such as supertrend, has one entry of its own on that underlying. The same analysis type, pattern name, and side is bought once, including after that entry has closed. A bar with no structure ends that episode. The next signal for a free pattern may buy once.
 
 ## Arguments
 
@@ -119,13 +119,15 @@ Collateral is the budget. Dry-run and backtest use 1000 USDC of paper collateral
 
 When `message` is present, dry-run and live send the same short note to Telegram and to the KeyGen. Without that word, and on a backtest, nothing is posted. The first KeyGen post opens a thread titled `trade-bot-derive-analysis-options`. Later posts reply on that thread. The root id is kept in `.position-state.json` for that address. Every note starts with the plugin name and the Derive collateral value of the subaccount that is trading. When options are open, the note states the target and the invalidation when those prices exist, then the live options and the entry price. A missing target or invalidation is left off. When none are open, it says that there was no trade and names the asset price, and does not state a target.
 
+Live buys the longs before it sells. A bull call buys the call, then sells the higher call on a later pass once that long is a position. A bear put buys the put, then sells the lower put the same way. An iron condor buys both wings before either short. A resting order is not sent again. A close buys the shorts back before it sells the longs. Dry-run and backtest still open and close the whole structure on the bar that decides.
+
 Open entries are stored in `.position-state.json` in the plugin directory on the node, one slot per chart pattern on each underlying. A breakout closes the inside spread in that slot before the new structure is opened. On the sell day the close still has to be favourable: long legs sold at a bid at or above fair, short legs bought back at an ask at or below fair. With `surface`, that fair price is the surface price. When that day cannot close, the next UTC day closes at the market. An invalidation or a target touch closes at the market on the run that sees it. The surface run does not scan other strikes on the way out, and it does not wait past that next day.
 
 ## Modes
 
 **Dry-run** is the default. It prices the idea, writes the paper structure when one qualifies, and returns the legs and the limit prices. It does not return an order payload.
 
-**Backtest** replays stored Derive snapshots for each underlying, one tape after another. Each tape starts from the same paper collateral. It reads the earliest and latest snapshot times. When that span is shorter than `buy-delta-days`, or the database is missing, that underlying returns the reason and is not walked. It does not invent Black-Scholes quotes for gaps. A candle with no snapshot yet, or a structure whose strikes are absent from that snapshot, is skipped and counted. Buys pay the stored ask. Sells receive the stored bid. A Heston backtest refits the selected expiry on each snapshot and is allowed to run longer than a cron job. The walk finishes the stored span. Different chart patterns on the same tape can be open together.
+**Backtest** replays stored Derive snapshots for each underlying, one tape after another. Each tape starts from the same paper collateral. It reads the earliest and latest snapshot times. When that span is shorter than `buy-delta-days`, or the database is missing, that underlying returns the reason and is not walked. It does not invent Black-Scholes quotes for gaps. A candle with no snapshot yet, or a structure whose strikes are absent from that snapshot, is skipped and counted. Buys pay the stored ask. Sells receive the stored bid. A Heston backtest refits the selected expiry on each snapshot and is allowed to run longer than a cron job. The walk finishes the stored span. A new pattern in the same direction leaves the open structure in place.
 
 The ledger follows the perpetual bot. `candle` is 1-based, and 1 is the oldest candle. Each row names the structure (`bull-call`, `bear-put`, `iron-condor`, `straddle`, or `strangle`), the side, the target and invalidation or the channel bounds, the options bought, the options sold, the reason, the profit or loss, and the balance. An opened row reserves the risk and keeps the balance at equity. A closed row returns the reserve and applies the realised premium. A final `open` row is the structure still held, marked to the last snapshot, with the reserved collateral still unrealised. Paper collateral starts at 1000 USDC. `skipped` counts the bars that did not open, and why.
 
@@ -161,7 +163,7 @@ Eighty percent of the way from the entry to the target. The short strike uses th
 /trade-bot-derive-analysis-options ETH 4h 200 supertrend buy-delta-days 14 sell-delta-days 7 target-range-percent 80
 ```
 
-A backtest replays chart patterns across each stored tape. A channel can open an iron condor while a different pattern on that same underlying still has its own entry. The bare `25` is 25 percent of that tape's 1000 USDC paper collateral:
+A backtest replays chart patterns across each stored tape. A new pattern in the same direction keeps the open structure and can move its stop and target. The bare `25` is 25 percent of that tape's 1000 USDC paper collateral:
 
 ```text
 /trade-bot-derive-analysis-options BTC 1h 400 chart_patterns backtest buy-delta-days 21 sell-delta-days 10 25
