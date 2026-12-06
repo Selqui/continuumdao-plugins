@@ -28,6 +28,38 @@ export function formatUsdc(value) {
   return n.toFixed(2)
 }
 
+export function formatSignedUsdc(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return 'unavailable'
+  const text = Math.abs(n).toFixed(2)
+  if (n > 0) return `+${text}`
+  if (n < 0) return `-${text}`
+  return text
+}
+
+/** Mark value of the open legs, and that value less the premium paid or received. */
+export function optionsResult(live) {
+  let value = 0
+  let paid = 0
+  let any = false
+  for (const position of live || []) {
+    const qty = Number(position && position.qty)
+    const legs = position && position.legs
+    if (!(qty > 0) || !Array.isArray(legs) || !legs.length) continue
+    for (const leg of legs) {
+      const mark = Number(leg && leg.mark)
+      const fill = Number(leg && leg.fill)
+      if (!Number.isFinite(mark) || !Number.isFinite(fill)) return null
+      const sign = leg.action === 'sell' ? -1 : 1
+      value += sign * mark * qty
+      paid += sign * fill * qty
+      any = true
+    }
+  }
+  if (!any) return null
+  return { value, pnl: value - paid }
+}
+
 export function balanceLine(subaccountId, balance, after) {
   const id = subaccountId != null && String(subaccountId).trim() !== '' ? String(subaccountId).trim() : 'unknown'
   const word = after ? 'balance after' : 'balance'
@@ -91,7 +123,12 @@ export function passDetail(row) {
   const levels = []
   if (row && row.target != null) levels.push(`Target ${formatPrice(row.target)}.`)
   if (row && row.invalidation != null) levels.push(`Invalidation ${formatPrice(row.invalidation)}.`)
-  return levels.length ? `${levels.join(' ')}\n${live}.` : `${live}.`
+  const worth = optionsResult(row && row.live)
+  const valueLine = worth
+    ? `Options ${formatUsdc(worth.value)}. Unrealised PnL: ${formatSignedUsdc(worth.pnl)}.`
+    : ''
+  const head = [valueLine, levels.join(' ')].filter(Boolean).join('\n')
+  return head ? `${head}\n${live}.` : `${live}.`
 }
 
 function levelText(action) {

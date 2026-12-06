@@ -324,7 +324,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'derive_options_decision',
-    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Dry-run and live check that the KeyGen address is registered with Derive. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. That call continues the analysis. An opposite direction closes the open options. A new pattern in the same direction keeps them and can move the stop and target. A breakout closes the inside spread and opens the new one. A clear idea opens at its entry. A target becomes a bull call or a bear put. Without a target the open is a long call or a long put. A stop or a target is included when the idea has it. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live buys the longs before it sells, and a short waits until those longs are positions. A close buys the shorts back first. surface prices the spread from the tested volatility surface and chooses the long strike inside the delta band. Omit surface and the nearest listed strikes are used. When message is on, and mode is not backtest, posts the subaccount balance and each open, close, or no-trade note to Telegram and to one KeyGen thread named trade-bot-derive-analysis-options. Omit message and nothing is posted. Does not sign and does not draw a chart.',
+    description: 'Decide Derive option spreads for one or more underlyings, in the order supplied. Dry-run and live check that the KeyGen address is registered with Derive. Backtest does not. An unregistered address returns a login signature. Wait 1 minute and call again. A saved login returns the registration signature. Wait 1 minute and call again. That call continues the analysis. An opposite direction closes the open options. A new pattern in the same direction keeps them and can move the stop and target. A breakout closes the inside spread and opens the new one. A clear idea opens at its entry. A target becomes a bull call or a bear put. Without a target the open is a long call or a long put. A stop or a target is included when the idea has it. chart_patterns may also open an iron condor, a long straddle, or a long strangle. Dry-run and backtest are paper. Live buys the longs before it sells, and a short waits until those longs are positions. A close buys the shorts back first. surface prices the spread from the tested volatility surface and chooses the long strike inside the delta band. Omit surface and the nearest listed strikes are used. When message is on, and mode is not backtest, posts the subaccount balance, the open options value and unrealised PnL, and each open, close, or no-trade note to Telegram and to one KeyGen thread named trade-bot-derive-analysis-options. Omit message and nothing is posted. Does not sign and does not draw a chart.',
     parameters: {
       underlyings: { type: 'string', description: 'Derive underlyings in order, such as ETH, BTC or ["ETH", "BTC"]. A contract address is rejected.' },
       asset: { type: 'string', description: 'One Derive underlying, or several separated by commas. A contract address is rejected.' },
@@ -603,6 +603,8 @@ async function decideMarket(input) {
           type: leg.type,
           strike: leg.strike,
           instrumentName: leg.instrumentName ?? null,
+          mark: legMark(leg),
+          fill: num(leg.fill) ?? (leg.action === 'buy' ? num(leg.ask) : num(leg.bid)),
         })),
       })
     }
@@ -638,11 +640,24 @@ async function decideMarket(input) {
           ? { rows: chain.pricedRows, source: chain.priceSource }
           : priceSnapshotChain(chain.snapshot, model, open.expiry)
   }
+  function legMark(leg) {
+    const tickers = (chain && chain.snapshot && chain.snapshot.tickers) || []
+    const name = String(leg && leg.instrumentName || '').trim().toUpperCase()
+    const ticker = tickers.find((row) => {
+      if (name && String(row.instrumentName || '').trim().toUpperCase() === name) return true
+      return row.type === leg.type && num(row.strike) === num(leg.strike) && num(row.expiry) === num(leg.expiry)
+    })
+    return num(ticker && ticker.mark)
+  }
   function quoteLegs(open, rows) {
     return (open.legs || []).map((leg) => {
+      const fill = num(leg.fill) ?? (leg.action === 'buy' ? num(leg.ask) : num(leg.bid))
       const quote = (rows || []).find((row) => row.instrumentName === leg.instrumentName
         || (row.type === leg.type && num(row.strike) === num(leg.strike) && num(row.expiry) === num(leg.expiry)))
-      return quote ? { ...leg, bid: num(quote.bid), ask: num(quote.ask), modelPrice: num(quote.modelPrice), side: quote.side } : { ...leg, bid: null, ask: null, modelPrice: null }
+      const priced = quote
+        ? { ...leg, bid: num(quote.bid), ask: num(quote.ask), modelPrice: num(quote.modelPrice), side: quote.side }
+        : { ...leg, bid: null, ask: null, modelPrice: null }
+      return fill == null ? priced : { ...priced, fill }
     })
   }
   function closeEntry(slot, entry, reason) {
@@ -976,7 +991,10 @@ async function decideMarket(input) {
     rangeLow: opened.rangeLow,
     rangeHigh: opened.rangeHigh,
     expiry: opened.expiry,
-    legs: opened.legs,
+    legs: opened.legs.map((leg) => ({
+      ...leg,
+      ...(num(leg.fill) == null ? { fill: leg.action === 'buy' ? num(leg.ask) : num(leg.bid) } : {}),
+    })),
     qty: opened.qty,
     netPremium: opened.netPremium,
     reserved,

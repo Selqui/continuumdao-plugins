@@ -46,6 +46,51 @@ test('a note states the target and invalidation, and the live options when a pos
   ].join('\n'))
 })
 
+test('an open pair states its mark value and the unrealised pnl', () => {
+  const notes = tradeNotices([{
+    market: 'ETH',
+    target: 1554.29,
+    invalidation: 1431.34,
+    live: [{
+      entry: 1432.77,
+      qty: 3,
+      legs: [
+        { action: 'buy', instrumentName: 'ETH-20261211-1450-C', mark: 56.1, fill: 60.1 },
+        { action: 'sell', instrumentName: 'ETH-20261211-1550-C', mark: 20.7, fill: 21.2 },
+      ],
+    }],
+  }], account)
+  assert.match(notes[0].body, /Options 106\.20\. Unrealised PnL: -10\.50\./)
+  const profit = tradeNotices([{
+    market: 'ETH',
+    live: [{
+      qty: 1,
+      legs: [
+        { action: 'buy', instrumentName: 'ETH-20261211-1450-C', mark: 70, fill: 60 },
+        { action: 'sell', instrumentName: 'ETH-20261211-1550-C', mark: 15, fill: 20 },
+      ],
+    }],
+  }], account)
+  assert.match(profit[0].body, /Options 55\.00\. Unrealised PnL: \+15\.00\./)
+  const longOnly = tradeNotices([{
+    market: 'ETH',
+    live: [{
+      qty: 3,
+      legs: [{ action: 'buy', instrumentName: 'ETH-20261211-1450-C', mark: 56.1, fill: 60.1 }],
+    }],
+  }], account)
+  assert.match(longOnly[0].body, /Options 168\.30\. Unrealised PnL: -12\.00\./)
+  const unpriced = tradeNotices([{
+    market: 'ETH',
+    live: [{
+      qty: 1,
+      legs: [{ action: 'buy', instrumentName: 'ETH-20261211-1450-C', fill: 60 }],
+    }],
+  }], account)
+  assert.doesNotMatch(unpriced[0].body, /Options/)
+  assert.doesNotMatch(unpriced[0].body, /PnL/)
+})
+
 test('a close that leaves no position says there is no trade and uses the balance after the close', () => {
   const notes = tradeNotices([{
     market: 'ETH',
