@@ -299,6 +299,187 @@ export function ideaLevelChange(side, positionEntry, idea, current) {
   return { stop, target }
 }
 
+// Hyperliquid rests a perp price at 5 significant figures, then at most
+// 6 - szDecimals decimal places. 45363.591 on BTC (szDecimals 5) rests at 45364.
+function venuePrice(value, szDecimals) {
+  const n = num(value)
+  if (!(n > 0)) return null
+  const sig = Number(n.toPrecision(5))
+  if (!Number.isFinite(sig) || !(sig > 0)) return null
+  const places = Number.isInteger(szDecimals) && szDecimals >= 0 && szDecimals <= 6 ? 6 - szDecimals : 6
+  const factor = 10 ** places
+  return Math.round(sig * factor) / factor
+}
+
+function venuePricesMatch(left, right, szDecimals) {
+  const leftPx = venuePrice(left, szDecimals)
+  const rightPx = venuePrice(right, szDecimals)
+  return leftPx != null && leftPx === rightPx
+}
+
+function orderOid(order) {
+  const oid = num(order && order.oid)
+  return oid > 0 ? Math.trunc(oid) : 0
+}
+
+function orderSide(order) {
+  const side = String(order && order.side || '').trim().toUpperCase()
+  if (side === 'B' || side === 'BUY' || side === 'LONG') return 'long'
+  if (side === 'A' || side === 'SELL' || side === 'SHORT') return 'short'
+  if (order && order.isBuy === true) return 'long'
+  if (order && order.isBuy === false) return 'short'
+  return null
+}
+
+function isTriggerOrder(order) {
+  if (!order) return false
+  if (order.isPositionTpsl === true || order.isTrigger === true) return true
+  const type = String(order.orderType || '').toLowerCase()
+  if (type.includes('stop') || type.includes('take')) return true
+  return num(order.triggerPx) > 0
+}
+
+function isRestingEntry(order) {
+  if (!order || order.reduceOnly === true || isTriggerOrder(order)) return false
+  if (!orderOid(order) || !(num(order.limitPx) > 0)) return false
+  return orderSide(order) != null
+}
+
+function explicitChildren(entry, coinOrders) {
+  const nested = Array.isArray(entry.children) ? entry.children : []
+  const ids = new Set(nested.map((child) => orderOid(child)).filter((oid) => oid > 0))
+  const linked = (coinOrders || []).filter((order) => ids.has(orderOid(order)))
+  const byId = new Map()
+  for (const child of [...nested, ...linked]) {
+    const oid = orderOid(child)
+    const key = oid || byId.size + 1
+    byId.set(key, { ...(byId.get(key) || {}), ...child })
+  }
+  return [...byId.values()]
+}
+
+function bracketLevels(side, entryPx, children) {
+  let stop = null
+  let target = null
+  for (const child of children || []) {
+    const px = num(child.triggerPx) || num(child.limitPx)
+    if (!(px > 0) || px === entryPx) continue
+    if (side === 'long') {
+      if (px < entryPx) stop = px
+      else target = px
+    } else if (side === 'short') {
+      if (px > entryPx) stop = px
+      else target = px
+    }
+  }
+  return { stop, target }
+}
+
+function describeEntry(order, coinOrders) {
+  const side = orderSide(order)
+  const limit = num(order.limitPx)
+  let children = explicitChildren(order, coinOrders)
+  const entries = (coinOrders || []).filter(isRestingEntry)
+  if (children.length === 0 && entries.length === 1) {
+    const self = orderOid(order)
+    children = coinOrders.filter((item) => orderOid(item) !== self && isTriggerOrder(item))
+  }
+  const levels = bracketLevels(side, limit, children)
+  return { oid: orderOid(order), side, limit, stop: levels.stop, target: levels.target }
+}
+
+function entryMatchesIdea(entry, idea, szDecimals) {
+  if (!isClearSide(idea) || entry.side !== idea.side) return false
+  const entryPx = ideaEntryPrice(idea)
+  if (!venuePricesMatch(entry.limit, entryPx, szDecimals)) return false
+  const levels = protectiveLevels(entry.side, entryPx, idea)
+  if (levels.invalidation != null && !venuePricesMatch(entry.stop, levels.invalidation, szDecimals)) return false
+  if (levels.target != null && !venuePricesMatch(entry.target, levels.target, szDecimals)) return false
+  return true
+}
+
+function cancelAction(coin, entry) {
+  const body = {
+    kind: 'hyperliquid-perp',
+    action: 'cancel',
+    tool: 'ctm_hyperliquid_build_cancel_multisign',
+    coin,
+    oid: entry.oid,
+    side: entry.side,
+    limitPxHuman: roundTo(entry.limit, 6),
+  }
+  if (entry.stop != null) body.stopLossTriggerPxHuman = roundTo(entry.stop, 6)
+  if (entry.target != null) body.takeProfitTriggerPxHuman = roundTo(entry.target, 6)
+  return body
+}
+
+function cancelFromTrigger(coin, order) {
+  const px = num(order.triggerPx) || num(order.limitPx)
+  const type = String(order.orderType || '').toLowerCase()
+  const body = {
+    kind: 'hyperliquid-perp',
+    action: 'cancel',
+    tool: 'ctm_hyperliquid_build_cancel_multisign',
+    coin,
+    oid: orderOid(order),
+  }
+  if (!(px > 0)) return body
+  if (type.includes('take')) body.takeProfitTriggerPxHuman = roundTo(px, 6)
+  else if (type.includes('stop')) body.stopLossTriggerPxHuman = roundTo(px, 6)
+  else body.limitPxHuman = roundTo(px, 6)
+  return body
+}
+
+// A flat book can still have the unfilled entry. The same idea keeps that
+// order. No clear idea keeps it too: the price may simply have left the entry.
+// A different clear idea cancels it and does not open on this run.
+export function planUnfilledEntries(orders, coin, idea, szDecimals) {
+  const name = String(coin || '')
+  const coinOrders = (orders || []).filter((order) => String(order.coin || '').toLowerCase() === name.toLowerCase())
+  const entries = coinOrders.filter(isRestingEntry).map((order) => describeEntry(order, coinOrders))
+  if (entries.length === 0) {
+    const orphans = coinOrders.filter(isTriggerOrder)
+    if (orphans.length === 0) return { hold: null, cancel: [], reason: '' }
+    return {
+      hold: null,
+      cancel: orphans.map((order) => cancelFromTrigger(name, order)),
+      reason: 'The resting stop and target have no entry, so they are cancelled.',
+    }
+  }
+  if (!isClearSide(idea)) {
+    const many = entries.length > 1
+    return {
+      hold: entries[0],
+      cancel: [],
+      reason: many
+        ? 'No clear trade idea. The resting orders stay.'
+        : 'No clear trade idea. The resting order stays.',
+    }
+  }
+  const matched = entries.filter((entry) => entryMatchesIdea(entry, idea, szDecimals))
+  const hold = matched[0] || null
+  const drop = entries.filter((entry) => entry !== hold)
+  if (hold && drop.length === 0) {
+    return { hold, cancel: [], reason: 'A resting order already matches this idea.' }
+  }
+  if (hold) {
+    const extra = drop.length === 1 ? 'The other resting order is cancelled.' : 'The other resting orders are cancelled.'
+    return {
+      hold,
+      cancel: drop.map((entry) => cancelAction(name, entry)),
+      reason: `A resting order already matches this idea. ${extra}`,
+    }
+  }
+  const many = entries.length > 1
+  return {
+    hold: null,
+    cancel: entries.map((entry) => cancelAction(name, entry)),
+    reason: many
+      ? 'The resting orders do not match this idea, so they are cancelled.'
+      : 'The resting order does not match this idea, so it is cancelled.',
+  }
+}
+
 // A bar that trades through the open idea's invalidation, target, or liquidation
 // fills at that level, including when the print goes past it. If more than one
 // is inside the bar, the level closer to the open is first. An equal distance
@@ -487,8 +668,19 @@ const POSITION_EVENT_LINE = {
     if (event.target) parts.push(`New target ${event.target}`)
     return `${parts.join('. ')}.`
   },
+  cancel: (event) => unfilledOrderLine(event, 'cancelled'),
+  resting: (event) => unfilledOrderLine(event, 'resting'),
   add: (event) => `Add ${event.side} ${event.market} at ${event.price}.`,
   remove: (event) => `Remove ${event.side} ${event.market} at ${event.price}.`,
+}
+
+function unfilledOrderLine(event, verb) {
+  const who = [event.market, event.side].filter(Boolean).join(' ')
+  const parts = [who ? `${who} order ${verb}` : `Order ${verb}`]
+  if (event.entry) parts.push(`Entry ${event.entry}`)
+  if (event.stop) parts.push(`Invalidation ${event.stop}`)
+  if (event.target) parts.push(`Target ${event.target}`)
+  return `${parts.join('. ')}.`
 }
 
 export function positionEventMessage(events) {
@@ -503,22 +695,32 @@ export function positionEvents(input) {
   const market = input && input.market
   const payload = input && input.payload
   const actions = payload && Array.isArray(payload.actions) ? payload.actions : null
+  const events = []
   if (actions && actions.length) {
-    return actions.map((item) => positionEventFromAction(market, input.positionSide, item, input)).filter(Boolean)
-  }
-  if (input && input.decision === 'open') {
-    return [positionEventFromAction(market, input.decisionSide, { action: 'open', side: input.decisionSide, limitPxHuman: payload && payload.limitPxHuman })].filter(Boolean)
-  }
-  if (input && input.decision === 'close') {
+    events.push(...actions.map((item) => positionEventFromAction(market, input.positionSide, item, input)).filter(Boolean))
+  } else if (input && input.decision === 'open') {
+    events.push(...[positionEventFromAction(market, input.decisionSide, { action: 'open', side: input.decisionSide, limitPxHuman: payload && payload.limitPxHuman })].filter(Boolean))
+  } else if (input && input.decision === 'close') {
     const side = input.positionSide || input.decisionSide
-    return [positionEventFromAction(market, side, { action: 'close', side, limitPxHuman: payload && payload.limitPxHuman })].filter(Boolean)
+    events.push(...[positionEventFromAction(market, side, { action: 'close', side, limitPxHuman: payload && payload.limitPxHuman })].filter(Boolean))
   }
-  return []
+  if (input && input.resting) {
+    const held = positionEventFromAction(market, input.resting.side, input.resting, input)
+    if (held) events.push(held)
+  }
+  return events
 }
 
 function positionEventFromAction(market, side, item, input) {
   if (!item) return null
   const action = item.rule || item.action
+  if (action === 'cancel' || action === 'resting') {
+    const entry = formatTradePrice(item.limitPxHuman)
+    const stop = formatTradePrice(item.stopLossTriggerPxHuman)
+    const target = formatTradePrice(item.takeProfitTriggerPxHuman)
+    if ((!entry && !stop && !target) || !POSITION_EVENT_LINE[action]) return null
+    return { action, market, side: item.side || side, entry, stop, target }
+  }
   if (action === 'update-levels') {
     const stop = formatTradePrice(item.stopLossTriggerPxHuman)
     const target = formatTradePrice(item.takeProfitTriggerPxHuman)
@@ -958,7 +1160,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price. Returns an unsigned open, close, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry that does not match a clear idea is cancelled, and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -1112,7 +1314,19 @@ export default async function plugin(pi) {
       let liveDecision = decision.decision
       let liveReason = decision.reason
       let payload = {}
+      let restingPlan = null
       let levelChange = null
+      if (mode === 'live' && !book.position) {
+        const openOrders = await restingOpenOrders(hl, chainId, keyGen.address)
+        if (!openOrders.known) {
+          if (decision.decision === 'open') {
+            return finish({ error: 'Open orders could not be read, so no new order was sent.' })
+          }
+        } else {
+          const ideaForBook = isClearSide(decision.idea) ? decision.idea : null
+          restingPlan = planUnfilledEntries(openOrders.orders, market, ideaForBook, resolved.szDecimals)
+        }
+      }
       if (mode === 'live' && decision.decision === 'nothing' && book.position && decision.side === book.position) {
         const resting = await restingTriggers(hl, chainId, keyGen.address, market, book.position === 'long', book.entry)
         if (resting.known) levelChange = ideaLevelChange(book.position, book.entry, decision.idea, resting)
@@ -1133,7 +1347,16 @@ export default async function plugin(pi) {
           idea: decision.idea,
         })
         : null
-      if (levelChange) {
+      if (restingPlan && restingPlan.cancel.length) {
+        const actions = restingPlan.cancel
+        liveDecision = 'cancel'
+        liveReason = restingPlan.reason
+        payload = { actions, ...(actions.length === 1 ? actions[0] : {}) }
+      } else if (restingPlan && restingPlan.hold) {
+        liveDecision = 'resting'
+        liveReason = restingPlan.reason
+        payload = {}
+      } else if (levelChange) {
         const action = levelUpdateAction(market, book.position, levelChange)
         liveDecision = 'update-levels'
         liveReason = 'The open perpetual stays in this direction. The stop and target move to the new idea.'
@@ -1177,11 +1400,12 @@ export default async function plugin(pi) {
           decision: liveDecision,
           entry: book.entry,
           payload,
+          resting: restingHoldNote(restingPlan && restingPlan.hold),
         })
         const body = positionEventMessage(events)
         if (body) {
           const posted = await postPositionNote(pi, body, keyGen.address, keyGen.keyGenId, {
-            telegram: liveDecision === 'update-levels',
+            telegram: liveDecision === 'update-levels' || liveDecision === 'cancel' || liveDecision === 'resting',
           })
           if (posted.error) return finish({ error: posted.error })
           accountNotice = { ...(accountNotice || {}), ...posted.notice }
@@ -1354,6 +1578,30 @@ async function readBook(hl, chainId, market, mode, address) {
     paperUsdc: spot,
     balanceRead: true,
     spot,
+  }
+}
+
+function restingHoldNote(entry) {
+  if (!entry) return null
+  const note = {
+    action: 'resting',
+    side: entry.side,
+    limitPxHuman: roundTo(entry.limit, 6),
+  }
+  if (entry.stop != null) note.stopLossTriggerPxHuman = roundTo(entry.stop, 6)
+  if (entry.target != null) note.takeProfitTriggerPxHuman = roundTo(entry.target, 6)
+  return note
+}
+
+async function restingOpenOrders(hl, chainId, address) {
+  if (!hl || typeof hl.hyperliquidFetchOrdersForExecutor !== 'function') {
+    return { orders: [], known: false }
+  }
+  try {
+    const fetched = await hl.hyperliquidFetchOrdersForExecutor({ chainId, executorAddress: address })
+    return { orders: fetched && fetched.orders ? fetched.orders : [], known: true }
+  } catch {
+    return { orders: [], known: false }
   }
 }
 

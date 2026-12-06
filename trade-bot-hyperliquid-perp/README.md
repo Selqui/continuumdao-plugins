@@ -52,7 +52,9 @@ BTC long. Entry 60399. Target 65000. Invalidation 59000. Price 61000.
 
 That text is the body of a KeyGen message on the preferred KeyGen, so the other nodes receive it. Saving the thread needs `user_folder:write`, which this plugin declares. This plugin keeps one thread for each KeyGen address. The first note opens it. The title of that root message is `Hyperliquid account`. Every later note is a reply to that root, with no title, so it does not open a second thread. The root id is stored in `.position-state.json` on the node and is left out of the published archive. `keyGenThreadId` is that root. `keyGenMessageId` is the account note from this run. `positionMessageId` is the position reply when one was posted. If the root message has been deleted, the next note opens a new thread and later notes reply to that one.
 
-When that run does not open, close, or adjust a position, a second reply on the same thread, and the same text to Telegram, is:
+A live run with no filled position still reads open orders. The same idea leaves the unfilled entry in place and does not open another. No clear idea leaves it in place as well. A different clear idea cancels that entry and does not open on that run. The attached stop and target go with the cancel. A later run can open once the cancel has broadcast.
+
+When that run does not open, close, cancel, or adjust a position, a second reply on the same thread, and the same text to Telegram, is:
 
 ```text
 trade-bot-hyperliquid-perp
@@ -70,13 +72,15 @@ Trailing-stop BTC. Stop set to 60472.
 Add long BTC at 61101.
 Remove short BTC at 59000.
 BTC short levels. Entry 44512. New invalidation 47000. New target 39000.
+BTC long order resting. Entry 45409. Invalidation 45364. Target 48092.
+BTC long order cancelled. Entry 45409. Invalidation 45364. Target 48092.
 ```
 
 `positionMessage` is that text. `positionMessageId` is the reply. `accountMessage` is still the spot, perp account, PnL, and open-position note.
 
 The same account body is then sent with `sendTelegram`, which uses the node's Telegram webhook when one is configured. `telegramSent` is true when that send is accepted. When no Telegram webhook is configured, the KeyGen post still stands, `telegramSent` is false, and the decision continues. A Telegram send that fails for another reason is returned as `telegramError`. That does not cancel the decision. A failed KeyGen post does. The tool returns that error and does not continue to an order.
 
-The plugin sends the account note to KeyGen and to Telegram. `No trade` goes to both as well. A level update goes to both and names the entry, the new invalidation, and the new target. Other position notes go to KeyGen only. The agent should quote `accountMessage` and `positionMessage`, and should not post a second copy of either.
+The plugin sends the account note to KeyGen and to Telegram. `No trade` goes to both as well. A level update goes to both and names the entry, the new invalidation, and the new target. A resting unfilled entry, and a cancel of one, go to both and name the entry, the invalidation, and the target. Other position notes go to KeyGen only. The agent should quote `accountMessage` and `positionMessage`, and should not post a second copy of either.
 
 ```text
 /trade-bot-hyperliquid-perp BTC 4h 200 supertrend message
