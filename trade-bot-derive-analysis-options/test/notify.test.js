@@ -151,6 +151,45 @@ test('a new KeyGen post opens the bot thread and a later post replies', () => {
   assert.equal(replyTargetMissing(new Error('network down')), false)
 })
 
+test('a KeyGen failure still posts Telegram, and a Telegram failure still posts KeyGen', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'derive-notes-'))
+  const file = join(dir, '.position-state.json')
+  const keygenBodies = []
+  const telegramBodies = []
+  const failedKeyGen = {
+    async sendKeyGenMessage() {
+      throw new Error('keygen down')
+    },
+    async sendTelegram(body) {
+      telegramBodies.push(body)
+    },
+  }
+  const failedTelegram = {
+    async sendKeyGenMessage(message) {
+      keygenBodies.push(message.body)
+      return { id: 'msg-1' }
+    },
+    async sendTelegram() {
+      throw new Error('telegram down')
+    },
+  }
+  const address = '0xabc0000000000000000000000000000000000002'
+  const first = await publishTradeNotes(failedKeyGen, file, address, 'kg-9', [
+    { kind: 'open', body: 'Options 106.20. Unrealised PnL: -10.50.' },
+  ])
+  const second = await publishTradeNotes(failedTelegram, file, address, 'kg-9', [
+    { kind: 'open', body: 'Options 106.20. Unrealised PnL: -10.50.' },
+  ])
+  assert.deepEqual(telegramBodies, ['Options 106.20. Unrealised PnL: -10.50.'])
+  assert.equal(first.telegramSent, true)
+  assert.match(first.keyGenError, /keygen down/)
+  assert.deepEqual(keygenBodies, ['Options 106.20. Unrealised PnL: -10.50.'])
+  assert.equal(second.telegramSent, false)
+  assert.match(second.telegramError, /telegram down/)
+  assert.equal(second.messages[0].keyGenMessageId, 'msg-1')
+  await rm(dir, { recursive: true })
+})
+
 test('the first KeyGen post opens the thread and the next one replies', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'derive-notes-'))
   const file = join(dir, '.position-state.json')

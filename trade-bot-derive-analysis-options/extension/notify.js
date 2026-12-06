@@ -298,12 +298,11 @@ export async function publishTradeNotes(pi, file, address, keyGenId, notices) {
   let threadId = ''
   for (const notice of notices || []) {
     const sent = await sendKeyGenNote(pi, file, address, notice.body, keyGenId)
-    if (sent.error) {
-      keyGenError = sent.error
-      break
+    if (sent.error) keyGenError = sent.error
+    else {
+      threadId = sent.threadId || threadId
+      if (sent.threadError) threadError = sent.threadError
     }
-    threadId = sent.threadId || threadId
-    if (sent.threadError) threadError = sent.threadError
     const telegram = await sendTelegramNote(pi, notice.body)
     if (!telegram.sent) telegramSent = false
     if (telegram.error) telegramError = telegram.error
