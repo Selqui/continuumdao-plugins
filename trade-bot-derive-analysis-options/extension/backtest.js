@@ -9,7 +9,7 @@ import {
   closeIsFavourable,
   entrySlot,
   episodeKey,
-  legsArePriced,
+  spreadIsPriced,
   num,
   positionIsInside,
   routeStructure,
@@ -469,7 +469,7 @@ function tryOpen(input) {
   const attempt = (structure) => {
     const picked = selectLegs(selectRoute(structure), chain, anchor)
     if (picked.error) return picked
-    const pricedLegs = legsArePriced(picked.legs)
+    const pricedLegs = spreadIsPriced(picked.legs)
     if (!pricedLegs.ok) return { error: pricedLegs.reason }
     const sized = sizeContracts({
       structure,
@@ -478,7 +478,9 @@ function tryOpen(input) {
       collateral: input.collateral,
     })
     if (sized.qty < 1) return { error: sized.reason }
-    return openedFrom(structure, picked, sized, { priceSource: priced.source })
+    return openedFrom(structure, picked, sized, {
+      priceSource: input.priceSource === 'live' ? 'live' : priced.source,
+    })
   }
   const first = attempt(input.route.structure)
   if (!first.error) return first

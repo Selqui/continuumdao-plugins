@@ -11,6 +11,7 @@
  */
 
 import { tradingSubaccount } from './account.js'
+import { fetchDeriveOptionBook } from './deriveBook.js'
 import { fallbackChain, priceSnapshotChain, priceSurfaceChain, realizedVol, surfaceRequested, venueRows } from './price.js'
 import { tryOpen, walkBacktest } from './backtest.js'
 import {
@@ -27,6 +28,7 @@ import {
   DAY_SECONDS,
   PAPER_COLLATERAL,
   bookEntries,
+  snapshotAt,
   calendarExit,
   closeIsFavourable,
   competitionAllows,
@@ -150,16 +152,21 @@ function periodsPerYear(interval) {
 }
 
 function decisionChain(snapshots, model, underlying, spot, nowSec, buyDeltaDays, closes, interval, surface) {
-  const latest = snapshots && snapshots.length ? snapshots[snapshots.length - 1] : null
+  const latest = snapshotAt(snapshots, Number.POSITIVE_INFINITY)
+  const fromLive = latest && latest.source === 'live'
   if (surface) {
-    if (!latest || !(latest.tickers || []).length) return { error: 'The surface needs a stored Derive snapshot.' }
-    return { snapshot: latest, priceSource: 'surface', sourceNote: 'volatility surface' }
+    if (!latest || !(latest.tickers || []).length) return { error: 'The surface needs a Derive option book.' }
+    return { snapshot: latest, priceSource: 'surface', sourceNote: fromLive ? 'live Derive book' : 'volatility surface' }
   }
   if (latest) {
     const pick = latest.tickers || []
     const expiries = [...new Set(pick.map((row) => num(row.expiry)).filter((expiry) => expiry != null))]
     if (expiries.length) {
-      return { snapshot: latest, priceSource: 'snapshot', sourceNote: 'stored snapshot' }
+      return {
+        snapshot: latest,
+        priceSource: fromLive ? 'live' : 'snapshot',
+        sourceNote: fromLive ? 'live Derive book' : 'stored snapshot',
+      }
     }
   }
   const vol = realizedVol(closes, periodsPerYear(interval))
@@ -496,19 +503,21 @@ async function decideMarket(input) {
     : ''
   let spot = 0
   let nowSec = 0
+  let bookNote = ''
   const finish = (result) => {
     const noted = candleNote
       ? { ...result, candlesRequested: candleCount, candlesUsed: candles.length, candleNote }
       : result
-    if (mode !== 'dry-run' || !(spot > 0) || !Array.isArray(noted.actions)) return noted
-    const figure = dryRunFigure(market, spot, noted.actions, nowSec)
-    return figure ? { ...noted, figure } : noted
+    const withBook = bookNote ? { ...noted, bookNote } : noted
+    if (mode !== 'dry-run' || !(spot > 0) || !Array.isArray(withBook.actions)) return withBook
+    const figure = dryRunFigure(market, spot, withBook.actions, nowSec)
+    return figure ? { ...withBook, figure } : withBook
   }
-  const snapshots = readSnapshots(userFolder, market)
+  const stored = readSnapshots(userFolder, market)
   if (mode === 'backtest') {
-    if (!snapshots) return { market, error: 'Backtest needs stored Derive snapshots, and the options database is missing.' }
+    if (!stored) return { market, error: 'Backtest needs stored Derive snapshots, and the options database is missing.' }
     const result = await walkBacktest({
-      snapshots,
+      snapshots: stored,
       candles,
       buyDeltaDays,
       sellDeltaDays,
@@ -526,6 +535,13 @@ async function decideMarket(input) {
     return finish({ ...result, market, analysisType, competition })
   }
 
+  let snapshots = stored
+  try {
+    snapshots = [await fetchDeriveOptionBook(market)]
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err)
+    bookNote = `The live Derive book was not read (${reason}). The stored snapshots were used.`
+  }
   const entries = bookEntries(state[market])
   state[market] = { entries }
   const last = candles[candles.length - 1]

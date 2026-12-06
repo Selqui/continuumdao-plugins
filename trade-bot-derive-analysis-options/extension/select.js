@@ -614,6 +614,28 @@ export function selectSurfaceLegs(route, chain, spot, options = {}) {
   return accept(built, 'The strangle needs two different strikes.')
 }
 
+/**
+ * A listed spread may pay the ask and hit the bid.
+ * The extra debit may be as large as the quoted width of the legs.
+ * Beyond that the package is rich and the trade is refused.
+ * The surface path still uses legsArePriced, which requires each leg through the model.
+ */
+export function spreadIsPriced(legs) {
+  if (!legs || !legs.length) return { ok: false, reason: 'The spread has no legs.' }
+  let overpay = 0
+  let room = 0
+  for (const leg of legs) {
+    if (leg.modelPrice == null || leg.bid == null || leg.ask == null) {
+      return { ok: false, reason: 'A leg has no fair price or quote.' }
+    }
+    room += Math.max(0, leg.ask - leg.bid)
+    if (leg.action === 'buy') overpay += leg.ask - leg.modelPrice
+    else overpay += leg.modelPrice - leg.bid
+  }
+  if (overpay > room + 1e-9) return { ok: false, reason: 'The spread is rich by more than the quoted markets.' }
+  return { ok: true }
+}
+
 /** A rich call refuses the structure. A buy must be at or below fair. A sell must be at or above fair. */
 export function legsArePriced(legs) {
   if (legs.some((leg) => leg.type === 'call' && leg.side === 'rich')) {
@@ -679,14 +701,38 @@ export function spanCoversBuyWindow(span, buyDeltaDays) {
   return span.latest - span.earliest >= buyDeltaDays * DAY_SECONDS
 }
 
+function tickerKey(ticker) {
+  if (ticker && ticker.instrumentName) return String(ticker.instrumentName)
+  return `${num(ticker && ticker.expiry)}|${num(ticker && ticker.strike)}|${ticker && (ticker.type || ticker.optionType) || ''}`
+}
+
+/** Every expiry stored at one timestamp is one book. The last row alone is only the nearest expiry. */
+export function mergeBook(docs) {
+  const rows = (docs || []).filter((row) => row && typeof row === 'object')
+  if (!rows.length) return null
+  const tickers = []
+  const seen = new Set()
+  for (const doc of rows) {
+    for (const ticker of doc.tickers || []) {
+      const key = tickerKey(ticker)
+      if (seen.has(key)) continue
+      seen.add(key)
+      tickers.push(ticker)
+    }
+  }
+  return { ...rows[rows.length - 1], tickers }
+}
+
+/** The stored book at or before tsSec. Documents that share that timestamp are merged. */
 export function snapshotAt(snapshots, tsSec) {
-  let found = null
+  let foundTs = null
   for (const row of snapshots || []) {
     const ts = num(row && row.ts)
-    if (ts != null && ts <= tsSec) found = row
+    if (ts != null && ts <= tsSec) foundTs = ts
     else if (ts != null && ts > tsSec) break
   }
-  return found
+  if (foundTs == null) return null
+  return mergeBook((snapshots || []).filter((row) => num(row && row.ts) === foundTs))
 }
 
 /** Favourable close sells longs at or above fair and buys shorts back at or below fair. */

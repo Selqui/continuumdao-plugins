@@ -9,6 +9,8 @@ import {
   episodeKey,
   parseUnderlyings,
   legsArePriced,
+  spreadIsPriced,
+  snapshotAt,
   optionTargetPrice,
   parseModel,
   underlyingExit,
@@ -201,6 +203,29 @@ test('a rich call refuses the pair', () => {
   assert.match(result.reason, /rich/)
 })
 
+test('a spread may pay the ask when the package is not rich', () => {
+  const allowed = spreadIsPriced([
+    contract('call', 1350, { action: 'buy', bid: 65.3, ask: 68.4, modelPrice: 64.96 }),
+    contract('call', 1400, { action: 'sell', bid: 43.6, ask: 46.4, modelPrice: 43.87 }),
+  ])
+  assert.equal(allowed.ok, true)
+  const rich = spreadIsPriced([
+    contract('call', 1350, { action: 'buy', bid: 70, ask: 72, modelPrice: 65 }),
+    contract('call', 1400, { action: 'sell', bid: 40, ask: 42, modelPrice: 50 }),
+  ])
+  assert.equal(rich.ok, false)
+  assert.match(rich.reason, /rich/)
+})
+
+test('snapshots that share a timestamp are one book', () => {
+  const book = snapshotAt([
+    { ts: 20, tickers: [{ instrumentName: 'ETH-20261211-1400-C', expiry: 20 }] },
+    { ts: 20, tickers: [{ instrumentName: 'ETH-20261207-1400-C', expiry: 10 }] },
+    { ts: 30, tickers: [{ instrumentName: 'ETH-LATER', expiry: 30 }] },
+  ], 20)
+  assert.deepEqual(book.tickers.map((row) => row.instrumentName), ['ETH-20261211-1400-C', 'ETH-20261207-1400-C'])
+})
+
 test('competition drops a leg outside absolute delta 0.10 to 0.60', () => {
   const rows = chain().map((row) => (row.strike === 120 ? { ...row, delta: 0.05 } : row))
   const snapshot = { ts: now, tickers: rows }
@@ -244,7 +269,7 @@ test('straddle shares a strike and a refused straddle becomes a strangle', () =>
   const straddle = selectLegs({ structure: 'straddle', expiry }, chain(), 100)
   assert.equal(straddle.legs[0].strike, straddle.legs[1].strike)
   assert.notEqual(straddle.legs[0].type, straddle.legs[1].type)
-  const richAtm = chain().map((row) => (row.strike === 100 ? { ...row, side: 'rich', ask: 9, modelPrice: 4 } : row))
+  const richAtm = chain().map((row) => (row.strike === 100 ? { ...row, side: 'rich', bid: 6, ask: 9, modelPrice: 4 } : row))
   const opened = tryOpen({
     route: { structure: 'straddle', side: 'neutral', allowStrangle: true, pattern: 'symmetrical triangle' },
     snapshot: { ts: now, tickers: richAtm },
