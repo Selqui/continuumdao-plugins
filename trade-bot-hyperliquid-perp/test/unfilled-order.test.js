@@ -51,18 +51,31 @@ test('the same idea keeps the resting entry, including a venue-rounded stop', ()
   assert.equal(plan.reason, 'A resting order already matches this idea.')
 })
 
-test('a different entry cancels the resting order and does not open', () => {
+test('a different entry in the same direction replaces the resting order', () => {
   const next = { ...idea, entry: { price: 46000 }, invalidation: { price: 45000 }, target: { price: 49000 } }
   const plan = planUnfilledEntries([bracket()], 'BTC', next, 5)
   assert.equal(plan.hold, null)
   assert.equal(plan.cancel.length, 1)
   assert.equal(plan.cancel[0].oid, 627185268532)
   assert.equal(plan.cancel[0].tool, 'ctm_hyperliquid_build_cancel_multisign')
-  assert.equal(plan.cancel[0].action, 'cancel')
-  assert.equal(plan.cancel[0].limitPxHuman, '45409.000000')
-  assert.equal(plan.cancel[0].stopLossTriggerPxHuman, '45364.000000')
-  assert.equal(plan.cancel[0].takeProfitTriggerPxHuman, '48092.000000')
-  assert.equal(plan.reason, 'The resting order does not match this idea, so it is cancelled.')
+  assert.equal(plan.replace.action, 'open')
+  assert.equal(plan.replace.tool, 'ctm_hyperliquid_build_limit_order_multisign')
+  assert.equal(plan.replace.limitPxHuman, '46000.000000')
+  assert.equal(plan.replace.stopLossTriggerPxHuman, '45000.000000')
+  assert.equal(plan.replace.takeProfitTriggerPxHuman, '49000.000000')
+  assert.equal(plan.replace.szHuman, '0.02686')
+  assert.equal(plan.reason, 'The resting order stays in this direction. The entry, invalidation, and target move to the new idea.')
+  const text = positionEventMessage(positionEvents({
+    market: 'BTC',
+    orderUpdate: {
+      side: 'long',
+      entry: plan.replace.limitPxHuman,
+      stop: plan.replace.stopLossTriggerPxHuman,
+      target: plan.replace.takeProfitTriggerPxHuman,
+      idea: 'Double Bottom',
+    },
+  }))
+  assert.equal(text, 'trade-bot-hyperliquid-perp\nBTC long order updated. New entry 46000. New invalidation 45000. New target 49000. Double Bottom.')
 })
 
 test('no idea leaves the resting order in place', () => {
@@ -82,14 +95,18 @@ test('the opposite side cancels the resting order', () => {
   }
   const plan = planUnfilledEntries([bracket()], 'BTC', next, 5)
   assert.equal(plan.hold, null)
+  assert.equal(plan.replace, null)
   assert.equal(plan.cancel[0].side, 'long')
+  assert.equal(plan.reason, 'The resting order does not match this idea, so it is cancelled.')
 })
 
-test('a different target cancels the resting order', () => {
+test('a different target in the same direction replaces the resting order', () => {
   const next = { ...idea, target: { price: 47000 } }
   const plan = planUnfilledEntries([bracket()], 'BTC', next, 5)
   assert.equal(plan.hold, null)
   assert.equal(plan.cancel.length, 1)
+  assert.equal(plan.replace.limitPxHuman, '45409.000000')
+  assert.equal(plan.replace.takeProfitTriggerPxHuman, '47000.000000')
 })
 
 test('a missing idea target still matches when the entry and the stop match', () => {

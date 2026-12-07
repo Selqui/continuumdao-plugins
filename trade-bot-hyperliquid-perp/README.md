@@ -52,7 +52,7 @@ BTC long. Entry 60399. Target 65000. Invalidation 59000. Price 61000.
 
 That text is the body of a KeyGen message on the preferred KeyGen, so the other nodes receive it. Saving the thread needs `user_folder:write`, which this plugin declares. This plugin keeps one thread for each KeyGen address. The first note opens it. The title of that root message is `Hyperliquid account`. Every later note is a reply to that root, with no title, so it does not open a second thread. The root id is stored in `.position-state.json` on the node and is left out of the published archive. `keyGenThreadId` is that root. `keyGenMessageId` is the account note from this run. `positionMessageId` is the position reply when one was posted. If the root message has been deleted, the next note opens a new thread and later notes reply to that one.
 
-A live run with no filled position still reads open orders. The same idea leaves the unfilled entry in place and does not open another. No clear idea leaves it in place as well. A different clear idea cancels that entry and does not open on that run. The attached stop and target go with the cancel. A later run can open once the cancel has broadcast.
+A live run with no filled position still reads open orders. The same idea leaves the unfilled entry in place and does not open another. No clear idea leaves it in place as well. A clear idea in the same direction with a different entry, invalidation, or target cancels that entry and opens the new one on that run. The note says the order is updated and names the new prices and the trade idea. A clear idea in the other direction cancels that entry and does not open on that run. The attached stop and target go with the cancel. A later run can open once the cancel has broadcast.
 
 A stop or target that fills between runs is reported on the next run. The note names the fill, the entry, and the closed PnL, and the same text goes to Telegram. The first report looks back 24 hours.
 
@@ -76,13 +76,14 @@ Remove short BTC at 59000.
 BTC short levels. Entry 44512. New invalidation 47000. New target 39000.
 BTC long order resting. Entry 45409. Invalidation 45364. Target 48092.
 BTC long order cancelled. Entry 45409. Invalidation 45364. Target 48092.
+BTC long order updated. New entry 46000. New invalidation 45000. New target 49000. Double Bottom.
 ```
 
 `positionMessage` is that text. `positionMessageId` is the reply. `accountMessage` is still the spot, perp account, PnL, and open-position note.
 
 The same account body is then sent with `sendTelegram`, which uses the node's Telegram webhook when one is configured. `telegramSent` is true when that send is accepted. When no Telegram webhook is configured, the KeyGen post still stands, `telegramSent` is false, and the decision continues. A Telegram send that fails for another reason is returned as `telegramError`. That does not cancel the decision. A failed KeyGen post does. The tool returns that error and does not continue to an order.
 
-The plugin sends the account note to KeyGen and to Telegram. `No trade` goes to both as well. Every position reply goes to both: an open, a close, a stop move, an add, a remove, a level update, a resting order, and a cancel. A level update names the entry, the new invalidation, and the new target. A resting unfilled entry, and a cancel of one, name the entry, the invalidation, and the target. The agent should quote `accountMessage` and `positionMessage`, and should not post a second copy of either.
+The plugin sends the account note to KeyGen and to Telegram. `No trade` goes to both as well. Every position reply goes to both: an open, a close, a stop move, an add, a remove, a level update, a resting order, a cancel, and an update of a resting order. A level update names the entry, the new invalidation, and the new target. A resting unfilled entry, and a cancel of one, name the entry, the invalidation, and the target. An update of a resting order names the new entry, the new invalidation, the new target, and the trade idea. The agent should quote `accountMessage` and `positionMessage`, and should not post a second copy of either.
 
 ```text
 /trade-bot-hyperliquid-perp BTC 4h 200 supertrend message

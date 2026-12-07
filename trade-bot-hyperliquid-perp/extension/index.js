@@ -385,7 +385,14 @@ function describeEntry(order, coinOrders) {
     children = coinOrders.filter((item) => orderOid(item) !== self && isTriggerOrder(item))
   }
   const levels = bracketLevels(side, limit, children)
-  return { oid: orderOid(order), side, limit, stop: levels.stop, target: levels.target }
+  return {
+    oid: orderOid(order),
+    side,
+    limit,
+    stop: levels.stop,
+    target: levels.target,
+    size: num(order.sz) || num(order.origSz) || 0,
+  }
 }
 
 function entryMatchesIdea(entry, idea, szDecimals) {
@@ -432,17 +439,19 @@ function cancelFromTrigger(coin, order) {
 
 // A flat book can still have the unfilled entry. The same idea keeps that
 // order. No clear idea keeps it too: the price may simply have left the entry.
-// A different clear idea cancels it and does not open on this run.
+// The same direction with a different entry, stop, or target cancels it and
+// opens the new bracket on this run. The other direction cancels and waits.
 export function planUnfilledEntries(orders, coin, idea, szDecimals) {
   const name = String(coin || '')
   const coinOrders = (orders || []).filter((order) => String(order.coin || '').toLowerCase() === name.toLowerCase())
   const entries = coinOrders.filter(isRestingEntry).map((order) => describeEntry(order, coinOrders))
   if (entries.length === 0) {
     const orphans = coinOrders.filter(isTriggerOrder)
-    if (orphans.length === 0) return { hold: null, cancel: [], reason: '' }
+    if (orphans.length === 0) return { hold: null, cancel: [], replace: null, reason: '' }
     return {
       hold: null,
       cancel: orphans.map((order) => cancelFromTrigger(name, order)),
+      replace: null,
       reason: 'The resting stop and target have no entry, so they are cancelled.',
     }
   }
@@ -451,6 +460,7 @@ export function planUnfilledEntries(orders, coin, idea, szDecimals) {
     return {
       hold: entries[0],
       cancel: [],
+      replace: null,
       reason: many
         ? 'No clear trade idea. The resting orders stay.'
         : 'No clear trade idea. The resting order stays.',
@@ -460,20 +470,45 @@ export function planUnfilledEntries(orders, coin, idea, szDecimals) {
   const hold = matched[0] || null
   const drop = entries.filter((entry) => entry !== hold)
   if (hold && drop.length === 0) {
-    return { hold, cancel: [], reason: 'A resting order already matches this idea.' }
+    return { hold, cancel: [], replace: null, reason: 'A resting order already matches this idea.' }
   }
   if (hold) {
     const extra = drop.length === 1 ? 'The other resting order is cancelled.' : 'The other resting orders are cancelled.'
     return {
       hold,
       cancel: drop.map((entry) => cancelAction(name, entry)),
+      replace: null,
       reason: `A resting order already matches this idea. ${extra}`,
+    }
+  }
+  const sameSide = entries.every((entry) => entry.side === idea.side)
+  if (sameSide) {
+    const size = num(entries[0].size)
+    const open = size > 0 ? openOrderFromIdea(name, idea, size, szDecimals) : null
+    if (!open) {
+      return {
+        hold: entries[0],
+        cancel: [],
+        replace: null,
+        reason: 'The new idea has no order to place. The resting order stays.',
+      }
+    }
+    const { payload: _payload, ...flat } = open
+    const many = entries.length > 1
+    return {
+      hold: null,
+      cancel: entries.map((entry) => cancelAction(name, entry)),
+      replace: { ...flat, action: 'open' },
+      reason: many
+        ? 'The resting orders stay in this direction. The entry, invalidation, and target move to the new idea.'
+        : 'The resting order stays in this direction. The entry, invalidation, and target move to the new idea.',
     }
   }
   const many = entries.length > 1
   return {
     hold: null,
     cancel: entries.map((entry) => cancelAction(name, entry)),
+    replace: null,
     reason: many
       ? 'The resting orders do not match this idea, so they are cancelled.'
       : 'The resting order does not match this idea, so it is cancelled.',
@@ -795,6 +830,15 @@ const POSITION_EVENT_LINE = {
   },
   cancel: (event) => unfilledOrderLine(event, 'cancelled'),
   resting: (event) => unfilledOrderLine(event, 'resting'),
+  'update-order': (event) => {
+    const who = [event.market, event.side].filter(Boolean).join(' ')
+    const parts = [who ? `${who} order updated` : 'Order updated']
+    if (event.entry) parts.push(`New entry ${event.entry}`)
+    if (event.stop) parts.push(`New invalidation ${event.stop}`)
+    if (event.target) parts.push(`New target ${event.target}`)
+    const line = `${parts.join('. ')}.`
+    return event.idea ? `${line} ${event.idea}.` : line
+  },
   'venue-close': (event) => {
     const parts = [`Close ${event.side} ${event.market} at ${event.price}`]
     if (event.entry) parts.push(`Entry ${event.entry}`)
@@ -839,7 +883,24 @@ export function positionEvents(input) {
       pnl: formatSignedUsd(close.closedPnl),
     })
   }
-  if (actions && actions.length) {
+  if (input && input.orderUpdate) {
+    const note = input.orderUpdate
+    const entry = formatTradePrice(note.entry)
+    const stop = formatTradePrice(note.stop)
+    const target = formatTradePrice(note.target)
+    const idea = note.idea ? String(note.idea).trim() : ''
+    if (entry || stop || target) {
+      events.push({
+        action: 'update-order',
+        market,
+        side: note.side,
+        entry,
+        stop,
+        target,
+        ...(idea ? { idea } : {}),
+      })
+    }
+  } else if (actions && actions.length) {
     events.push(...actions.map((item) => positionEventFromAction(market, input.positionSide, item, input)).filter(Boolean))
   } else if (input && input.decision === 'open') {
     events.push(...[positionEventFromAction(market, input.decisionSide, {
@@ -1379,7 +1440,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry that does not match a clear idea is cancelled, and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -1393,7 +1454,7 @@ export default async function plugin(pi) {
       addToPosition: { type: 'string', description: 'Two percents, such as "50 25". When the previous candle closes at least the first percent of the way from entry to target, add the second percent of the remaining free collateral once.' },
       removeFromPosition: { type: 'string', description: 'Two percents, such as "75 50". When the previous candle closes at least the first percent of the way from entry to target, close the second percent of the current position once.' },
       trailingStop: { type: 'string', description: 'Two percents, such as "50 5". When the previous candle closes at least the first percent of the way from entry to target, set the stop back from that close by the second percent of the entry-to-target range. Later closes tighten it again.' },
-      message: { type: 'boolean', description: 'When true, and mode is not backtest, at the start post spot USDC available, the perp account value, the unrealised PnL of open perpetuals, and the open position on this market: long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. The first post opens one KeyGen thread. Later posts reply on that thread. The same account text is sent to Telegram when that webhook is configured. An open, a close, or a rule update on that run is a second reply on the same thread, with the action and the price, and that reply is sent to Telegram. A level update names the entry, the new invalidation, and the new target, and that same text is sent to Telegram. Backtest does not post.' },
+      message: { type: 'boolean', description: 'When true, and mode is not backtest, at the start post spot USDC available, the perp account value, the unrealised PnL of open perpetuals, and the open position on this market: long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. The first post opens one KeyGen thread. Later posts reply on that thread. The same account text is sent to Telegram when that webhook is configured. An open, a close, or a rule update on that run is a second reply on the same thread, with the action and the price, and that reply is sent to Telegram. A level update names the entry, the new invalidation, and the new target, and that same text is sent to Telegram. A resting order in the same direction with new prices is replaced on that run. The note says the order is updated and names the new entry, invalidation, and target, and that same text is sent to Telegram. Backtest does not post.' },
       keygen: { type: 'string', description: 'KeyGen id to read and message. Omit it to use the preferred KeyGen for this chat. An Ethereum address is rejected.' },
       lookbackDays: { type: 'number' },
       percent: { type: 'number' },
@@ -1535,6 +1596,7 @@ export default async function plugin(pi) {
       let payload = {}
       let restingPlan = null
       let levelChange = null
+      let orderUpdate = null
       if (mode === 'live' && !book.position) {
         const openOrders = await restingOpenOrders(hl, chainId, keyGen.address)
         if (!openOrders.known) {
@@ -1566,7 +1628,19 @@ export default async function plugin(pi) {
           idea: decision.idea,
         })
         : null
-      if (restingPlan && restingPlan.cancel.length) {
+      if (restingPlan && restingPlan.replace) {
+        const actions = [...restingPlan.cancel, restingPlan.replace]
+        liveDecision = 'update-order'
+        liveReason = restingPlan.reason
+        payload = { actions }
+        orderUpdate = {
+          side: restingPlan.replace.side,
+          entry: restingPlan.replace.limitPxHuman,
+          stop: restingPlan.replace.stopLossTriggerPxHuman,
+          target: restingPlan.replace.takeProfitTriggerPxHuman,
+          idea: tradeIdeaLabel(decision.idea),
+        }
+      } else if (restingPlan && restingPlan.cancel.length) {
         const actions = restingPlan.cancel
         liveDecision = 'cancel'
         liveReason = restingPlan.reason
@@ -1627,7 +1701,8 @@ export default async function plugin(pi) {
           entry: book.entry,
           payload,
           ideaLabel: tradeIdeaLabel(decision.idea),
-          resting: restingHoldNote(restingPlan && restingPlan.hold),
+          resting: restingPlan && restingPlan.replace ? null : restingHoldNote(restingPlan && restingPlan.hold),
+          orderUpdate,
           venueCloses,
         })
         const body = positionEventMessage(events)
