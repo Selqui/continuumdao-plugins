@@ -54,6 +54,7 @@ export function changeLine(market, action) {
   if (action.amount) parts.push(`size ${action.amount}`)
   if (action.direction) parts.push(action.direction)
   if (Number(action.price) > 0) parts.push(`at ${formatPrice(action.price)}`)
+  if (action.pattern) parts.push(String(action.pattern))
   if (action.reason && action.reason !== 'A new analysis candle is clear.') parts.push(String(action.reason))
   return parts.join(' ')
 }

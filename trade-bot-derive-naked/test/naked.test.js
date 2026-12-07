@@ -715,14 +715,14 @@ test('the opening cron note keeps the name and totals, and a change note does no
     spot: 2450,
     optionValue: 20,
     actions: [
-      { decision: 'open', reason: 'A new analysis candle is clear.', instrumentName: 'ETH-20261211-1600-C', qty: 0.44, price: 12.5 },
+      { decision: 'open', reason: 'A new analysis candle is clear.', instrumentName: 'ETH-20261211-1600-C', qty: 0.44, price: 12.5, pattern: 'Bear Flag' },
       { decision: 'close', reason: 'strike', instrumentName: 'ETH-PERP', amount: 0.12, direction: 'buy' },
       { decision: 'nothing', reason: 'The open option stays. The entry and invalidation move to the new idea.' },
     ],
   }]
   assert.doesNotMatch(startMessage(book, { subaccountId: 124298, balance: 950.5 }), /No trade/)
   const changes = changeMessage(book)
-  assert.match(changes, /Open ETH-20261211-1600-C qty 0.44 at 12.5/)
+  assert.match(changes, /Open ETH-20261211-1600-C qty 0.44 at 12.5 Bear Flag/)
   assert.match(changes, /Close ETH-PERP size 0.12 buy strike/)
   assert.match(changes, /ETH entry and invalidation moved/)
   assert.doesNotMatch(changes, /trade-bot-derive-naked/)

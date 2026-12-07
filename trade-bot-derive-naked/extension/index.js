@@ -824,6 +824,7 @@ async function decideMarket(input) {
                   strike: picked.leg.strike,
                   qty: fitted.qty,
                   price: picked.leg.ask,
+                  ...(route.pattern ? { pattern: route.pattern } : {}),
                   ...(mode === 'live' ? { payload: optionPayload('buy', picked.leg, fitted.qty, picked.leg.ask, subaccountId), subaccountId } : {}),
                 })
                 if (hedge.size > 0) {
