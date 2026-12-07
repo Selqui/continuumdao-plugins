@@ -1,0 +1,561 @@
+/**
+ * Naked long option plus a Derive perpetual.
+ * A channel or a triangle with no side is skipped. The target is not an exit.
+ */
+
+import { perpInitialMargin } from './margin.js'
+
+export const PAPER_COLLATERAL = 1000
+export const DAY_SECONDS = 86400
+export const MANAGE_SECONDS = 30 * 60
+export const PERP_STEP = 0.001
+export const COMPETITION_DELTA = { min: 0.1, max: 0.6 }
+
+export const RWA_UNDERLYINGS = Object.freeze([
+  'NVDA', 'US100', 'US500', 'WTI', 'ANT', 'GOLD', 'XAU',
+])
+
+export const ANALYSIS_TYPES = Object.freeze([
+  'trend_structure', 'elliott_waves', 'key_levels', 'key_level_fibonacci',
+  'divergence', 'range_volatility', 'bollinger_bands', 'donchian_breakout',
+  'supertrend', 'ichimoku', 'z_score', 'moving_averages', 'chart_patterns',
+  'momentum', 'candlestick_patterns',
+])
+
+export const ANALYSIS_PERIODS = Object.freeze({
+  '1h': 3600,
+  '4h': 4 * 3600,
+  '1d': DAY_SECONDS,
+  '1w': 7 * DAY_SECONDS,
+})
+
+const MODEL_WORDS = {
+  'black-scholes': 'black-scholes',
+  blackscholes: 'black-scholes',
+  'black scholes': 'black-scholes',
+  binomial: 'binomial',
+  heston: 'heston',
+}
+
+export function num(value) {
+  const n = typeof value === 'string' ? Number.parseFloat(value) : Number(value)
+  return Number.isFinite(n) ? n : null
+}
+
+export function parseModel(value) {
+  if (value == null || value === '') return { model: 'black-scholes' }
+  const model = MODEL_WORDS[String(value).trim().toLowerCase()]
+  if (!model) return { error: 'model must be Black-Scholes, Binomial, or Heston.' }
+  return { model }
+}
+
+export function utcDayStart(sec) {
+  const date = new Date(Number(sec) * 1000)
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) / 1000
+}
+
+export function competitionAllows(underlying) {
+  return RWA_UNDERLYINGS.includes(String(underlying || '').trim().toUpperCase())
+}
+
+export function parseUnderlyings(value) {
+  const source = Array.isArray(value) ? value : [value]
+  const out = []
+  const seen = new Set()
+  for (const item of source) {
+    if (item == null) continue
+    for (const part of String(item).split(/[\s,]+/)) {
+      const name = part.trim().toUpperCase()
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      out.push(name)
+    }
+  }
+  return out
+}
+
+function firstString(...values) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return ''
+}
+
+export function readPattern(analysis) {
+  const setup = analysis && analysis.chartPatternTradeSetup
+  const primary = analysis && (analysis.primaryPattern || (analysis.pattern && typeof analysis.pattern === 'object' ? analysis.pattern : null))
+  return {
+    name: firstString(
+      setup && setup.patternName,
+      analysis && analysis.patternName,
+      typeof analysis?.pattern === 'string' ? analysis.pattern : '',
+      primary && primary.name,
+    ),
+    id: firstString(setup && setup.patternId, analysis && analysis.patternId, primary && primary.id),
+  }
+}
+
+export function patternFamily(analysis) {
+  const pattern = readPattern(analysis)
+  const id = `${pattern.id} ${pattern.name}`.toLowerCase().replace(/[\s-]+/g, '_')
+  if (id.includes('symmetrical') && id.includes('triangle')) return 'triangle'
+  if (id.includes('channel') || id.includes('rectangle') || /(^|_)range($|_)/.test(id)) return 'channel'
+  return 'other'
+}
+
+function levelPrice(level) {
+  if (typeof level === 'number') return level > 0 ? level : null
+  const px = level && num(level.price)
+  return px != null && px > 0 ? px : null
+}
+
+function directionalLevels(idea, analysis) {
+  const setup = analysis && analysis.chartPatternTradeSetup
+  const target = levelPrice(idea && idea.target) ?? num(setup && setup.targetPrice)
+  const invalidation = levelPrice(idea && idea.invalidation) ?? num(setup && setup.invalidationPrice)
+  const entry = levelPrice(idea && idea.entry) ?? num(setup && setup.entryPrice)
+  const ideaSide = idea && idea.status === 'clear' && (idea.side === 'long' || idea.side === 'short') ? idea.side : null
+  const setupSide = setup && setup.status === 'clear' && (setup.side === 'long' || setup.side === 'short') ? setup.side : null
+  return { target, invalidation, entry, side: ideaSide || setupSide }
+}
+
+function protectiveLevels(side, entry, target, invalidation) {
+  if (!(entry > 0)) return { target: null, invalidation: null }
+  if (side === 'long') {
+    return {
+      invalidation: invalidation != null && invalidation < entry ? invalidation : null,
+      target: target != null && target > entry ? target : null,
+    }
+  }
+  if (side === 'short') {
+    return {
+      invalidation: invalidation != null && invalidation > entry ? invalidation : null,
+      target: target != null && target < entry ? target : null,
+    }
+  }
+  return { target: null, invalidation: null }
+}
+
+function explicitPhase(analysis) {
+  const phase = analysis && analysis.chartPatternTradeSetup && analysis.chartPatternTradeSetup.entryPhase
+  if (phase === 'inside_pattern') return 'inside'
+  if (phase === 'post_breakout_retest' || phase === 'post_breakout_immediate') return 'breakout'
+  return null
+}
+
+function insidePattern(analysisType, analysis, spot) {
+  if (analysisType !== 'chart_patterns') return false
+  const family = patternFamily(analysis)
+  const phase = explicitPhase(analysis)
+  if (family === 'triangle') return phase !== 'breakout'
+  if (family !== 'channel') return false
+  if (phase === 'breakout') return false
+  return true
+}
+
+/** A directional idea becomes one long call or one long put. Inside patterns are skipped. */
+export function routeStructure({ analysisType, analysis, idea, spot }) {
+  const pattern = readPattern(analysis)
+  const patternName = analysisType === 'chart_patterns' ? (pattern.name || pattern.id || null) : null
+  const phase = explicitPhase(analysis)
+  if (insidePattern(analysisType, analysis, spot) && phase !== 'breakout') {
+    const levels = directionalLevels(idea, analysis)
+    if (!levels.side) {
+      return {
+        skip: true,
+        phase: phase || 'inside',
+        reason: patternFamily(analysis) === 'channel'
+          ? 'The channel has no directional trade idea.'
+          : 'The triangle has no directional trade idea.',
+        pattern: patternName,
+        target: levels.target,
+        invalidation: levels.invalidation,
+      }
+    }
+  }
+  const levels = directionalLevels(idea, analysis)
+  if (!levels.side) {
+    return {
+      skip: true,
+      phase,
+      reason: 'No clear trade idea.',
+      pattern: patternName,
+      target: levels.target,
+      invalidation: levels.invalidation,
+    }
+  }
+  const entry = levels.entry > 0 ? levels.entry : (spot > 0 ? spot : null)
+  const kept = protectiveLevels(levels.side, entry, levels.target, levels.invalidation)
+  if (!(entry > 0) || kept.invalidation == null) {
+    return {
+      skip: true,
+      phase,
+      reason: 'The idea has no invalidation on the protective side of the entry.',
+      pattern: patternName,
+      side: levels.side,
+      entry,
+      target: kept.target,
+      invalidation: null,
+    }
+  }
+  return {
+    structure: levels.side === 'long' ? 'long-call' : 'long-put',
+    side: levels.side,
+    slot: levels.side === 'long' ? 'call' : 'put',
+    pattern: patternName,
+    entry,
+    target: kept.target,
+    invalidation: kept.invalidation,
+    phase: phase === 'breakout' ? 'breakout' : null,
+  }
+}
+
+export function episodeKey({ analysisType, pattern, side }) {
+  return [analysisType || '', pattern || '', side || ''].join('|')
+}
+
+export function emptyBook() {
+  return {
+    call: { open: null, consumedEpisode: null },
+    put: { open: null, consumedEpisode: null },
+    lastAnalysisOpen: null,
+    lastManagedAt: null,
+  }
+}
+
+/** Call and put slots. Older spread books are not reused. */
+export function bookEntries(book) {
+  const fresh = emptyBook()
+  if (!book || typeof book !== 'object') return fresh
+  if (book.call || book.put || book.lastAnalysisOpen != null || book.lastManagedAt != null) {
+    fresh.call = book.call && typeof book.call === 'object' ? book.call : fresh.call
+    fresh.put = book.put && typeof book.put === 'object' ? book.put : fresh.put
+    fresh.lastAnalysisOpen = num(book.lastAnalysisOpen)
+    fresh.lastManagedAt = num(book.lastManagedAt)
+    if (!fresh.call.open) fresh.call.open = null
+    if (!fresh.put.open) fresh.put.open = null
+  }
+  return fresh
+}
+
+export function selectExpiry(chain, nowSec, buyDeltaDays) {
+  const targetDay = utcDayStart(nowSec) + buyDeltaDays * DAY_SECONDS
+  const expiries = [...new Set(chain.map((row) => num(row.expiry)).filter((expiry) => expiry != null))].sort((a, b) => a - b)
+  const exact = expiries.find((expiry) => utcDayStart(expiry) === targetDay)
+  if (exact != null) return { expiry: exact, shifted: false }
+  const next = expiries.find((expiry) => utcDayStart(expiry) > targetDay)
+  if (next != null) return { expiry: next, shifted: true }
+  return null
+}
+
+function strikesOf(chain, expiry, type) {
+  return [...new Set(
+    chain
+      .filter((row) => row.type === type && num(row.expiry) === expiry && num(row.strike) > 0)
+      .map((row) => num(row.strike)),
+  )].sort((a, b) => a - b)
+}
+
+function contractAt(chain, expiry, type, strike) {
+  return chain.find((row) => row.type === type && num(row.expiry) === expiry && num(row.strike) === strike) || null
+}
+
+/** Nearest listed call above the entry, or put below it. */
+export function selectLongLeg(route, chain) {
+  const expiry = route.expiry
+  const type = route.side === 'long' ? 'call' : 'put'
+  const strikes = strikesOf(chain, expiry, type)
+  const strike = route.side === 'long'
+    ? strikes.find((row) => row > route.entry) ?? null
+    : [...strikes].reverse().find((row) => row < route.entry) ?? null
+  if (strike == null) return { error: route.side === 'long' ? 'No call above the entry.' : 'No put below the entry.' }
+  const row = contractAt(chain, expiry, type, strike)
+  if (!row) return { error: 'The long option is not listed.' }
+  return {
+    leg: {
+      action: 'buy',
+      instrumentName: row.instrumentName ?? null,
+      type,
+      strike,
+      expiry,
+      bid: num(row.bid),
+      ask: num(row.ask),
+      mark: num(row.mark),
+      modelPrice: num(row.modelPrice),
+      side: row.side ?? null,
+      delta: num(row.delta),
+      iv: num(row.iv),
+    },
+  }
+}
+
+export function legIsPriced(leg) {
+  if (!leg || leg.modelPrice == null || leg.bid == null || leg.ask == null) {
+    return { ok: false, reason: 'The option has no fair price or quote.' }
+  }
+  if (leg.type === 'call' && leg.side === 'rich') return { ok: false, reason: 'The call is rich.' }
+  if (leg.side === 'rich' || !(leg.ask <= leg.modelPrice)) return { ok: false, reason: 'The buy is above the fair price.' }
+  return { ok: true }
+}
+
+export function deltaAllowed(leg, competition) {
+  if (!competition) return true
+  const delta = Math.abs(num(leg && leg.delta))
+  return delta >= COMPETITION_DELTA.min && delta <= COMPETITION_DELTA.max
+}
+
+export function floorToStep(value, step = PERP_STEP) {
+  if (!(value > 0) || !(step > 0)) return 0
+  const units = Math.floor((value / step) + 1e-9)
+  return Number((units * step).toFixed(6))
+}
+
+/** Coin size whose profit from the touch to the invalidation covers the option loss. */
+export function hedgeCoinSize({ lossPerContract, contracts, distance }) {
+  if (!(lossPerContract > 0) || !(contracts > 0) || !(distance > 0)) return 0
+  return floorToStep((lossPerContract * contracts) / distance)
+}
+
+/**
+ * Largest whole contract count whose premium, plus perp margin when a hedge is required,
+ * fits in the budget.
+ */
+export function fitPackage({ currency, ask, lossPerContract, distance, spot, budget, hedgeRequired }) {
+  if (!(budget > 0)) return { qty: 0, reason: 'No collateral is available.' }
+  if (!(ask > 0)) return { qty: 0, reason: 'The option has no ask.' }
+  if (hedgeRequired && !(distance > 0)) return { qty: 0, reason: 'The perpetual quote is already through the invalidation.' }
+  if (hedgeRequired && !(lossPerContract > 0)) return { qty: 0, reason: 'The hedge size is zero.' }
+  let best = null
+  for (let qty = 1; qty <= 100000; qty += 1) {
+    const premium = qty * ask
+    if (premium > budget) break
+    const hedgeSize = hedgeRequired ? hedgeCoinSize({ lossPerContract, contracts: qty, distance }) : 0
+    if (hedgeRequired && !(hedgeSize > 0)) return { qty: 0, reason: 'The hedge size is zero.' }
+    const margin = hedgeSize > 0 ? perpInitialMargin(currency, hedgeSize, spot) : 0
+    if (!Number.isFinite(margin)) return { qty: 0, reason: 'The perpetual margin could not be priced.' }
+    if (premium + margin > budget + 1e-8) break
+    best = { qty, premium, hedgeSize, margin, used: premium + margin }
+  }
+  if (!best) return { qty: 0, reason: 'Collateral cannot cover the option and the perpetual.' }
+  return best
+}
+
+export function closeIsFavourable(leg) {
+  if (!leg || leg.modelPrice == null || leg.bid == null) return false
+  return leg.bid >= leg.modelPrice
+}
+
+export function calendarExit(position, nowSec, favourable) {
+  const opened = utcDayStart(position.openedAtSec)
+  const sellDay = opened + position.sellDeltaDays * DAY_SECONDS
+  const forceDay = sellDay + DAY_SECONDS
+  const today = utcDayStart(nowSec)
+  if (today >= forceDay) return 'force-exit'
+  if (today >= sellDay && favourable) return 'sell-delta'
+  return null
+}
+
+function hitInvalidation(open, bar) {
+  if (open.side === 'long') return bar.low != null && bar.low <= open.invalidation
+  return bar.high != null && bar.high >= open.invalidation
+}
+
+function wentThroughStrike(open, bar) {
+  if (open.side === 'long') return (bar.high != null && bar.high >= open.strike) || bar.close > open.strike
+  return (bar.low != null && bar.low <= open.strike) || bar.close < open.strike
+}
+
+function closeThroughStrike(open, bar) {
+  if (open.side === 'long') return bar.close > open.strike
+  return bar.close < open.strike
+}
+
+function backThroughEntry(open, bar) {
+  if (open.side === 'long') return bar.close < open.entry
+  return bar.close > open.entry
+}
+
+/**
+ * One management bar. Invalidation and the sell day close the option and its hedge.
+ * A close through the strike flattens only the hedge. A later close back through the
+ * entry reopens it. A wick through the strike that closes back through the entry reopens.
+ */
+export function barDecision(open, bar, nowSec, favourable) {
+  if (!open) return null
+  if (hitInvalidation(open, bar)) return { action: 'close', reason: 'invalidation' }
+  const timed = calendarExit(open, nowSec, favourable)
+  if (timed) return { action: 'close', reason: timed }
+  const suspended = Boolean(open.hedge && open.hedge.suspended)
+  if (closeThroughStrike(open, bar)) return suspended ? null : { action: 'suspend', reason: 'strike' }
+  if ((suspended || wentThroughStrike(open, bar)) && backThroughEntry(open, bar)) {
+    return { action: 'reopen', reason: 'entry' }
+  }
+  return null
+}
+
+/** Replay bars after the last check. The first invalidation or sell day ends the path. */
+export function replayPath(open, bars, favourableAt) {
+  const events = []
+  let cursor = open
+  for (const bar of bars || []) {
+    const nowSec = bar.timestampMs != null ? bar.timestampMs / 1000 : null
+    const favourable = typeof favourableAt === 'function' ? favourableAt(bar, cursor) : false
+    const decision = barDecision(cursor, bar, nowSec, favourable)
+    if (!decision) continue
+    events.push({ ...decision, bar })
+    if (decision.action === 'close') break
+    if (decision.action === 'suspend') {
+      cursor = { ...cursor, hedge: { ...(cursor.hedge || {}), size: 0, suspended: true } }
+    }
+    if (decision.action === 'reopen') {
+      cursor = { ...cursor, hedge: { ...(cursor.hedge || {}), suspended: false } }
+    }
+  }
+  return events
+}
+
+export function pathHitsInvalidation(route, bars) {
+  const probe = {
+    side: route.side,
+    invalidation: route.invalidation,
+    strike: Number.POSITIVE_INFINITY,
+    entry: route.entry,
+    sellDeltaDays: 0,
+    openedAtSec: Number.POSITIVE_INFINITY,
+    hedge: { suspended: false, size: 0 },
+  }
+  if (route.side === 'short') probe.strike = 0
+  return (bars || []).some((bar) => hitInvalidation(probe, bar))
+}
+
+export function priceThroughStrike(side, strike, price) {
+  if (side === 'long') return price > strike
+  return price < strike
+}
+
+/** A candle is closed when its open plus the period is at or before the run. */
+export function closedCandles(candles, periodSec, nowSec) {
+  return (candles || []).filter((bar) => {
+    const open = bar.timestampMs != null ? bar.timestampMs / 1000 : null
+    return open != null && open + periodSec <= nowSec
+  })
+}
+
+/** True when the newest closed analysis candle is newer than the one already analysed. */
+export function analysisDue(candles, periodSec, nowSec, lastOpen) {
+  const closed = closedCandles(candles, periodSec, nowSec)
+  const newest = closed.length ? closed[closed.length - 1] : null
+  const open = newest && newest.timestampMs != null ? newest.timestampMs / 1000 : null
+  if (open == null) return { due: false, open: null, closed }
+  if (lastOpen != null && open <= lastOpen) return { due: false, open, closed }
+  return { due: true, open, closed }
+}
+
+export function barsAfter(bars, lastManagedAt) {
+  if (lastManagedAt == null) {
+    const last = (bars || [])[(bars || []).length - 1]
+    return last ? [last] : []
+  }
+  return (bars || []).filter((bar) => {
+    const ts = bar.timestampMs != null ? bar.timestampMs / 1000 : null
+    return ts != null && ts > lastManagedAt
+  })
+}
+
+export const REGISTRATION_WAIT_SECONDS = 60
+
+export function registrationStep(status) {
+  if (status && status.registered) return null
+  if (status && status.ownerLoginFresh) {
+    return {
+      decision: 'register',
+      tool: 'ctm_derive_build_set_session_key_multisign',
+      purposeText: 'Derive: register order book key',
+      waitSeconds: REGISTRATION_WAIT_SECONDS,
+      reason: 'The owner login is saved. Open the registration. It allows option and perp orders. Wait 1 minute, then call this decision tool again. That call continues the analysis once the key is registered. The key lasts about 7 days.',
+    }
+  }
+  return {
+    decision: 'login',
+    tool: 'ctm_derive_build_owner_login_multisign',
+    purposeText: 'Derive: sign owner login',
+    waitSeconds: REGISTRATION_WAIT_SECONDS,
+    reason: 'This KeyGen needs a Derive key that can trade options and perps. A read-only key does not count. Open the owner login. Wait 1 minute for auto-agree and auto-broadcast, then call this decision tool again. If the login is saved, the next result registers the key.',
+  }
+}
+
+function instrumentKey(row) {
+  return String((row && (row.instrumentName || row.instrument_name)) || '').trim().toUpperCase()
+}
+
+export function accountBook(positions, orders) {
+  const held = new Map()
+  for (const row of positions || []) {
+    const name = instrumentKey(row)
+    const amount = num(row && row.amount)
+    if (!name || amount == null || amount === 0) continue
+    held.set(name, (held.get(name) || 0) + amount)
+  }
+  const working = new Set()
+  for (const row of orders || []) {
+    const name = instrumentKey(row)
+    const direction = String(row && row.direction || '').trim().toLowerCase()
+    if (name && (direction === 'buy' || direction === 'sell')) working.add(`${name}|${direction}`)
+  }
+  return { held, working }
+}
+
+export function perpPosition(book, currency) {
+  if (!book || !book.held) return 0
+  return book.held.get(`${String(currency || '').trim().toUpperCase()}-PERP`) || 0
+}
+
+/** Desired net is long-put size minus short-call size. The order is the gap to the live perpetual. */
+export function netPerpOrder(currency, callOpen, putOpen, liveSigned) {
+  const call = callOpen && callOpen.hedge && callOpen.hedge.side === 'short' ? callOpen.hedge.size : 0
+  const put = putOpen && putOpen.hedge && putOpen.hedge.side === 'long' ? putOpen.hedge.size : 0
+  const desired = (put || 0) - (call || 0)
+  const gap = desired - (liveSigned || 0)
+  const size = floorToStep(Math.abs(gap))
+  if (!(size > 0)) return null
+  return {
+    instrumentName: `${String(currency || '').trim().toUpperCase()}-PERP`,
+    direction: gap > 0 ? 'buy' : 'sell',
+    amount: size,
+    desired,
+  }
+}
+
+export function snapshotSpan(snapshots) {
+  const times = (snapshots || []).map((row) => num(row && row.ts)).filter((ts) => ts != null)
+  if (!times.length) return null
+  return { earliest: Math.min(...times), latest: Math.max(...times) }
+}
+
+/**
+ * Backtest window inside the stored snapshots.
+ * startDays counts back from the run. A start before the first snapshot clamps to it.
+ */
+export function clampBacktest(snapshots, startDays, nowSec, buyDeltaDays) {
+  const span = snapshotSpan(snapshots)
+  if (!span) return { error: 'Backtest needs stored Derive snapshots, and the options database is missing.' }
+  const requestedStart = startDays != null ? nowSec - startDays * DAY_SECONDS : null
+  if (requestedStart != null && requestedStart > span.latest) {
+    return {
+      error: 'The requested start is after the last stored snapshot.',
+      span: { ...span, requestedStart, start: null },
+    }
+  }
+  let start = requestedStart == null ? span.earliest : Math.max(requestedStart, span.earliest)
+  const notes = []
+  if (requestedStart != null && requestedStart < span.earliest) {
+    notes.push('The requested start is before the first stored snapshot. The walk starts at the first snapshot.')
+  }
+  if (span.latest - start < buyDeltaDays * DAY_SECONDS) {
+    notes.push('The stored tape is shorter than buy-delta-days. A package still open at the last snapshot stays on the final row.')
+  }
+  return {
+    span: { earliest: span.earliest, latest: span.latest, requestedStart, start },
+    spanNote: notes.join(' '),
+  }
+}
