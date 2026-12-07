@@ -22,7 +22,7 @@ The designed cron is every 30 minutes. One message loads this skill once and cal
 - `mode` is `dry-run`, `backtest`, or `live`. Dry-run is the default. Only `live` reads Derive collateral.
 - `buyDeltaDays` and `sellDeltaDays` are required. `sellDeltaDays` is below `buyDeltaDays`.
 - `model` is `Black-Scholes`, `Binomial`, or `Heston`. The default is Black-Scholes. A backtest fill does not use this price.
-- `percent` is the share of free collateral a new option plus its perpetual may use. The default is 5.
+- `percent` is the share of free collateral a new option plus its perpetual may use. The default is 5. The size can be a fraction of the nearest contract. Live sizes to that contract's listed amount step and minimum. A backtest uses those fields when the snapshot has them, and otherwise uses the BTC minimum of 0.01 or the ETH minimum of 0.1.
 - `startDays` is only for `backtest`. `30` is thirty days before the run. Omit it to start at the first snapshot.
 - `competition` limits the book to `NVDA`, `US100`, `US500`, `WTI`, `ANT`, `GOLD`, and `XAU`, and to absolute delta 0.10 to 0.60 on the long option.
 - `message` is optional. Omit it and nothing is posted. When it is on, and `mode` is not `backtest`, the plugin posts the notes below.

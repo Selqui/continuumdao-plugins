@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { walkBacktest } from '../extension/backtest.js'
-import { settlementPriceFrom } from '../extension/deriveBook.js'
+import { instrumentAmounts, settlementPriceFrom } from '../extension/deriveBook.js'
 import { perpInitialMargin } from '../extension/margin.js'
 import {
   DAY_SECONDS,
@@ -46,10 +46,44 @@ test('percent budget refuses a package whose premium plus perp margin does not f
     lossPerContract: 8,
     distance: 10,
     spot: 2000,
-    budget: 50,
+    budget: 5,
     hedgeRequired: true,
   })
   assert.equal(fitted.qty, 0)
+  const fraction = fitPackage({
+    currency: 'ETH',
+    ask: 8,
+    lossPerContract: 8,
+    distance: 10,
+    spot: 2000,
+    budget: 50,
+    hedgeRequired: true,
+  })
+  assert.equal(fraction.qty, 0.44)
+  assert.ok(fraction.qty < 1)
+  assert.ok(fraction.used <= 50)
+  const slice = fitPackage({
+    currency: 'BTC',
+    ask: 1000,
+    lossPerContract: 0,
+    distance: 0,
+    spot: 50000,
+    budget: 50,
+    hedgeRequired: false,
+  })
+  assert.equal(slice.qty, 0.05)
+  const listed = fitPackage({
+    currency: 'BTC',
+    ask: 40,
+    lossPerContract: 0,
+    distance: 0,
+    spot: 100,
+    budget: 30,
+    hedgeRequired: false,
+    amountStep: 0.1,
+    minimumAmount: 1,
+  })
+  assert.equal(listed.qty, 0)
   const small = fitPackage({
     currency: 'ETH',
     ask: 2,
@@ -586,6 +620,15 @@ test('an open backtest row marks the latest bid and the intrinsic', async () => 
   assert.equal(open.optionFill, 'intrinsic')
   assert.equal(open.optionValue, 1300)
   assert.equal(walked.bookValueUsdc, '1300')
+})
+
+test('listed instrument amounts keep each contract step and minimum', () => {
+  const amounts = instrumentAmounts([
+    { instrument_name: 'sol-20261211-80-C', amount_step: '0.1', minimum_amount: '1', is_active: true },
+    { instrument_name: 'ETH-20261211-1600-C', amount_step: '0.01', minimum_amount: '0.1', is_active: false },
+  ])
+  assert.deepEqual(amounts.get('SOL-20261211-80-C'), { amountStep: 0.1, minimumAmount: 1 })
+  assert.equal(amounts.has('ETH-20261211-1600-C'), false)
 })
 
 test('a settlement price matches the published expiry', () => {

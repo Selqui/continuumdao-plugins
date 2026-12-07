@@ -784,6 +784,8 @@ async function decideMarket(input) {
                 spot,
                 budget: budget.collateral * (percent / 100),
                 hedgeRequired: !through,
+                amountStep: picked.leg.amountStep,
+                minimumAmount: picked.leg.minimumAmount,
               })
               if (!(fitted.qty > 0)) {
                 actions.push({ market, decision: 'nothing', reason: fitted.reason })

@@ -103,8 +103,23 @@ function ymdOf(instrument) {
   return null
 }
 
-async function fetchExpiries(currency) {
+/** amount_step and minimum_amount from public/get_all_instruments, keyed by instrument name. */
+export function instrumentAmounts(rows) {
+  const amounts = new Map()
+  for (const row of rows || []) {
+    if (row?.is_active === false) continue
+    const name = String(row?.instrument_name || row?.instrumentName || '').trim().toUpperCase()
+    const step = num(row?.amount_step ?? row?.amountStep)
+    const min = num(row?.minimum_amount ?? row?.minimumAmount)
+    if (!name || !(step > 0) || !(min > 0)) continue
+    amounts.set(name, { amountStep: step, minimumAmount: min })
+  }
+  return amounts
+}
+
+async function fetchListed(currency) {
   const ymds = new Set()
+  const amounts = new Map()
   for (let page = 1; page <= 40; page += 1) {
     const result = await rpc('public/get_all_instruments', {
       instrument_type: 'option',
@@ -119,10 +134,11 @@ async function fetchExpiries(currency) {
       const ymd = ymdOf(row)
       if (ymd) ymds.add(ymd)
     }
+    for (const [name, amount] of instrumentAmounts(pageRows)) amounts.set(name, amount)
     const pages = Number(result?.pagination?.num_pages)
     if (pageRows.length < PAGE_SIZE || (Number.isFinite(pages) && page >= pages)) break
   }
-  return [...ymds].sort()
+  return { ymds: [...ymds].sort(), amounts }
 }
 
 async function fetchExpiryTickers(currency, ymd) {
@@ -181,12 +197,16 @@ function num(value) {
 export async function fetchDeriveOptionBook(underlying) {
   const currency = String(underlying || '').trim().toUpperCase()
   if (!currency) throw new Error('A Derive underlying is required.')
-  const ymds = await fetchExpiries(currency)
-  if (!ymds.length) throw new Error(`Derive listed no ${currency} option expiries.`)
+  const listed = await fetchListed(currency)
+  if (!listed.ymds.length) throw new Error(`Derive listed no ${currency} option expiries.`)
   const now = Date.now() / 1000
-  const pages = await Promise.all(ymds.map((ymd) => fetchExpiryTickers(currency, ymd)))
+  const pages = await Promise.all(listed.ymds.map((ymd) => fetchExpiryTickers(currency, ymd)))
   const tickers = pages.flat()
-    .map((row) => readDeriveTicker(row, now))
+    .map((row) => {
+      const read = readDeriveTicker(row, now)
+      const amount = listed.amounts.get(String(read.instrumentName || '').trim().toUpperCase())
+      return amount ? { ...read, ...amount } : read
+    })
     .filter((row) => row.instrumentName && row.strike != null && row.type)
   if (!tickers.length) throw new Error(`Derive returned no ${currency} option quotes.`)
   return {

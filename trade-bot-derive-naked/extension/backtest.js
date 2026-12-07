@@ -389,6 +389,8 @@ export async function walkBacktest(input) {
       spot,
       budget: cash * ((input.percent ?? 5) / 100),
       hedgeRequired: !through,
+      amountStep: picked.leg.amountStep,
+      minimumAmount: picked.leg.minimumAmount,
     })
     if (!(fitted.qty > 0)) {
       note(fitted.reason || 'Collateral cannot cover the option and the perpetual.')

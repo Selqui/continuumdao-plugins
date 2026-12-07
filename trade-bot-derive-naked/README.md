@@ -75,7 +75,7 @@ Walks stored option snapshots only, in `user_folder/data/databases/options.sqlit
 Reads Derive collateral and returns unsigned option and perpetual orders. The plugin does not sign them. Option legs are sent first. One net perpetual order follows, at the touch.
 
 `percent`
-The share of free collateral a new package may use. The default is 5. The budget covers the option premium and the perpetual's initial margin. `5` and `5%` are the same. A later reopen does not take a second slice. Its margin has to fit in the collateral still free.
+The share of free collateral a new package may use. The default is 5. The budget covers the option premium and the perpetual's initial margin. `5` and `5%` are the same. The size can be a fraction of the nearest contract. Live uses that contract's listed amount step and minimum. A backtest uses those fields when the snapshot has them, and otherwise uses 0.01 BTC or 0.1 ETH. A later reopen does not take a second slice. Its margin has to fit in the collateral still free.
 
 `start`
 Backtest only. `start 30d` begins 30 days before the run. If that time is before the first snapshot, the walk starts at the first snapshot and says so in `spanNote`. Omit it and the walk starts at the first snapshot. A start after the last snapshot does not walk. `start` on a dry-run or a live call is an error.

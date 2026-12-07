@@ -25,25 +25,36 @@ export function realizedVol(closes, periodsPerYear) {
 
 export function priceSnapshotChain(snapshot, model, expiry) {
   const tickers = (snapshot.tickers || []).filter((row) => num(row.expiry) === expiry)
+  const amounts = new Map()
+  for (const row of tickers) {
+    const name = String(row.instrumentName || '').trim().toUpperCase()
+    if (name && num(row.amountStep) > 0 && num(row.minimumAmount) > 0) {
+      amounts.set(name, { amountStep: num(row.amountStep), minimumAmount: num(row.minimumAmount) })
+    }
+  }
   const priced = priceSnapshot({ ...snapshot, tickers }, { model })
   const refused = model === 'heston' && priced.rows.length > 0 && priced.rows.every((row) => row.modelPrice == null)
   if (refused) return { error: priced.hestonReason || 'heston fit refused', rows: [], source: 'snapshot' }
   return {
     source: 'snapshot',
-    rows: priced.rows.map((row) => ({
-      instrumentName: row.instrumentName,
-      type: row.type,
-      strike: row.strike,
-      expiry: row.expiry,
-      bid: row.venue && row.venue.bid,
-      ask: row.venue && row.venue.ask,
-      mark: row.venue && row.venue.mark,
-      modelPrice: row.modelPrice,
-      side: row.side,
-      delta: (row.venue && row.venue.delta != null) ? row.venue.delta : (row.greeks && row.greeks.delta),
-      iv: row.iv,
-      reason: row.reason,
-    })),
+    rows: priced.rows.map((row) => {
+      const amount = amounts.get(String(row.instrumentName || '').trim().toUpperCase())
+      return {
+        instrumentName: row.instrumentName,
+        type: row.type,
+        strike: row.strike,
+        expiry: row.expiry,
+        bid: row.venue && row.venue.bid,
+        ask: row.venue && row.venue.ask,
+        mark: row.venue && row.venue.mark,
+        modelPrice: row.modelPrice,
+        side: row.side,
+        delta: (row.venue && row.venue.delta != null) ? row.venue.delta : (row.greeks && row.greeks.delta),
+        iv: row.iv,
+        reason: row.reason,
+        ...(amount || {}),
+      }
+    }),
   }
 }
 

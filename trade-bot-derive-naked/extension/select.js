@@ -3,12 +3,20 @@
  * A channel or a triangle with no side is skipped. The target is not an exit.
  */
 
-import { perpInitialMargin } from './margin.js'
+import { perpInitialMargin, perpInitialRate } from './margin.js'
 
 export const PAPER_COLLATERAL = 1000
 export const DAY_SECONDS = 86400
 export const MANAGE_SECONDS = 30 * 60
 export const PERP_STEP = 0.001
+
+/** Derive option amount_step and minimum_amount. Other names stay one whole contract. */
+export const OPTION_AMOUNT = Object.freeze({
+  BTC: { step: 0.00001, min: 0.01 },
+  ETH: { step: 0.01, min: 0.1 },
+})
+
+const DEFAULT_OPTION_AMOUNT = { step: 1, min: 1 }
 export const COMPETITION_DELTA = { min: 0.1, max: 0.6 }
 
 export const RWA_UNDERLYINGS = Object.freeze([
@@ -285,6 +293,8 @@ export function selectLongLeg(route, chain) {
       side: row.side ?? null,
       delta: num(row.delta),
       iv: num(row.iv),
+      amountStep: num(row.amountStep),
+      minimumAmount: num(row.minimumAmount),
     },
   }
 }
@@ -304,10 +314,21 @@ export function deltaAllowed(leg, competition) {
   return delta >= COMPETITION_DELTA.min && delta <= COMPETITION_DELTA.max
 }
 
+export function optionAmount(currency) {
+  const name = String(currency || '').trim().toUpperCase()
+  return OPTION_AMOUNT[name] || DEFAULT_OPTION_AMOUNT
+}
+
 export function floorToStep(value, step = PERP_STEP) {
   if (!(value > 0) || !(step > 0)) return 0
   const units = Math.floor((value / step) + 1e-9)
-  return Number((units * step).toFixed(6))
+  return Number((units * step).toFixed(8))
+}
+
+export function ceilToStep(value, step = PERP_STEP) {
+  if (!(value > 0) || !(step > 0)) return 0
+  const units = Math.ceil((value / step) - 1e-9)
+  return Number((units * step).toFixed(8))
 }
 
 /** Coin size whose profit from the touch to the invalidation covers the option loss. */
@@ -317,26 +338,59 @@ export function hedgeCoinSize({ lossPerContract, contracts, distance }) {
 }
 
 /**
- * Largest whole contract count whose premium, plus perp margin when a hedge is required,
- * fits in the budget.
+ * Largest contract size on the venue step whose premium, plus perp margin when a hedge
+ * is required, fits in the budget. A listed amountStep and minimumAmount win.
+ * Without them, BTC and ETH use their known venue minimums.
  */
-export function fitPackage({ currency, ask, lossPerContract, distance, spot, budget, hedgeRequired }) {
+export function fitPackage({ currency, ask, lossPerContract, distance, spot, budget, hedgeRequired, amountStep, minimumAmount }) {
   if (!(budget > 0)) return { qty: 0, reason: 'No collateral is available.' }
   if (!(ask > 0)) return { qty: 0, reason: 'The option has no ask.' }
   if (hedgeRequired && !(distance > 0)) return { qty: 0, reason: 'The perpetual quote is already through the invalidation.' }
   if (hedgeRequired && !(lossPerContract > 0)) return { qty: 0, reason: 'The hedge size is zero.' }
-  let best = null
-  for (let qty = 1; qty <= 100000; qty += 1) {
-    const premium = qty * ask
-    if (premium > budget) break
-    const hedgeSize = hedgeRequired ? hedgeCoinSize({ lossPerContract, contracts: qty, distance }) : 0
-    if (hedgeRequired && !(hedgeSize > 0)) return { qty: 0, reason: 'The hedge size is zero.' }
+  const listed = optionAmount(currency)
+  const step = amountStep > 0 ? amountStep : listed.step
+  const min = minimumAmount > 0 ? minimumAmount : listed.min
+  const hedgePer = hedgeRequired ? (lossPerContract / distance) * spot * perpInitialRate(currency) : 0
+  const per = ask + hedgePer
+  if (!(per > 0)) return { qty: 0, reason: 'Collateral cannot cover the option and the perpetual.' }
+  let minQty = min
+  if (hedgeRequired) {
+    const hedgeQty = ceilToStep((PERP_STEP * distance) / lossPerContract, step)
+    if (hedgeQty > minQty) minQty = hedgeQty
+  }
+  let qty = floorToStep(budget / per, step)
+  if (qty < minQty) qty = ceilToStep(minQty, step)
+
+  function quote(amount) {
+    if (!(amount > 0)) return null
+    const premium = amount * ask
+    const hedgeSize = hedgeRequired ? hedgeCoinSize({ lossPerContract, contracts: amount, distance }) : 0
+    if (hedgeRequired && !(hedgeSize > 0)) return null
     const margin = hedgeSize > 0 ? perpInitialMargin(currency, hedgeSize, spot) : 0
-    if (!Number.isFinite(margin)) return { qty: 0, reason: 'The perpetual margin could not be priced.' }
-    if (premium + margin > budget + 1e-8) break
-    best = { qty, premium, hedgeSize, margin, used: premium + margin }
+    if (!Number.isFinite(margin)) return { error: 'The perpetual margin could not be priced.' }
+    const used = premium + margin
+    if (used > budget + 1e-8) return null
+    return { qty: amount, premium, hedgeSize, margin, used }
+  }
+
+  let best = quote(qty)
+  if (best && best.error) return { qty: 0, reason: best.error }
+  if (!best) {
+    while (qty > minQty + 1e-12) {
+      qty = floorToStep(qty - step, step)
+      if (qty < minQty) break
+      best = quote(qty)
+      if (best && best.error) return { qty: 0, reason: best.error }
+      if (best) break
+    }
   }
   if (!best) return { qty: 0, reason: 'Collateral cannot cover the option and the perpetual.' }
+  for (let i = 0; i < 100000; i += 1) {
+    const next = Number((best.qty + step).toFixed(8))
+    const row = quote(next)
+    if (!row || row.error) break
+    best = row
+  }
   return best
 }
 
