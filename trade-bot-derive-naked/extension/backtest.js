@@ -21,20 +21,11 @@ import {
   priceThroughStrike,
   selectExpiry,
   selectLongLeg,
+  snapshotAt,
 } from './select.js'
 
 function money(value) {
   return Number(Number(value).toFixed(6))
-}
-
-function snapshotAt(snapshots, tsSec) {
-  let found = null
-  for (const row of snapshots || []) {
-    const ts = num(row && row.ts)
-    if (ts != null && ts <= tsSec) found = row
-    else if (ts != null && ts > tsSec) break
-  }
-  return found
 }
 
 function indexOf(snapshot, bar) {

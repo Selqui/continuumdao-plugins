@@ -532,6 +532,40 @@ export function snapshotSpan(snapshots) {
   return { earliest: Math.min(...times), latest: Math.max(...times) }
 }
 
+function tickerKey(ticker) {
+  if (ticker && ticker.instrumentName) return String(ticker.instrumentName)
+  return `${num(ticker && ticker.expiry)}|${num(ticker && ticker.strike)}|${ticker && (ticker.type || ticker.optionType) || ''}`
+}
+
+/** Every expiry stored at one timestamp is one book. The last row alone is only the nearest expiry. */
+export function mergeBook(docs) {
+  const rows = (docs || []).filter((row) => row && typeof row === 'object')
+  if (!rows.length) return null
+  const tickers = []
+  const seen = new Set()
+  for (const doc of rows) {
+    for (const ticker of doc.tickers || []) {
+      const key = tickerKey(ticker)
+      if (seen.has(key)) continue
+      seen.add(key)
+      tickers.push(ticker)
+    }
+  }
+  return { ...rows[rows.length - 1], tickers }
+}
+
+/** The stored book at or before tsSec. Documents that share that timestamp are merged. */
+export function snapshotAt(snapshots, tsSec) {
+  let foundTs = null
+  for (const row of snapshots || []) {
+    const ts = num(row && row.ts)
+    if (ts != null && ts <= tsSec) foundTs = ts
+    else if (ts != null && ts > tsSec) break
+  }
+  if (foundTs == null) return null
+  return mergeBook((snapshots || []).filter((row) => num(row && row.ts) === foundTs))
+}
+
 /**
  * Backtest window inside the stored snapshots.
  * startDays counts back from the run. A start before the first snapshot clamps to it.

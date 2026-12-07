@@ -40,6 +40,7 @@ import {
   routeStructure,
   selectExpiry,
   selectLongLeg,
+  snapshotAt,
 } from './select.js'
 import {
   positionStateFile,
@@ -519,7 +520,7 @@ async function decideMarket(input) {
     if (!stored || !stored.length) {
       return { market, error: err instanceof Error ? err.message : String(err) }
     }
-    chain = { snapshot: stored[stored.length - 1], bookNote: 'The live Derive book was not read. The stored snapshots were used.' }
+    chain = { snapshot: snapshotAt(stored, Number.POSITIVE_INFINITY), bookNote: 'The live Derive book was not read. The stored snapshots were used.' }
   }
   let perp = null
   let perpNote = ''

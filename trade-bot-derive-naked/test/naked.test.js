@@ -229,6 +229,73 @@ test('backtest option fills use the stored ask and bid, not the model', async ()
   assert.equal(later.analysisCalls, 1)
 })
 
+test('a backtest merges every expiry stored at the same time', async () => {
+  const start = 1_700_000_000
+  const bars = []
+  for (let i = 0; i < 3; i += 1) {
+    const ts = start + i * 1800
+    bars.push({ timestampMs: ts * 1000, open: 100, high: 101, low: 99, close: 100 })
+  }
+  const far = {
+    ts: start,
+    tickers: [{
+      instrumentName: 'ETH-FAR-110-C',
+      type: 'call',
+      strike: 110,
+      expiry: start + 20 * DAY_SECONDS,
+      bid: 1,
+      ask: 2,
+      mark: 1,
+      modelPrice: 3,
+      iv: 0.5,
+      delta: 0.3,
+    }],
+  }
+  const near = {
+    ts: start,
+    tickers: [{
+      instrumentName: 'ETH-NEAR-110-C',
+      type: 'call',
+      strike: 110,
+      expiry: start + 2 * DAY_SECONDS,
+      bid: 1,
+      ask: 9,
+      mark: 1,
+      modelPrice: 10,
+      iv: 0.5,
+      delta: 0.3,
+    }],
+  }
+  const walked = await walkBacktest({
+    snapshots: [far, near],
+    bars,
+    analysisCandles: [{ timestampMs: (start - 4 * HOUR) * 1000, open: 100, high: 101, low: 99, close: 100 }],
+    analysisPeriodSec: 4 * HOUR,
+    candleCount: 1,
+    buyDeltaDays: 14,
+    sellDeltaDays: 7,
+    percent: 100,
+    underlying: 'ETH',
+    analysisType: 'chart_patterns',
+    nowSec: start + 10 * DAY_SECONDS,
+    initialBalanceUsdc: 1000,
+    analysisAt: async () => ({
+      route: {
+        structure: 'long-call',
+        side: 'long',
+        slot: 'call',
+        entry: 100,
+        invalidation: 90,
+        target: 130,
+        pattern: 'trend',
+      },
+    }),
+  })
+  const opened = walked.ledger.find((row) => row.status === 'opened')
+  assert.equal(opened.optionPrice, 2)
+  assert.equal(walked.skipped.reasons['No listed expiry on or after the buy date.'], undefined)
+})
+
 test('start before the first snapshot is clamped and told', () => {
   const earliest = 1_700_000_000
   const latest = earliest + 10 * DAY_SECONDS
