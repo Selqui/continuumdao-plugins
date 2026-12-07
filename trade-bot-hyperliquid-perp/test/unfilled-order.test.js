@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { planUnfilledEntries, positionEventMessage, positionEvents, tradeIdeaLabel } from '../extension/index.js'
+import { planUnfilledEntries, positionEventMessage, positionEvents, selectUnreportedCloses, tradeIdeaLabel, venueClosesFromFills } from '../extension/index.js'
 
 const idea = {
   status: 'clear',
@@ -134,6 +134,36 @@ test('an open names the chart pattern', () => {
     payload: { limitPxHuman: '45409' },
   }))
   assert.equal(text, 'trade-bot-hyperliquid-perp\nOpen short BTC at 45409. Head and Shoulders.')
+})
+
+test('a stop that fills between runs is one close, with the entry and the pnl', () => {
+  const fills = [
+    { coin: 'BTC', dir: 'Open Long', px: '46467', sz: '0.02602', time: 1000, oid: 1, closedPnl: '0' },
+    { coin: 'BTC', dir: 'Close Long', px: '46420', sz: '0.02602', time: 2000, oid: 2, closedPnl: '-1.22294' },
+    { coin: 'BTC', dir: 'Open Long', px: '48460', sz: '0.01041', time: 3000, oid: 3, closedPnl: '0' },
+    { coin: 'BTC', dir: 'Open Long', px: '48460', sz: '0.01443', time: 3001, oid: 3, closedPnl: '0' },
+    { coin: 'BTC', dir: 'Close Long', px: '48412', sz: '0.01606', time: 4000, oid: 4, closedPnl: '-0.77088' },
+    { coin: 'BTC', dir: 'Close Long', px: '48412', sz: '0.00878', time: 4001, oid: 4, closedPnl: '-0.42144' },
+  ]
+  const closes = venueClosesFromFills(fills, 'BTC', 0)
+  assert.equal(closes.length, 2)
+  assert.equal(closes[1].side, 'long')
+  assert.equal(Math.round(closes[1].price), 48412)
+  assert.equal(Math.round(closes[1].entry), 48460)
+  const text = positionEventMessage(positionEvents({
+    market: 'BTC',
+    decision: 'nothing',
+    venueCloses: [closes[1]],
+  }))
+  assert.match(text, /Close long BTC at 48412\. Entry 48460\. Closed PnL -1\.19\./)
+})
+
+test('a close this run signed is not reported again from its fill', () => {
+  const closes = [
+    { side: 'long', price: 48412, closedPnl: -1.19, time: 5000 },
+  ]
+  assert.equal(selectUnreportedCloses(closes, { side: 'long', atMs: 4500 }).length, 0)
+  assert.equal(selectUnreportedCloses(closes, { side: 'long', atMs: 6000 }).length, 1)
 })
 
 test('the cancel and resting notes name the prices', () => {

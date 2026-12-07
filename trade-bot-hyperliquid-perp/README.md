@@ -54,6 +54,8 @@ That text is the body of a KeyGen message on the preferred KeyGen, so the other 
 
 A live run with no filled position still reads open orders. The same idea leaves the unfilled entry in place and does not open another. No clear idea leaves it in place as well. A different clear idea cancels that entry and does not open on that run. The attached stop and target go with the cancel. A later run can open once the cancel has broadcast.
 
+A stop or target that fills between runs is reported on the next run. The note names the fill, the entry, and the closed PnL, and the same text goes to Telegram. The first report looks back 24 hours.
+
 When that run does not open, close, cancel, or adjust a position, a second reply on the same thread, and the same text to Telegram, is:
 
 ```text

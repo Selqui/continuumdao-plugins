@@ -608,6 +608,84 @@ export function sumUnrealisedPnl(positions) {
   return total
 }
 
+const FILL_LOOKBACK_MS = 24 * 60 * 60 * 1000
+
+function fillStateKey(address, market) {
+  return `${threadKey(address)}|${String(market || '').trim().toLowerCase()}`
+}
+
+export function venueClosesFromFills(fills, coin, sinceMs) {
+  const name = String(coin || '').toLowerCase()
+  const since = Number(sinceMs) || 0
+  const rows = (fills || []).filter((row) => {
+    if (String(row && row.coin || '').toLowerCase() !== name) return false
+    return (Number(row.time) || 0) > since
+  })
+  const groups = new Map()
+  for (const row of rows) {
+    const dir = String(row.dir || '')
+    if (!dir.startsWith('Close')) continue
+    const px = num(row.px)
+    const sz = num(row.sz)
+    if (!(px > 0) || !(sz > 0)) continue
+    const side = dir.includes('Short') ? 'short' : 'long'
+    const key = row.oid != null ? String(row.oid) : `${side}:${row.time}`
+    const group = groups.get(key) || { side, notional: 0, sz: 0, closedPnl: 0, time: 0 }
+    group.notional += px * sz
+    group.sz += sz
+    group.closedPnl += num(row.closedPnl) || 0
+    group.time = Math.max(group.time, Number(row.time) || 0)
+    groups.set(key, group)
+  }
+  const ordered = [...groups.values()].sort((a, b) => a.time - b.time)
+  let afterMs = since
+  return ordered.map((group) => {
+    const entry = openFillPrice(rows, group.side, afterMs, group.time)
+    afterMs = group.time
+    return {
+      side: group.side,
+      price: group.notional / group.sz,
+      closedPnl: group.closedPnl,
+      time: group.time,
+      ...(entry ? { entry } : {}),
+    }
+  })
+}
+
+function openFillPrice(rows, side, afterMs, closeTime) {
+  const dir = side === 'short' ? 'Open Short' : 'Open Long'
+  let notional = 0
+  let sz = 0
+  for (const row of rows) {
+    if (String(row.dir || '') !== dir) continue
+    const time = Number(row.time) || 0
+    if (time <= afterMs || time > closeTime) continue
+    const px = num(row.px)
+    const size = num(row.sz)
+    if (!(px > 0) || !(size > 0)) continue
+    notional += px * size
+    sz += size
+  }
+  return sz > 0 ? notional / sz : null
+}
+
+export function newestFillTime(fills, coin) {
+  const name = String(coin || '').toLowerCase()
+  let latest = 0
+  for (const row of fills || []) {
+    if (String(row && row.coin || '').toLowerCase() !== name) continue
+    const time = Number(row.time) || 0
+    if (time > latest) latest = time
+  }
+  return latest
+}
+
+export function selectUnreportedCloses(closes, pending) {
+  if (!pending || !pending.side) return closes || []
+  const at = Number(pending.atMs) || 0
+  return (closes || []).filter((close) => !(close.side === pending.side && close.time >= at))
+}
+
 function restingOrderSentences(orders) {
   return (orders || []).map((order) => unfilledOrderLine({
     market: order.market,
@@ -717,6 +795,12 @@ const POSITION_EVENT_LINE = {
   },
   cancel: (event) => unfilledOrderLine(event, 'cancelled'),
   resting: (event) => unfilledOrderLine(event, 'resting'),
+  'venue-close': (event) => {
+    const parts = [`Close ${event.side} ${event.market} at ${event.price}`]
+    if (event.entry) parts.push(`Entry ${event.entry}`)
+    if (event.pnl) parts.push(`Closed PnL ${event.pnl}`)
+    return `${parts.join('. ')}.`
+  },
   add: (event) => `Add ${event.side} ${event.market} at ${event.price}.`,
   remove: (event) => `Remove ${event.side} ${event.market} at ${event.price}.`,
 }
@@ -743,6 +827,18 @@ export function positionEvents(input) {
   const payload = input && input.payload
   const actions = payload && Array.isArray(payload.actions) ? payload.actions : null
   const events = []
+  for (const close of (input && input.venueCloses) || []) {
+    const price = formatTradePrice(close.price)
+    if (!price) continue
+    events.push({
+      action: 'venue-close',
+      market,
+      side: close.side,
+      price,
+      entry: formatTradePrice(close.entry),
+      pnl: formatSignedUsd(close.closedPnl),
+    })
+  }
   if (actions && actions.length) {
     events.push(...actions.map((item) => positionEventFromAction(market, input.positionSide, item, input)).filter(Boolean))
   } else if (input && input.decision === 'open') {
@@ -853,6 +949,75 @@ export async function writeKeyGenThreadId(file, address, threadId) {
     return { ok: true }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function readPositionState(file) {
+  try {
+    const parsed = JSON.parse(await readFile(file, 'utf8'))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return parsed
+  } catch {
+    return {}
+  }
+}
+
+async function writePositionState(file, parsed) {
+  await writeFile(file, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8')
+}
+
+async function fetchUserFills(hl, chainId, address) {
+  const base = typeof hl.hyperliquidApiBaseUrl === 'function'
+    ? hl.hyperliquidApiBaseUrl(chainId)
+    : (chainId === 998 ? 'https://api.hyperliquid-testnet.xyz' : 'https://api.hyperliquid.xyz')
+  const response = await fetch(`${String(base).replace(/\/$/, '')}/info`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'userFills', user: address }),
+  })
+  if (!response.ok) throw new Error(`Hyperliquid fills failed (${response.status}).`)
+  const data = await response.json()
+  return Array.isArray(data) ? data : []
+}
+
+async function readVenueCloseReport(hl, chainId, address, market) {
+  const file = threadStatePath()
+  const key = fillStateKey(address, market)
+  const parsed = await readPositionState(file)
+  const saved = parsed.fillState && parsed.fillState[key]
+  const throughMs = saved && Number(saved.throughMs) > 0 ? Number(saved.throughMs) : Date.now() - FILL_LOOKBACK_MS
+  const pending = saved && saved.pendingBotClose
+  let fills = []
+  try {
+    fills = await fetchUserFills(hl, chainId, address)
+  } catch {
+    return { closes: [], mark: null }
+  }
+  const closes = selectUnreportedCloses(venueClosesFromFills(fills, market, throughMs), pending)
+  const latest = newestFillTime(fills, market)
+  return {
+    closes,
+    mark: {
+      throughMs: latest > throughMs ? latest : throughMs,
+      pendingBotClose: null,
+    },
+  }
+}
+
+async function saveFillMark(address, market, mark, pendingBotClose) {
+  if (!mark) return
+  const file = threadStatePath()
+  const parsed = await readPositionState(file)
+  const fillState = parsed.fillState && typeof parsed.fillState === 'object' ? parsed.fillState : {}
+  fillState[fillStateKey(address, market)] = {
+    throughMs: mark.throughMs,
+    ...(pendingBotClose ? { pendingBotClose } : {}),
+  }
+  parsed.fillState = fillState
+  try {
+    await writePositionState(file, parsed)
+  } catch {
+    // The next run reads the same fills again when the mark was not saved.
   }
 }
 
@@ -1446,6 +1611,13 @@ export default async function plugin(pi) {
           )
         }
       }
+      let venueCloses = []
+      let fillMark = null
+      if (mode === 'live') {
+        const found = await readVenueCloseReport(hl, chainId, keyGen.address, market)
+        venueCloses = found.closes
+        fillMark = found.mark
+      }
       if (messageOn) {
         const events = positionEvents({
           market,
@@ -1456,6 +1628,7 @@ export default async function plugin(pi) {
           payload,
           ideaLabel: tradeIdeaLabel(decision.idea),
           resting: restingHoldNote(restingPlan && restingPlan.hold),
+          venueCloses,
         })
         const body = positionEventMessage(events)
         if (body) {
@@ -1469,6 +1642,12 @@ export default async function plugin(pi) {
           if (posted.error) return finish({ error: posted.error })
           accountNotice = { ...(accountNotice || {}), ...posted.notice }
         }
+      }
+      if (fillMark && (venueCloses.length === 0 || messageOn)) {
+        const pendingBotClose = liveDecision === 'close'
+          ? { side: book.position || decision.side, atMs: Date.now() }
+          : null
+        await saveFillMark(keyGen.address, market, fillMark, pendingBotClose)
       }
       return finish({
         mode,
