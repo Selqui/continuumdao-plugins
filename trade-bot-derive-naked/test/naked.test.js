@@ -706,6 +706,7 @@ test('the opening cron note keeps the name and totals, and a change note does no
     'ETH 2450.13',
     'Options 318.30 USDC',
     'Total 1318.30 USDC',
+    'No trade',
   ].join('\n'))
   assert.equal(changeMessage([{ market: 'ETH', actions: [{ decision: 'nothing', reason: 'The buy is above the fair price.' }] }]), '')
 
@@ -719,6 +720,7 @@ test('the opening cron note keeps the name and totals, and a change note does no
       { decision: 'nothing', reason: 'The open option stays. The entry and invalidation move to the new idea.' },
     ],
   }]
+  assert.doesNotMatch(startMessage(book, { subaccountId: 124298, balance: 950.5 }), /No trade/)
   const changes = changeMessage(book)
   assert.match(changes, /Open ETH-20261211-1600-C qty 0.44 at 12.5/)
   assert.match(changes, /Close ETH-PERP size 0.12 buy strike/)
@@ -734,5 +736,6 @@ test('the opening cron note keeps the name and totals, and a change note does no
   )
   assert.match(failed, /Options unavailable/)
   assert.match(failed, /Total unavailable/)
+  assert.doesNotMatch(failed, /No trade/)
   assert.match(changeMessage([{ market: 'ETH', error: 'The live book was not read.' }]), /ETH The live book was not read/)
 })

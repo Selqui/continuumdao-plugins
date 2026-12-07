@@ -93,7 +93,7 @@ Required, and lower than `buy-delta-days`. The option is sold on that UTC day af
 Optional. Limits the book to `NVDA`, `US100`, `US500`, `WTI`, `ANT`, `GOLD`, and `XAU`, and the long option to absolute delta 0.10 to 0.60.
 
 `message`
-Optional. On dry-run and live, posts to the KeyGen thread and to Telegram. The first note of the run names the plugin, the subaccount collateral, each underlying's price at the start, the marked value of the options still held, and the sum of that value and the collateral. A later note lists an open, a close, or a moved entry and invalidation, and does not repeat those figures. Backtest posts nothing.
+Optional. On dry-run and live, posts to the KeyGen thread and to Telegram. The first note of the run names the plugin, the subaccount collateral, each underlying's price at the start, the marked value of the options still held, and the sum of that value and the collateral. It ends with `No trade` when nothing opens or closes. A later note lists an open, a close, or a moved entry and invalidation, and does not repeat those figures. Backtest posts nothing.
 
 `keygen`
 Optional KeyGen id. Omit it for the preferred KeyGen. An Ethereum address is rejected.

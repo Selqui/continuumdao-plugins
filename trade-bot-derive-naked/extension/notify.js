@@ -80,6 +80,7 @@ export function startMessage(results, account) {
   lines.push(`Options ${optionsKnown ? formatUsdc(options) : 'unavailable'} USDC`)
   const totalKnown = optionsKnown && Number.isFinite(Number(balance))
   lines.push(`Total ${totalKnown ? formatUsdc(Number(balance) + options) : 'unavailable'} USDC`)
+  if (!changeMessage(results)) lines.push('No trade')
   return lines.join('\n')
 }
 
