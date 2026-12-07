@@ -1,6 +1,6 @@
 ---
 description: Long Derive option and perpetual hedge from one or more markets and one analysis type
-argument-hint: <market[,market...]> <analysisType> analysis-period <period> <candles> [dry-run|backtest|live] [percent] [start <Nd>] buy-delta-days <n> sell-delta-days <n> [model <name>] [competition] [message] [keygen <id>] [tradingAccount <id>]
+argument-hint: <market[,market...]> <analysisType> [analysis-period <period> <candles>] [dry-run|backtest|live] [percent] [start <Nd>] [buy-delta-days <n>] [sell-delta-days <n>] [model <name>] [competition] [message] [keygen <id>] [tradingAccount <id>]
 ---
 
 Load the `trade-bot-derive-naked` skill once, then follow it. Do not load that skill a second time.
