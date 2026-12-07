@@ -5,7 +5,7 @@
  */
 
 import { perpInitialMargin } from './margin.js'
-import { valueAtSpot } from './price.js'
+import { priceSnapshotChain, valueAtSpot } from './price.js'
 import {
   MANAGE_SECONDS,
   analysisDue,
@@ -39,6 +39,23 @@ function indexOf(snapshot, bar) {
 
 function chainRows(snapshot, expiry) {
   return (snapshot && snapshot.tickers || []).filter((row) => num(row.expiry) === expiry)
+}
+
+/** Fair prices for one stored expiry. The fill stays the stored bid or ask. */
+function pricedExpiry(snapshot, expiry, model, cache) {
+  const key = `${num(snapshot && snapshot.ts)}|${expiry}|${model}`
+  if (cache.has(key)) return cache.get(key)
+  let priced
+  try {
+    priced = priceSnapshotChain(snapshot, model, expiry)
+  } catch (err) {
+    priced = { error: err instanceof Error ? err.message : String(err), rows: [] }
+  }
+  const result = priced && priced.rows && priced.rows.length
+    ? priced
+    : { ...priced, rows: chainRows(snapshot, expiry) }
+  cache.set(key, result)
+  return result
 }
 
 function quoteLeg(leg, rows) {
@@ -100,11 +117,13 @@ export async function walkBacktest(input) {
   }
   let lastAnalysisOpen = null
   let analysisCalls = 0
+  const model = input.model || 'black-scholes'
+  const pricedCache = new Map()
 
   function closePackage(slot, reason, spot, snapshot, ts) {
     const held = book[slot].open
     if (!held) return
-    const rows = chainRows(snapshot, held.expiry)
+    const rows = pricedExpiry(snapshot, held.expiry, model, pricedCache).rows
     const leg = quoteLeg(held.leg, rows)
     if (!(leg.bid > 0)) {
       note('The option bid is missing.')
@@ -134,7 +153,7 @@ export async function walkBacktest(input) {
   function tryReopen(slot, snapshot, spot) {
     const held = book[slot].open
     if (!held || !held.hedge || !held.hedge.suspended) return
-    const rows = chainRows(snapshot, held.expiry)
+    const rows = pricedExpiry(snapshot, held.expiry, model, pricedCache).rows
     const leg = quoteLeg(held.leg, rows)
     const reference = num(leg.mark) ?? num(leg.bid)
     const atStop = valueAtSpot({
@@ -193,7 +212,7 @@ export async function walkBacktest(input) {
     for (const slot of ['call', 'put']) {
       const held = book[slot].open
       if (!held) continue
-      const rows = chainRows(snapshot, held.expiry)
+      const rows = pricedExpiry(snapshot, held.expiry, model, pricedCache).rows
       const leg = quoteLeg(held.leg, rows)
       const decision = barDecision(held, bar, ts, closeIsFavourable(leg))
       if (!decision) continue
@@ -258,7 +277,12 @@ export async function walkBacktest(input) {
       note('No listed expiry on or after the buy date.')
       continue
     }
-    const picked = selectLongLeg({ ...route, expiry: expiryPick.expiry }, snapshot.tickers || [])
+    const pricedBook = pricedExpiry(snapshot, expiryPick.expiry, model, pricedCache)
+    if (pricedBook.error) {
+      note(pricedBook.error)
+      continue
+    }
+    const picked = selectLongLeg({ ...route, expiry: expiryPick.expiry }, pricedBook.rows || [])
     if (picked.error) {
       note(picked.error)
       continue

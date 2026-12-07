@@ -172,7 +172,7 @@ test('backtest option fills use the stored ask and bid, not the model', async ()
     bars.push({ timestampMs: ts * 1000, open: 100, high: 101, low: 99, close: 100 })
   }
   analysis.push({ timestampMs: (start - 4 * HOUR) * 1000, open: 100, high: 101, low: 99, close: 100 })
-  const snapshots = [chain(start, 1, 2), chain(start + 5 * 1800, 3, 4)]
+  const snapshots = [chain(start, 1, 1.2), chain(start + 5 * 1800, 3, 4)]
   let calls = 0
   const walked = await walkBacktest({
     snapshots,
@@ -205,8 +205,8 @@ test('backtest option fills use the stored ask and bid, not the model', async ()
   })
   assert.equal(walked.error, undefined)
   const opened = walked.ledger.find((row) => row.status === 'opened')
-  assert.equal(opened.optionPrice, 2)
-  assert.notEqual(opened.optionPrice, 3)
+  assert.equal(opened.optionPrice, 1.2)
+  assert.notEqual(opened.optionPrice, 1.436021)
   assert.equal(calls, 1)
   const later = await walkBacktest({
     snapshots,
@@ -238,13 +238,15 @@ test('a backtest merges every expiry stored at the same time', async () => {
   }
   const far = {
     ts: start,
+    spot: 100,
     tickers: [{
       instrumentName: 'ETH-FAR-110-C',
       type: 'call',
       strike: 110,
       expiry: start + 20 * DAY_SECONDS,
+      index: 100,
       bid: 1,
-      ask: 2,
+      ask: 1.2,
       mark: 1,
       modelPrice: 3,
       iv: 0.5,
@@ -253,11 +255,13 @@ test('a backtest merges every expiry stored at the same time', async () => {
   }
   const near = {
     ts: start,
+    spot: 100,
     tickers: [{
       instrumentName: 'ETH-NEAR-110-C',
       type: 'call',
       strike: 110,
       expiry: start + 2 * DAY_SECONDS,
+      index: 100,
       bid: 1,
       ask: 9,
       mark: 1,
@@ -292,7 +296,7 @@ test('a backtest merges every expiry stored at the same time', async () => {
     }),
   })
   const opened = walked.ledger.find((row) => row.status === 'opened')
-  assert.equal(opened.optionPrice, 2)
+  assert.equal(opened.optionPrice, 1.2)
   assert.equal(walked.skipped.reasons['No listed expiry on or after the buy date.'], undefined)
 })
 
@@ -332,7 +336,7 @@ test('an invalidation close receives the stored bid', async () => {
   const openBar = { timestampMs: start * 1000, open: 100, high: 101, low: 99, close: 100 }
   const stopBar = { timestampMs: (start + 1800) * 1000, open: 100, high: 100, low: 80, close: 85 }
   const walked = await walkBacktest({
-    snapshots: [ticker(start, 1, 2), ticker(start + 1800, 0.4, 0.5)],
+    snapshots: [ticker(start, 1, 1.2), ticker(start + 1800, 0.4, 0.5)],
     bars: [openBar, stopBar],
     analysisCandles: [{ timestampMs: (start - 4 * HOUR) * 1000, close: 100, high: 101, low: 99, open: 100 }],
     analysisPeriodSec: 4 * HOUR,
