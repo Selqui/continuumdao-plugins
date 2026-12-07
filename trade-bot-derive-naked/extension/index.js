@@ -849,6 +849,16 @@ async function decideMarket(input) {
     }
   }
 
+  let optionValue = 0
+  for (const slot of ['call', 'put']) {
+    const open = book[slot] && book[slot].open
+    if (!open) continue
+    const leg = quoteOpen(open, rowsFor(open.expiry))
+    const intrinsic = intrinsicValue(open.leg.type, open.strike, spot)
+    const mark = leg.bid > 0 ? leg.bid : (intrinsic > 0 ? intrinsic : (open.lastBid > 0 ? open.lastBid : 0))
+    optionValue += (open.qty || 0) * mark
+  }
+
   const liveSigned = liveBook ? (liveBook.held.get(`${market}-PERP`) || 0) : signedFromBook(book)
   const net = netPerpOrder(market, book.call.open, book.put.open, liveSigned)
   if (net && mode === 'live') {
@@ -877,6 +887,7 @@ async function decideMarket(input) {
     ...(chain && chain.bookNote ? { bookNote: chain.bookNote } : {}),
     ...(perpNote ? { perpNote } : {}),
     actions,
+    optionValue,
     live: ['call', 'put'].filter((slot) => book[slot].open).map((slot) => ({
       slot,
       structure: book[slot].open.structure,

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { walkBacktest } from '../extension/backtest.js'
+import { changeMessage, startMessage } from '../extension/notify.js'
 import { instrumentAmounts, settlementPriceFrom } from '../extension/deriveBook.js'
 import { perpInitialMargin } from '../extension/margin.js'
 import {
@@ -692,4 +693,46 @@ test('a dead bid at or above intrinsic still sells the last real bid', async () 
   assert.equal(closed.optionPrice, 12)
   assert.equal(closed.optionFill, 'last-bid')
   assert.equal(closed.optionFillTs, start)
+})
+
+test('the opening cron note keeps the name and totals, and a change note does not repeat them', () => {
+  const quiet = startMessage(
+    [{ market: 'ETH', spot: 2450.126, optionValue: 318.3, actions: [{ decision: 'nothing', reason: 'The buy is above the fair price.' }] }],
+    { subaccountId: 124298, balance: 1000 },
+  )
+  assert.equal(quiet, [
+    'trade-bot-derive-naked',
+    'Subaccount 124298 collateral 1000.00 USDC',
+    'ETH 2450.13',
+    'Options 318.30 USDC',
+    'Total 1318.30 USDC',
+  ].join('\n'))
+  assert.equal(changeMessage([{ market: 'ETH', actions: [{ decision: 'nothing', reason: 'The buy is above the fair price.' }] }]), '')
+
+  const book = [{
+    market: 'ETH',
+    spot: 2450,
+    optionValue: 20,
+    actions: [
+      { decision: 'open', reason: 'A new analysis candle is clear.', instrumentName: 'ETH-20261211-1600-C', qty: 0.44, price: 12.5 },
+      { decision: 'close', reason: 'strike', instrumentName: 'ETH-PERP', amount: 0.12, direction: 'buy' },
+      { decision: 'nothing', reason: 'The open option stays. The entry and invalidation move to the new idea.' },
+    ],
+  }]
+  const changes = changeMessage(book)
+  assert.match(changes, /Open ETH-20261211-1600-C qty 0.44 at 12.5/)
+  assert.match(changes, /Close ETH-PERP size 0.12 buy strike/)
+  assert.match(changes, /ETH entry and invalidation moved/)
+  assert.doesNotMatch(changes, /trade-bot-derive-naked/)
+  assert.doesNotMatch(changes, /Options/)
+  assert.doesNotMatch(changes, /Total/)
+  assert.doesNotMatch(changes, /2450/)
+
+  const failed = startMessage(
+    [{ market: 'ETH', error: 'The live book was not read.' }],
+    { subaccountId: 124298, balance: 1000 },
+  )
+  assert.match(failed, /Options unavailable/)
+  assert.match(failed, /Total unavailable/)
+  assert.match(changeMessage([{ market: 'ETH', error: 'The live book was not read.' }]), /ETH The live book was not read/)
 })

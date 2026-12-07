@@ -29,35 +29,78 @@ function formatUsdc(value) {
 function formatPrice(value) {
   const n = Number(value)
   if (!Number.isFinite(n)) return ''
-  return String(n)
+  return String(Math.round(n * 100) / 100)
 }
 
-export function passDetail(row) {
-  const actions = row && Array.isArray(row.actions) ? row.actions : []
-  if (!actions.length) {
-    const price = row && row.spot > 0 ? ` Price ${formatPrice(row.spot)}.` : ''
-    return `No trade.${price}`
+function subaccountLabel(subaccountId) {
+  return subaccountId != null && String(subaccountId).trim() !== '' ? String(subaccountId).trim() : 'unknown'
+}
+
+/** An open, a close, or a moved entry and invalidation. A skipped idea is not a change. */
+export function isShownChange(action) {
+  if (!action) return false
+  if (action.decision === 'open' || action.decision === 'close') return true
+  return action.reason === 'The open option stays. The entry and invalidation move to the new idea.'
+}
+
+export function changeLine(market, action) {
+  if (action.reason === 'The open option stays. The entry and invalidation move to the new idea.') {
+    return `${market || 'Market'} entry and invalidation moved`
   }
-  return actions.map((action) => {
-    const parts = [action.decision, action.reason, action.structure, action.instrumentName].filter(Boolean)
-    if (action.qty) parts.push(`qty ${action.qty}`)
-    if (action.amount) parts.push(`perp ${action.amount}`)
-    return parts.join(' ')
-  }).join('. ')
+  const verb = action.decision === 'open' ? 'Open' : 'Close'
+  const name = action.instrumentName || [market, action.structure || action.slot].filter(Boolean).join(' ')
+  const parts = [`${verb} ${name}`]
+  if (action.qty) parts.push(`qty ${action.qty}`)
+  if (action.amount) parts.push(`size ${action.amount}`)
+  if (action.direction) parts.push(action.direction)
+  if (Number(action.price) > 0) parts.push(`at ${formatPrice(action.price)}`)
+  if (action.reason && action.reason !== 'A new analysis candle is clear.') parts.push(String(action.reason))
+  return parts.join(' ')
 }
 
-export function statusMessage(subaccountId, balance, detail) {
-  const id = subaccountId != null && String(subaccountId).trim() !== '' ? String(subaccountId).trim() : 'unknown'
-  return `${BOT_NAME}\nSubaccount ${id} balance ${formatUsdc(balance)} USDC\n${detail}`
+/**
+ * Opening note for a cron run. The plugin name, start price, option value, and total
+ * are only in this note. A later change note does not repeat them.
+ */
+export function startMessage(results, account) {
+  const balance = account && account.balance
+  const lines = [
+    BOT_NAME,
+    `Subaccount ${subaccountLabel(account && account.subaccountId)} collateral ${formatUsdc(balance)} USDC`,
+  ]
+  let options = 0
+  for (const row of results || []) {
+    const market = row && row.market ? row.market : 'Market'
+    lines.push(`${market} ${Number(row && row.spot) > 0 ? formatPrice(row.spot) : 'unavailable'}`)
+    const value = Number(row && row.optionValue)
+    if (Number.isFinite(value)) options += value
+  }
+  const unmarked = (results || []).filter((row) => row && row.error && !Number.isFinite(Number(row.optionValue)))
+  const optionsKnown = unmarked.length === 0
+  lines.push(`Options ${optionsKnown ? formatUsdc(options) : 'unavailable'} USDC`)
+  const totalKnown = optionsKnown && Number.isFinite(Number(balance))
+  lines.push(`Total ${totalKnown ? formatUsdc(Number(balance) + options) : 'unavailable'} USDC`)
+  return lines.join('\n')
+}
+
+/** Opens, closes, and moved levels. Empty when the book did not change. */
+export function changeMessage(results) {
+  const changes = []
+  for (const row of results || []) {
+    const market = row && row.market ? row.market : 'Market'
+    if (row && row.error) changes.push(`${market} ${row.error}`)
+    for (const action of (row && row.actions) || []) {
+      if (isShownChange(action)) changes.push(changeLine(market, action))
+    }
+  }
+  return changes.join('\n')
 }
 
 export function tradeNotices(results, account) {
-  const subaccountId = account && account.subaccountId
-  const balance = account && account.balance
-  return (results || []).map((row) => ({
-    kind: 'note',
-    body: statusMessage(subaccountId, balance, passDetail(row)),
-  }))
+  const notices = [{ kind: 'start', body: startMessage(results, account) }]
+  const changes = changeMessage(results)
+  if (changes) notices.push({ kind: 'change', body: changes })
+  return notices
 }
 
 export function keyGenPostForThread(threadId, body, keyGenId) {
