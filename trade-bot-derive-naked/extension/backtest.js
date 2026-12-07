@@ -16,6 +16,7 @@ import {
   episodeKey,
   fitPackage,
   hedgeCoinSize,
+  intrinsicValue,
   legIsPriced,
   num,
   priceThroughStrike,
@@ -117,6 +118,8 @@ export async function walkBacktest(input) {
   }
   let lastAnalysisOpen = null
   let analysisCalls = 0
+  let lastSnapshot = null
+  let lastSpot = null
   const model = input.model || 'black-scholes'
   const pricedCache = new Map()
 
@@ -125,11 +128,17 @@ export async function walkBacktest(input) {
     if (!held) return
     const rows = pricedExpiry(snapshot, held.expiry, model, pricedCache).rows
     const leg = quoteLeg(held.leg, rows)
-    if (!(leg.bid > 0)) {
+    let bid = leg.bid
+    let lastBidFill = false
+    if (!(bid > 0) && held.lastBid > 0) {
+      bid = held.lastBid
+      lastBidFill = true
+    }
+    if (!(bid > 0)) {
       note('The option bid is missing.')
       return
     }
-    const optionPnl = held.qty * leg.bid - held.premium
+    const optionPnl = held.qty * bid - held.premium
     const touch = held.hedge && held.hedge.size > 0 ? perpTouch(snapshot, spot, held.hedge.side === 'short' ? 'long' : 'short') : null
     const hedgePnl = touch ? perpPnl(held.hedge, touch.price) : 0
     cash += held.reserved + optionPnl + hedgePnl
@@ -141,13 +150,60 @@ export async function walkBacktest(input) {
       side: held.side,
       strike: held.strike,
       qty: held.qty,
-      optionPrice: money(leg.bid),
+      optionPrice: money(bid),
+      pnl: money(optionPnl + hedgePnl),
+      balanceUsdc: money(cash),
+      ts,
+      ...(lastBidFill ? { optionFill: 'last-bid', optionFillTs: held.lastBidTs } : {}),
+      ...(touch && touch.synthetic ? { perpFill: 'index' } : {}),
+    })
+    book[slot] = { open: null, consumedEpisode: held.episode }
+  }
+
+  function settlePackage(slot, spot, snapshot, ts) {
+    const held = book[slot].open
+    if (!held) return
+    const value = intrinsicValue(held.leg.type, held.strike, spot)
+    const optionPnl = held.qty * value - held.premium
+    const touch = held.hedge && held.hedge.size > 0 ? perpTouch(snapshot, spot, held.hedge.side === 'short' ? 'long' : 'short') : null
+    const hedgePnl = touch ? perpPnl(held.hedge, touch.price) : 0
+    cash += held.reserved + optionPnl + hedgePnl
+    ledger.push({
+      status: 'closed',
+      reason: 'settlement',
+      slot,
+      structure: held.structure,
+      side: held.side,
+      strike: held.strike,
+      qty: held.qty,
+      optionPrice: money(value),
+      optionFill: 'settlement',
+      settlementPrice: money(spot),
       pnl: money(optionPnl + hedgePnl),
       balanceUsdc: money(cash),
       ts,
       ...(touch && touch.synthetic ? { perpFill: 'index' } : {}),
     })
     book[slot] = { open: null, consumedEpisode: held.episode }
+  }
+
+  function flattenHedge(slot, spot, snapshot, ts, reason) {
+    const held = book[slot].open
+    if (!held || !held.hedge || !(held.hedge.size > 0)) return
+    const touch = perpTouch(snapshot, spot, held.hedge.side === 'short' ? 'long' : 'short')
+    const hedgePnl = touch ? perpPnl(held.hedge, touch.price) : 0
+    cash += (held.hedge.margin || 0) + hedgePnl
+    held.reserved -= held.hedge.margin || 0
+    held.hedge = { side: held.hedge.side, size: 0, suspended: true, fill: null, margin: 0 }
+    ledger.push({
+      status: 'suspended',
+      slot,
+      reason,
+      pnl: money(hedgePnl),
+      balanceUsdc: money(cash),
+      ts,
+      ...(touch && touch.synthetic ? { perpFill: 'index' } : {}),
+    })
   }
 
   function tryReopen(slot, snapshot, spot) {
@@ -209,32 +265,48 @@ export async function walkBacktest(input) {
       close: indexOf(snapshot, null),
     }
     const spot = indexOf(snapshot, bar)
+    lastSnapshot = snapshot
+    lastSpot = spot
     for (const slot of ['call', 'put']) {
       const held = book[slot].open
       if (!held) continue
       const rows = pricedExpiry(snapshot, held.expiry, model, pricedCache).rows
       const leg = quoteLeg(held.leg, rows)
+      if (num(held.expiry) > 0 && ts > num(held.expiry)) {
+        const published = num(snapshot.settlementPrice)
+        const printedAfter = num(snapshot.ts) > num(held.expiry)
+        if (published > 0 || printedAfter) {
+          settlePackage(slot, published > 0 ? published : spot, snapshot, ts)
+          continue
+        }
+      }
+      const intrinsic = intrinsicValue(held.leg.type, held.strike, spot)
+      if (leg.bid > 0) {
+        held.lastBid = leg.bid
+        held.lastBidTs = num(snapshot.ts)
+        held.awaitingSettlement = false
+      } else if (held.lastBid > 0 && held.lastBid >= intrinsic) {
+        closePackage(slot, 'no-bid', spot, snapshot, ts)
+        continue
+      } else if (intrinsic > 0) {
+        held.awaitingSettlement = true
+      }
+      if (held.invalidated) continue
       const decision = barDecision(held, bar, ts, closeIsFavourable(leg))
       if (!decision) continue
       if (decision.action === 'close') {
+        if (held.awaitingSettlement && !(leg.bid > 0)) {
+          if (decision.reason === 'invalidation') {
+            flattenHedge(slot, spot, snapshot, ts, 'invalidation')
+            held.invalidated = true
+          }
+          continue
+        }
         closePackage(slot, decision.reason, spot, snapshot, ts)
         continue
       }
       if ((decision.action === 'suspend' || decision.action === 'reopen') && held.hedge && held.hedge.size > 0) {
-        const touch = perpTouch(snapshot, spot, held.hedge.side === 'short' ? 'long' : 'short')
-        const hedgePnl = touch ? perpPnl(held.hedge, touch.price) : 0
-        cash += (held.hedge.margin || 0) + hedgePnl
-        held.reserved -= held.hedge.margin || 0
-        held.hedge = { side: held.hedge.side, size: 0, suspended: true, fill: null, margin: 0 }
-        ledger.push({
-          status: 'suspended',
-          slot,
-          reason: 'strike',
-          pnl: money(hedgePnl),
-          balanceUsdc: money(cash),
-          ts,
-          ...(touch && touch.synthetic ? { perpFill: 'index' } : {}),
-        })
+        flattenHedge(slot, spot, snapshot, ts, 'strike')
       }
       if (decision.action === 'reopen') tryReopen(slot, snapshot, spot)
     }
@@ -338,6 +410,8 @@ export async function walkBacktest(input) {
         reserved: premium + margin,
         openedAtSec: ts,
         sellDeltaDays: input.sellDeltaDays,
+        lastBid: picked.leg.bid > 0 ? picked.leg.bid : null,
+        lastBidTs: picked.leg.bid > 0 ? num(snapshot.ts) : null,
         episode: key,
         hedge,
       },
@@ -358,9 +432,23 @@ export async function walkBacktest(input) {
     })
   }
 
+  let bookValue = cash
   for (const slot of ['call', 'put']) {
     const held = book[slot].open
     if (!held) continue
+    const rows = lastSnapshot ? pricedExpiry(lastSnapshot, held.expiry, model, pricedCache).rows : []
+    const leg = quoteLeg(held.leg, rows)
+    const currentBid = leg.bid > 0 ? leg.bid : null
+    const latestBid = currentBid ?? (held.lastBid > 0 ? held.lastBid : null)
+    const intrinsic = intrinsicValue(held.leg.type, held.strike, lastSpot)
+    const price = currentBid ?? (intrinsic > 0 ? intrinsic : (latestBid ?? 0))
+    const optionFill = currentBid > 0 ? 'bid' : (intrinsic > 0 ? 'intrinsic' : 'last-bid')
+    const touch = held.hedge && held.hedge.size > 0
+      ? perpTouch(lastSnapshot, lastSpot, held.hedge.side === 'short' ? 'long' : 'short')
+      : null
+    const hedgePnl = touch ? perpPnl(held.hedge, touch.price) : 0
+    const optionValue = held.qty * price
+    bookValue += optionValue + (held.hedge && held.hedge.margin || 0) + hedgePnl
     ledger.push({
       status: 'open',
       slot,
@@ -368,7 +456,14 @@ export async function walkBacktest(input) {
       side: held.side,
       strike: held.strike,
       qty: held.qty,
+      optionPrice: money(price),
+      optionValue: money(optionValue),
+      intrinsic: money(intrinsic),
+      optionFill,
+      ...(latestBid > 0 ? { latestBid: money(latestBid), ...(currentBid > 0 ? {} : { optionFillTs: held.lastBidTs }) } : {}),
+      ...(held.hedge && held.hedge.size > 0 ? { hedgePnl: money(hedgePnl) } : {}),
       balanceUsdc: money(cash),
+      ts: lastSnapshot ? num(lastSnapshot.ts) : null,
     })
   }
   return {
@@ -379,5 +474,6 @@ export async function walkBacktest(input) {
     skipped,
     analysisCalls,
     finalBalanceUsdc: String(money(cash)),
+    bookValueUsdc: String(money(bookValue)),
   }
 }

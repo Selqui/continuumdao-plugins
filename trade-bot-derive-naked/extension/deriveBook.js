@@ -141,6 +141,23 @@ async function fetchExpiryTickers(currency, ymd) {
   return rows.filter((row) => row.instrumentName)
 }
 
+/** The published settlement index for one expiry. Null until Derive prints it. */
+export function settlementPriceFrom(result, expirySec) {
+  const rows = Array.isArray(result && result.expiries) ? result.expiries : []
+  const target = Number(expirySec)
+  const row = rows.find((item) => Number(item && item.utc_expiry_sec) === target)
+  const price = Number(row && row.price)
+  return price > 0 ? price : null
+}
+
+/** Public settlement index for one currency and expiry. */
+export async function fetchDeriveSettlementPrice(underlying, expirySec) {
+  const currency = String(underlying || '').trim().toUpperCase()
+  if (!currency) throw new Error('A Derive underlying is required.')
+  const result = await rpc('public/get_option_settlement_prices', { currency })
+  return settlementPriceFrom(result, expirySec)
+}
+
 /** Public perpetual bid and ask. A sell hedges at the bid. A buy hedges at the ask. */
 export async function fetchDerivePerp(underlying) {
   const currency = String(underlying || '').trim().toUpperCase()

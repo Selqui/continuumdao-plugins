@@ -340,6 +340,14 @@ export function fitPackage({ currency, ask, lossPerContract, distance, spot, bud
   return best
 }
 
+/** Cash value of a call or put at this index. Derive pays this at expiry. */
+export function intrinsicValue(type, strike, spot) {
+  const k = num(strike)
+  const s = num(spot)
+  if (!(k > 0) || !(s > 0)) return 0
+  return Math.max(0, type === 'call' ? s - k : k - s)
+}
+
 export function closeIsFavourable(leg) {
   if (!leg || leg.modelPrice == null || leg.bid == null) return false
   return leg.bid >= leg.modelPrice

@@ -84,7 +84,7 @@ Backtest only. `start 30d` begins 30 days before the run. If that time is before
 Required. The listed expiry is UTC today plus this many days. A whole number of at least 1. A weekend or a holiday uses the next listed expiry.
 
 `sell-delta-days`
-Required, and lower than `buy-delta-days`. The option is sold on that UTC day after entry when the bid is favourable, and at the market on the next UTC day. An in-the-money option is not sold early because price passed the target. That sale also flattens the hedge.
+Required, and lower than `buy-delta-days`. The option is sold on that UTC day after entry when the bid is favourable, and at the market on the next UTC day. An in-the-money option is not sold early because price passed the target. That sale also flattens the hedge. A missing or zero bid sells at the last real bid when that bid is at least the intrinsic value. The closed row marks `optionFill` as `last-bid`, and live sends that price as the limit. An in-the-money option whose last bid is below intrinsic is held through expiry. After expiry, the next run books the intrinsic value of Derive's published settlement index, with `optionFill` `settlement` and `settlementPrice`. Live sends no option order. Until that price is published, the option stays open. A backtest uses a stored `settlementPrice` after expiry, or the first index printed after expiry. The perpetual can still be flattened while the option is held.
 
 `model`
 `Black-Scholes`, `Binomial`, or `Heston`. The default is Black-Scholes. This prices the decision. It is not the backtest fill.
@@ -115,7 +115,7 @@ Dry-run, the default. Two hundred closed 4-hour ETH candles, chart patterns, and
 /trade-bot-derive-naked BTC chart_patterns analysis-period 4h 200 backtest start 30d 25 buy-delta-days 21 sell-delta-days 10
 ```
 
-Backtest from 30 days ago, or from the first stored snapshot if that is later. Option buys pay the stored ask and option sells receive the stored bid. Twenty-five percent of that tape's paper collateral.
+Backtest from 30 days ago, or from the first stored snapshot if that is later. Option buys pay the stored ask and option sells receive the stored bid. A contract still held is marked at the current bid. With no bid, an in-the-money contract is marked at intrinsic and the last bid is still shown. `bookValueUsdc` adds those marks to the cash. Twenty-five percent of that tape's paper collateral.
 
 ```text
 /trade-bot-derive-naked ETH supertrend analysis-period 1d 120 live message buy-delta-days 14 sell-delta-days 7

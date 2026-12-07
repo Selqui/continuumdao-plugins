@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { walkBacktest } from '../extension/backtest.js'
+import { settlementPriceFrom } from '../extension/deriveBook.js'
 import { perpInitialMargin } from '../extension/margin.js'
 import {
   DAY_SECONDS,
@@ -364,4 +365,288 @@ test('an invalidation close receives the stored bid', async () => {
   assert.equal(closed.optionPrice, 0.4)
   assert.equal(closed.reason, 'invalidation')
   assert.equal(walked.analysisCalls, 1)
+})
+
+test('a forced sale with no current bid uses the last stored bid', async () => {
+  const start = 1_700_000_000
+  const expiry = start + 20 * DAY_SECONDS
+  const openedDay = Date.UTC(new Date(start * 1000).getUTCFullYear(), new Date(start * 1000).getUTCMonth(), new Date(start * 1000).getUTCDate()) / 1000
+  const forceStart = openedDay + 2 * DAY_SECONDS
+  let later = start
+  while (later < forceStart) later += 1800
+  const contract = {
+    instrumentName: 'ETH-20260101-110-C',
+    type: 'call',
+    strike: 110,
+    expiry,
+    index: 100,
+    bid: 0.5,
+    ask: 1.2,
+    mark: 0.5,
+    iv: 0.5,
+    delta: 0.3,
+  }
+  const bars = []
+  for (let ts = start; ts <= later; ts += 1800) {
+    bars.push({ timestampMs: ts * 1000, open: 100, high: 101, low: 99, close: 100 })
+  }
+  const walked = await walkBacktest({
+    snapshots: [
+      { ts: start, spot: 100, tickers: [contract] },
+      { ts: later, spot: 100, tickers: [] },
+    ],
+    bars,
+    analysisCandles: [{ timestampMs: (start - 4 * HOUR) * 1000, open: 100, high: 101, low: 99, close: 100 }],
+    analysisPeriodSec: 4 * HOUR,
+    candleCount: 1,
+    buyDeltaDays: 14,
+    sellDeltaDays: 1,
+    percent: 100,
+    underlying: 'ETH',
+    analysisType: 'supertrend',
+    nowSec: later + DAY_SECONDS,
+    initialBalanceUsdc: 1000,
+    analysisAt: async () => ({
+      route: {
+        structure: 'long-call',
+        side: 'long',
+        slot: 'call',
+        entry: 100,
+        invalidation: 90,
+        pattern: 'trend',
+      },
+    }),
+  })
+  const closed = walked.ledger.find((row) => row.status === 'closed')
+  assert.ok(closed)
+  assert.equal(closed.reason, 'no-bid')
+  assert.equal(closed.optionPrice, 0.5)
+  assert.equal(closed.optionFill, 'last-bid')
+  assert.equal(closed.optionFillTs, start)
+})
+
+test('a missing bid sells the held option at the last real bid', async () => {
+  const start = 1_700_000_000
+  const expiry = start + 20 * DAY_SECONDS
+  const contract = {
+    instrumentName: 'ETH-20260101-110-C',
+    type: 'call',
+    strike: 110,
+    expiry,
+    index: 100,
+    bid: 5,
+    ask: 1.2,
+    mark: 5,
+    iv: 0.5,
+    delta: 0.3,
+  }
+  const walked = await walkBacktest({
+    snapshots: [
+      { ts: start, spot: 100, tickers: [contract] },
+      { ts: start + 1800, spot: 100, tickers: [] },
+    ],
+    bars: [
+      { timestampMs: start * 1000, open: 100, high: 101, low: 99, close: 100 },
+      { timestampMs: (start + 1800) * 1000, open: 100, high: 101, low: 95, close: 98 },
+    ],
+    analysisCandles: [{ timestampMs: (start - 4 * HOUR) * 1000, open: 100, high: 101, low: 99, close: 100 }],
+    analysisPeriodSec: 4 * HOUR,
+    candleCount: 1,
+    buyDeltaDays: 14,
+    sellDeltaDays: 7,
+    percent: 100,
+    underlying: 'ETH',
+    analysisType: 'supertrend',
+    nowSec: start + 3600,
+    initialBalanceUsdc: 1000,
+    analysisAt: async () => ({
+      route: {
+        structure: 'long-call',
+        side: 'long',
+        slot: 'call',
+        entry: 100,
+        invalidation: 90,
+        pattern: 'trend',
+      },
+    }),
+  })
+  const closed = walked.ledger.find((row) => row.status === 'closed')
+  assert.ok(closed)
+  assert.equal(closed.reason, 'no-bid')
+  assert.equal(closed.optionPrice, 5)
+  assert.equal(closed.optionFill, 'last-bid')
+  assert.equal(closed.optionFillTs, start)
+})
+
+test('an in-the-money option with a dead bid below intrinsic is cashed at expiry', async () => {
+  const start = 1_700_000_000
+  const expiry = start + 2 * DAY_SECONDS
+  const contract = {
+    instrumentName: 'ETH-20260101-90-C',
+    type: 'call',
+    strike: 90,
+    expiry,
+    index: 100,
+    bid: 8,
+    ask: 10,
+    mark: 8,
+    iv: 0.5,
+    delta: 0.8,
+  }
+  const walked = await walkBacktest({
+    snapshots: [
+      { ts: start, spot: 100, tickers: [contract] },
+      { ts: start + 1800, spot: 100, tickers: [] },
+      { ts: expiry, spot: 102, tickers: [] },
+      { ts: expiry + 1800, spot: 99, settlementPrice: 105, tickers: [] },
+    ],
+    bars: [
+      { timestampMs: start * 1000, open: 100, high: 101, low: 99, close: 100 },
+      { timestampMs: (start + 1800) * 1000, open: 100, high: 101, low: 70, close: 100 },
+    ],
+    analysisCandles: [{ timestampMs: (start - 4 * HOUR) * 1000, open: 100, high: 101, low: 99, close: 100 }],
+    analysisPeriodSec: 4 * HOUR,
+    candleCount: 1,
+    buyDeltaDays: 1,
+    sellDeltaDays: 1,
+    percent: 100,
+    underlying: 'ETH',
+    analysisType: 'supertrend',
+    nowSec: expiry + 2 * HOUR,
+    initialBalanceUsdc: 1000,
+    analysisAt: async () => ({
+      route: {
+        structure: 'long-call',
+        side: 'long',
+        slot: 'call',
+        entry: 80,
+        invalidation: 70,
+        pattern: 'trend',
+      },
+    }),
+  })
+  const closed = walked.ledger.filter((row) => row.status === 'closed')
+  assert.equal(closed.length, 1)
+  assert.equal(closed[0].reason, 'settlement')
+  assert.equal(closed[0].optionFill, 'settlement')
+  assert.equal(closed[0].optionPrice, 15)
+  assert.equal(closed[0].settlementPrice, 105)
+  assert.equal(closed[0].ts, expiry + 1800)
+})
+
+test('an open backtest row marks the latest bid and the intrinsic', async () => {
+  const start = 1_700_000_000
+  const contract = {
+    instrumentName: 'ETH-20260101-90-C',
+    type: 'call',
+    strike: 90,
+    expiry: start + 2 * DAY_SECONDS,
+    index: 100,
+    bid: 8,
+    ask: 10,
+    mark: 8,
+    iv: 0.5,
+    delta: 0.8,
+  }
+  const walked = await walkBacktest({
+    snapshots: [
+      { ts: start, spot: 100, tickers: [contract] },
+      { ts: start + 1800, spot: 103, tickers: [] },
+    ],
+    bars: [
+      { timestampMs: start * 1000, open: 100, high: 101, low: 99, close: 100 },
+      { timestampMs: (start + 1800) * 1000, open: 102, high: 104, low: 101, close: 103 },
+    ],
+    analysisCandles: [{ timestampMs: (start - 4 * HOUR) * 1000, open: 100, high: 101, low: 99, close: 100 }],
+    analysisPeriodSec: 4 * HOUR,
+    candleCount: 1,
+    buyDeltaDays: 1,
+    sellDeltaDays: 1,
+    percent: 100,
+    underlying: 'ETH',
+    analysisType: 'supertrend',
+    nowSec: start + 3600,
+    initialBalanceUsdc: 1000,
+    analysisAt: async () => ({
+      route: {
+        structure: 'long-call',
+        side: 'long',
+        slot: 'call',
+        entry: 80,
+        invalidation: 70,
+        pattern: 'trend',
+      },
+    }),
+  })
+  const open = walked.ledger.find((row) => row.status === 'open')
+  assert.ok(open)
+  assert.equal(open.latestBid, 8)
+  assert.equal(open.intrinsic, 13)
+  assert.equal(open.optionPrice, 13)
+  assert.equal(open.optionFill, 'intrinsic')
+  assert.equal(open.optionValue, 1300)
+  assert.equal(walked.bookValueUsdc, '1300')
+})
+
+test('a settlement price matches the published expiry', () => {
+  const prices = {
+    expiries: [
+      { expiry_date: '20261206', price: '1524.5', utc_expiry_sec: 1_764_000_000 },
+      { expiry_date: '20261207', price: '1600', utc_expiry_sec: 1_764_086_400 },
+    ],
+  }
+  assert.equal(settlementPriceFrom(prices, 1_764_000_000), 1524.5)
+  assert.equal(settlementPriceFrom(prices, 1_764_000_001), null)
+})
+
+test('a dead bid at or above intrinsic still sells the last real bid', async () => {
+  const start = 1_700_000_000
+  const contract = {
+    instrumentName: 'ETH-20260101-90-C',
+    type: 'call',
+    strike: 90,
+    expiry: start + 20 * DAY_SECONDS,
+    index: 100,
+    bid: 12,
+    ask: 10,
+    mark: 12,
+    iv: 0.5,
+    delta: 0.8,
+  }
+  const walked = await walkBacktest({
+    snapshots: [
+      { ts: start, spot: 100, tickers: [contract] },
+      { ts: start + 1800, spot: 100, tickers: [] },
+    ],
+    bars: [
+      { timestampMs: start * 1000, open: 100, high: 101, low: 99, close: 100 },
+      { timestampMs: (start + 1800) * 1000, open: 100, high: 101, low: 99, close: 100 },
+    ],
+    analysisCandles: [{ timestampMs: (start - 4 * HOUR) * 1000, open: 100, high: 101, low: 99, close: 100 }],
+    analysisPeriodSec: 4 * HOUR,
+    candleCount: 1,
+    buyDeltaDays: 14,
+    sellDeltaDays: 7,
+    percent: 100,
+    underlying: 'ETH',
+    analysisType: 'supertrend',
+    nowSec: start + 3600,
+    initialBalanceUsdc: 1000,
+    analysisAt: async () => ({
+      route: {
+        structure: 'long-call',
+        side: 'long',
+        slot: 'call',
+        entry: 80,
+        invalidation: 70,
+        pattern: 'trend',
+      },
+    }),
+  })
+  const closed = walked.ledger.find((row) => row.status === 'closed')
+  assert.ok(closed)
+  assert.equal(closed.reason, 'no-bid')
+  assert.equal(closed.optionPrice, 12)
+  assert.equal(closed.optionFill, 'last-bid')
+  assert.equal(closed.optionFillTs, start)
 })

@@ -9,7 +9,7 @@
 
 import { tradingSubaccount } from './account.js'
 import { walkBacktest } from './backtest.js'
-import { fetchDeriveOptionBook, fetchDerivePerp } from './deriveBook.js'
+import { fetchDeriveOptionBook, fetchDerivePerp, fetchDeriveSettlementPrice } from './deriveBook.js'
 import { perpInitialMargin } from './margin.js'
 import { messageRequested, publishTradeNotes, tradeNotices } from './notify.js'
 import { priceSnapshotChain, realizedVol, valueAtSpot } from './price.js'
@@ -28,6 +28,7 @@ import {
   episodeKey,
   fitPackage,
   hedgeCoinSize,
+  intrinsicValue,
   legIsPriced,
   netPerpOrder,
   num,
@@ -554,9 +555,87 @@ async function decideMarket(input) {
     if (!open) continue
     const rows = rowsFor(open.expiry)
     const leg = quoteOpen(open, rows)
+    const intrinsic = intrinsicValue(open.leg.type, open.strike, spot)
+    if (num(open.expiry) > 0 && Date.now() / 1000 >= num(open.expiry)) {
+      let settlementPrice = null
+      try {
+        settlementPrice = await fetchDeriveSettlementPrice(market, open.expiry)
+      } catch (err) {
+        actions.push({ market, decision: 'nothing', reason: err instanceof Error ? err.message : String(err), slot })
+        continue
+      }
+      if (!(settlementPrice > 0)) {
+        actions.push({ market, decision: 'nothing', reason: 'The settlement price is not published yet.', slot })
+        continue
+      }
+      const settled = intrinsicValue(open.leg.type, open.strike, settlementPrice)
+      actions.push({
+        market,
+        decision: 'close',
+        reason: 'settlement',
+        slot,
+        structure: open.structure,
+        qty: open.qty,
+        instrumentName: open.leg.instrumentName,
+        price: settled,
+        settlementPrice,
+        optionFill: 'settlement',
+      })
+      if (open.hedge && open.hedge.size > 0) budget.collateral += open.hedge.margin || 0
+      budget.collateral += open.premium || 0
+      open.hedge = { ...(open.hedge || {}), size: 0, suspended: true, margin: 0 }
+      entry.open = null
+      entry.consumedEpisode = open.episode
+      continue
+    }
+    if (leg.bid > 0) {
+      open.lastBid = leg.bid
+      open.lastBidTs = nowSec
+      open.awaitingSettlement = false
+    } else if (open.lastBid > 0 && open.lastBid >= intrinsic) {
+      actions.push({
+        market,
+        decision: 'close',
+        reason: 'no-bid',
+        slot,
+        structure: open.structure,
+        qty: open.qty,
+        instrumentName: open.leg.instrumentName,
+        price: open.lastBid,
+        optionFill: 'last-bid',
+        optionFillTs: open.lastBidTs,
+        ...(mode === 'live' ? { payload: optionPayload('sell', open.leg, open.qty, open.lastBid, subaccountId), subaccountId } : {}),
+      })
+      if (open.hedge && open.hedge.size > 0) budget.collateral += open.hedge.margin || 0
+      budget.collateral += open.premium || 0
+      entry.open = null
+      entry.consumedEpisode = open.episode
+      continue
+    } else if (intrinsic > 0) {
+      open.awaitingSettlement = true
+    }
+    if (open.invalidated) continue
     const events = replayPath(open, fresh, (bar) => closeIsFavourable(quoteOpen(open, rows)))
     for (const event of events) {
       if (event.action === 'close') {
+        if (open.awaitingSettlement && !(leg.bid > 0)) {
+          if (event.reason === 'invalidation') {
+            const closing = open.hedge && open.hedge.size > 0 ? open.hedge : null
+            if (closing) budget.collateral += closing.margin || 0
+            open.hedge = { ...(open.hedge || {}), size: 0, suspended: true, margin: 0 }
+            open.invalidated = true
+            actions.push({
+              market,
+              decision: 'close',
+              reason: 'invalidation',
+              slot,
+              instrumentName: `${market}-PERP`,
+              hedge: 'flat',
+              ...(closing ? { amount: closing.size, direction: closing.side === 'short' ? 'buy' : 'sell' } : {}),
+            })
+          }
+          break
+        }
         if (!(leg.bid > 0)) {
           actions.push({ market, decision: 'nothing', reason: 'The option bid is missing.', slot })
           break
@@ -722,6 +801,8 @@ async function decideMarket(input) {
                   reserved: fitted.used,
                   openedAtSec: nowSec,
                   sellDeltaDays,
+                  lastBid: picked.leg.bid > 0 ? picked.leg.bid : null,
+                  lastBidTs: picked.leg.bid > 0 ? nowSec : null,
                   episode: key,
                   hedge,
                   expiryShifted: expiryPick.shifted,
