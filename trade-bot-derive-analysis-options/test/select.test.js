@@ -2,11 +2,16 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { blackScholesMerton, yearFraction } from '@continuumdao/quantlib'
 import { walkBacktest } from '../extension/backtest.js'
+import { packageCoverageFees } from '../extension/price.js'
 import {
   bookEntries,
   calendarExit,
   exitPrice,
+  hedgeAttach,
   hedgeBar,
+  hedgeCoinSize,
+  hedgeFromQty,
+  takerFeePerUnit,
   intrinsicValue,
   entrySlot,
   episodeKey,
@@ -313,6 +318,61 @@ test('a package can be a fraction of an ETH contract', () => {
     currency: 'ETH',
   })
   assert.equal(sized.qty, 1.5)
+})
+
+test('the directional hedge covers option and perpetual taker fees', () => {
+  const long = { action: 'buy', type: 'call', strike: 105, ask: 8, bid: 7, takerFeeRate: 0.001, baseFee: 0, markPriceFeeRateCap: 0 }
+  const short = { action: 'sell', type: 'call', strike: 110, ask: 4, bid: 3, takerFeeRate: 0.001, baseFee: 0, markPriceFeeRateCap: 0 }
+  const perp = { takerFeeRate: 0.0005, baseFee: 0, markPriceFeeRateCap: 0 }
+  const openFees = packageCoverageFees({
+    legs: [long, short],
+    perp,
+    spot: 100,
+    invalidation: 90,
+    nowSec: now,
+    includeOpen: true,
+  })
+  const reopenFees = packageCoverageFees({
+    legs: [long, short],
+    perp,
+    spot: 100,
+    invalidation: 90,
+    nowSec: now,
+    includeOpen: false,
+  })
+  assert.ok(openFees.optionFeePerContract > reopenFees.optionFeePerContract)
+  assert.equal(Number(openFees.perpFeePerCoin.toFixed(6)), 0.095)
+  const attach = hedgeAttach({
+    structure: 'bull-call',
+    side: 'long',
+    legs: [long],
+    spot: 100,
+    invalidation: 90,
+    lossPerContract: 4,
+    currency: 'ETH',
+    ...openFees,
+  })
+  const hedge = hedgeFromQty(attach, 1, 'ETH', 100)
+  const covered = hedge.size * attach.distance - hedge.size * openFees.perpFeePerCoin
+  assert.ok(covered + 1e-8 >= 4 + openFees.optionFeePerContract)
+  const capped = takerFeePerUnit(
+    { takerFeeRate: 0.0003, baseFee: 0.5, markPriceFeeRateCap: 0.125 },
+    1700,
+    1,
+  )
+  assert.equal(capped, 0.625)
+  const blocked = hedgeAttach({
+    structure: 'long-call',
+    side: 'long',
+    legs: [long],
+    spot: 100,
+    invalidation: 99,
+    lossPerContract: 4,
+    currency: 'ETH',
+    perpFeePerCoin: 2,
+  })
+  assert.equal(blocked.reason, 'The perpetual fees are larger than the move to the invalidation.')
+  assert.equal(hedgeCoinSize({ lossPerContract: 4, contracts: 2, distance: 10 }), 0.8)
 })
 
 test('the directional hedge flattens through the long strike and reopens through the entry', () => {

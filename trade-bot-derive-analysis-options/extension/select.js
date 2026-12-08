@@ -621,12 +621,17 @@ function legFrom(chain, expiry, type, strike, action) {
     expiry,
     bid: num(row.bid),
     ask: num(row.ask),
+    mark: num(row.mark),
     modelPrice: num(row.modelPrice),
     side: row.side ?? null,
     delta: num(row.delta),
     iv: num(row.iv),
+    index: num(row.index),
     amountStep: num(row.amountStep),
     minimumAmount: num(row.minimumAmount),
+    takerFeeRate: num(row.takerFeeRate),
+    baseFee: num(row.baseFee),
+    markPriceFeeRateCap: num(row.markPriceFeeRateCap),
   }
 }
 
@@ -1089,6 +1094,55 @@ export function ceilToStep(value, step) {
   return Number((units * step).toFixed(8))
 }
 
+function feeSchedule(row) {
+  const rate = num(row && (row.takerFeeRate ?? row.taker_fee_rate))
+  if (rate == null || rate < 0) return null
+  const base = num(row.baseFee ?? row.base_fee)
+  const cap = num(row.markPriceFeeRateCap ?? row.mark_price_fee_rate_cap)
+  return {
+    takerFeeRate: rate,
+    baseFee: base > 0 ? base : 0,
+    markPriceFeeRateCap: cap > 0 ? cap : 0,
+  }
+}
+
+/** One taker fill. Rate times index, capped by mark times the mark cap, plus the base fee. */
+export function takerFeePerUnit(row, index, mark) {
+  const schedule = feeSchedule(row)
+  if (!schedule) return 0
+  const indexN = num(index)
+  if (!(indexN > 0)) return 0
+  let variable = schedule.takerFeeRate * indexN
+  const markN = num(mark)
+  if (schedule.markPriceFeeRateCap > 0 && markN > 0) {
+    variable = Math.min(variable, markN * schedule.markPriceFeeRateCap)
+  }
+  return variable + schedule.baseFee
+}
+
+/**
+ * Coin size whose profit from the touch to the invalidation covers the package loss and the fees.
+ * With no fees the size is floored to the perpetual step. With fees it is raised to that step,
+ * and the perpetual's own fees are taken out of the distance first.
+ */
+export function hedgeCoinSize({
+  lossPerContract,
+  contracts,
+  distance,
+  optionFeePerContract = 0,
+  perpFeePerCoin = 0,
+}) {
+  const loss = lossPerContract > 0 ? lossPerContract : 0
+  const optionFee = optionFeePerContract > 0 ? optionFeePerContract : 0
+  const perpFee = perpFeePerCoin > 0 ? perpFeePerCoin : 0
+  if ((!(loss > 0) && !(optionFee > 0)) || !(contracts > 0) || !(distance > 0)) return 0
+  const room = distance - perpFee
+  if (!(room > 0)) return 0
+  const raw = ((loss + optionFee) * contracts) / room
+  if (!(optionFee > 0) && !(perpFee > 0)) return floorToStep(raw, PERP_STEP)
+  return ceilToStep(raw, PERP_STEP)
+}
+
 export function isDirectional(structure) {
   return structure === 'long-call' || structure === 'long-put' || structure === 'bull-call' || structure === 'bear-put'
 }
@@ -1148,7 +1202,17 @@ export function analysisDue(candles, periodSec, nowSec, lastOpen) {
  * Directional hedge quote. Iron condors, straddles, and strangles return null.
  * Already through the long strike starts the hedge off. perUnit is margin per contract.
  */
-export function hedgeAttach({ structure, side, legs, spot, invalidation, lossPerContract, currency }) {
+export function hedgeAttach({
+  structure,
+  side,
+  legs,
+  spot,
+  invalidation,
+  lossPerContract,
+  currency,
+  optionFeePerContract = 0,
+  perpFeePerCoin = 0,
+}) {
   if (!isDirectional(structure)) return null
   const hedgeSide = side === 'short' ? 'long' : 'short'
   const strike = directionalLongStrike({ structure, legs })
@@ -1158,19 +1222,55 @@ export function hedgeAttach({ structure, side, legs, spot, invalidation, lossPer
   }
   const stop = num(invalidation)
   const distance = hedgeSide === 'short' ? num(spot) - stop : stop - num(spot)
-  if (!(lossPerContract > 0) || !(distance > 0) || !(num(spot) > 0)) {
+  const optionFee = optionFeePerContract > 0 ? optionFeePerContract : 0
+  const perpFee = perpFeePerCoin > 0 ? perpFeePerCoin : 0
+  const loss = lossPerContract > 0 ? lossPerContract : 0
+  if ((!(loss > 0) && !(optionFee > 0)) || !(distance > 0) || !(num(spot) > 0)) {
     return { side: hedgeSide, size: 0, margin: 0, suspended: false, perUnit: 0 }
   }
-  const perUnit = (lossPerContract / distance) * num(spot) * perpInitialRate(currency)
-  return { side: hedgeSide, size: 0, margin: 0, suspended: false, perUnit, distance, lossPerContract }
+  const room = distance - perpFee
+  if (!(room > 0)) {
+    return {
+      side: hedgeSide,
+      size: 0,
+      margin: 0,
+      suspended: false,
+      perUnit: 0,
+      reason: 'The perpetual fees are larger than the move to the invalidation.',
+    }
+  }
+  const perUnit = ((loss + optionFee) / room) * num(spot) * perpInitialRate(currency)
+  return {
+    side: hedgeSide,
+    size: 0,
+    margin: 0,
+    suspended: false,
+    perUnit,
+    distance,
+    lossPerContract: loss,
+    optionFeePerContract: optionFee,
+    perpFeePerCoin: perpFee,
+  }
 }
 
 export function hedgeFromQty(attach, qty, currency, spot) {
   if (!attach) return null
-  if (!(attach.perUnit > 0) || !(attach.distance > 0) || !(attach.lossPerContract > 0) || !(qty > 0)) {
+  if (attach.reason) {
+    return { side: attach.side, size: 0, margin: 0, suspended: false, perUnit: 0, reason: attach.reason }
+  }
+  const optionFee = attach.optionFeePerContract > 0 ? attach.optionFeePerContract : 0
+  const perpFee = attach.perpFeePerCoin > 0 ? attach.perpFeePerCoin : 0
+  const loss = attach.lossPerContract > 0 ? attach.lossPerContract : 0
+  if ((!(loss > 0) && !(optionFee > 0)) || !(attach.distance > 0) || !(qty > 0)) {
     return { side: attach.side, size: 0, margin: 0, suspended: Boolean(attach.through), perUnit: 0 }
   }
-  const size = floorToStep((attach.lossPerContract * qty) / attach.distance, PERP_STEP)
+  const size = hedgeCoinSize({
+    lossPerContract: loss,
+    contracts: qty,
+    distance: attach.distance,
+    optionFeePerContract: optionFee,
+    perpFeePerCoin: perpFee,
+  })
   if (!(size > 0)) return { side: attach.side, size: 0, margin: 0, suspended: false, perUnit: attach.perUnit }
   const margin = perpInitialMargin(currency, size, spot)
   if (!Number.isFinite(margin)) return { side: attach.side, size: 0, margin: 0, suspended: false, perUnit: 0 }
@@ -1181,7 +1281,9 @@ export function hedgeFromQty(attach, qty, currency, spot) {
     suspended: false,
     perUnit: attach.perUnit,
     distance: attach.distance,
-    lossPerContract: attach.lossPerContract,
+    lossPerContract: loss,
+    optionFeePerContract: optionFee,
+    perpFeePerCoin: perpFee,
     reopenSize: size,
     reopenMargin: margin,
   }

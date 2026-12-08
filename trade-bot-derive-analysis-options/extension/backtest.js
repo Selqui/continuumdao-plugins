@@ -3,7 +3,8 @@
  * Buys pay the stored ask. Sells receive the stored bid.
  */
 
-import { packageLoss, priceSnapshotChain, priceSurfaceChain, venueRows } from './price.js'
+import { packageCoverageFees, packageLoss, packageMove, priceSnapshotChain, priceSurfaceChain, venueRows } from './price.js'
+import { perpInitialMargin } from './margin.js'
 import {
   calendarExit,
   closeIsFavourable,
@@ -12,6 +13,7 @@ import {
   exitPrice,
   hedgeAttach,
   hedgeBar,
+  hedgeCoinSize,
   hedgeFromQty,
   intrinsicValue,
   spreadIsPriced,
@@ -90,8 +92,14 @@ function refreshLegs(legs, rows) {
       ...leg,
       bid: num(quote.bid),
       ask: num(quote.ask),
+      mark: num(quote.mark) ?? leg.mark,
       modelPrice: num(quote.modelPrice),
       side: quote.side ?? null,
+      iv: num(quote.iv) ?? leg.iv,
+      index: num(quote.index) ?? leg.index,
+      takerFeeRate: num(quote.takerFeeRate) ?? leg.takerFeeRate,
+      baseFee: num(quote.baseFee) ?? leg.baseFee,
+      markPriceFeeRateCap: num(quote.markPriceFeeRateCap) ?? leg.markPriceFeeRateCap,
     }
   })
 }
@@ -296,14 +304,15 @@ export async function walkBacktest(input) {
         reserved -= held.hedge.margin
         held.hedge = { ...held.hedge, size: 0, margin: 0, suspended: true }
       } else if (move && move.action === 'reopen' && held.hedge && held.hedge.suspended) {
-        const size = num(held.hedge.reopenSize)
-        const margin = num(held.hedge.reopenMargin)
-        if (!(size > 0)) noteSkip('The hedge size is zero.')
-        else if (!(margin > 0) || margin > cash + 1e-8) noteSkip('Free collateral cannot reopen the perpetual.')
+        const marked = marksFor('entry', held)
+        const legs = marked.error ? held.legs : refreshLegs(held.legs, marked.rows)
+        const reopened = reopenSize(held, legs, snapshot && snapshot.perp, spotNow, ts, input.underlying)
+        if (!(reopened.size > 0)) noteSkip(reopened.reason)
+        else if (!(reopened.margin > 0) || reopened.margin > cash + 1e-8) noteSkip('Free collateral cannot reopen the perpetual.')
         else {
-          cash -= margin
-          reserved += margin
-          held.hedge = { ...held.hedge, size, margin, suspended: false }
+          cash -= reopened.margin
+          reserved += reopened.margin
+          held.hedge = { ...held.hedge, size: reopened.size, margin: reopened.margin, suspended: false }
         }
       }
     }
@@ -378,6 +387,7 @@ export async function walkBacktest(input) {
           const opened = tryOpen({
             route,
             snapshot,
+            perp: snapshot.perp,
             spot,
             nowSec: ts,
             model: input.model,
@@ -508,8 +518,50 @@ function settlementQuotes(legs, spot) {
   return map
 }
 
+function reopenSize(held, legs, perp, spot, nowSec, currency) {
+  const stop = num(held.invalidation)
+  const touch = held.hedge.side === 'short' ? num(perp && perp.bid) || spot : num(perp && perp.ask) || spot
+  const distance = held.hedge.side === 'short' ? touch - stop : stop - touch
+  const move = packageMove(legs, held.invalidation, nowSec)
+  if (move == null) return { size: 0, margin: 0, reason: 'The hedge size is zero.' }
+  const fees = packageCoverageFees({
+    legs,
+    perp,
+    spot,
+    invalidation: held.invalidation,
+    nowSec,
+    includeOpen: false,
+  })
+  const optionFee = fees.optionFeePerContract > 0 ? fees.optionFeePerContract : 0
+  const perpFee = fees.perpFeePerCoin > 0 ? fees.perpFeePerCoin : 0
+  const loss = move > 0 ? move : 0
+  if ((!(loss > 0) && !(optionFee > 0)) || !(distance > 0)) return { size: 0, margin: 0, reason: 'The hedge size is zero.' }
+  if (!(distance > perpFee)) {
+    return { size: 0, margin: 0, reason: 'The perpetual fees are larger than the move to the invalidation.' }
+  }
+  const size = hedgeCoinSize({
+    lossPerContract: loss,
+    contracts: held.qty,
+    distance,
+    optionFeePerContract: optionFee,
+    perpFeePerCoin: perpFee,
+  })
+  if (!(size > 0)) return { size: 0, margin: 0, reason: 'The hedge size is zero.' }
+  const margin = perpInitialMargin(currency, size, spot)
+  if (!Number.isFinite(margin)) return { size: 0, margin: 0, reason: 'The hedge size is zero.' }
+  return { size, margin, reason: 'The hedge size is zero.' }
+}
+
 function sizedLegs(structure, picked, input) {
   const loss = packageLoss(picked.legs, input.route && input.route.invalidation, input.nowSec)
+  const fees = packageCoverageFees({
+    legs: picked.legs,
+    perp: input.perp || (input.snapshot && input.snapshot.perp),
+    spot: input.spot,
+    invalidation: input.route && input.route.invalidation,
+    nowSec: input.nowSec,
+    includeOpen: true,
+  })
   const attach = hedgeAttach({
     structure,
     side: input.route && input.route.side,
@@ -518,7 +570,9 @@ function sizedLegs(structure, picked, input) {
     invalidation: input.route && input.route.invalidation,
     lossPerContract: loss,
     currency: input.underlying,
+    ...fees,
   })
+  if (attach && attach.reason) return { error: attach.reason }
   const sized = sizeContracts({
     structure,
     legs: picked.legs,

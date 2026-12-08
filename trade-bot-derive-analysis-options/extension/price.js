@@ -6,7 +6,7 @@
  */
 
 import { blackScholesMerton, fitMarket, priceSnapshot, readDeriveTicker, yearFraction } from '@continuumdao/quantlib'
-import { num } from './select.js'
+import { num, takerFeePerUnit } from './select.js'
 
 function roundStrike(spot) {
   if (spot >= 1000) return 10
@@ -77,8 +77,13 @@ export function priceSnapshotChain(snapshot, model, expiry) {
         side: row.side,
         delta: (row.venue && row.venue.delta != null) ? row.venue.delta : (row.greeks && row.greeks.delta),
         iv: num(ticker && ticker.iv) ?? num(row.iv),
+        index: num(ticker && ticker.index),
+        mark: num(ticker && ticker.mark),
         amountStep: num(ticker && (ticker.amountStep ?? ticker.amount_step)),
         minimumAmount: num(ticker && (ticker.minimumAmount ?? ticker.minimum_amount)),
+        takerFeeRate: num(ticker && (ticker.takerFeeRate ?? ticker.taker_fee_rate)),
+        baseFee: num(ticker && (ticker.baseFee ?? ticker.base_fee)),
+        markPriceFeeRateCap: num(ticker && (ticker.markPriceFeeRateCap ?? ticker.mark_price_fee_rate_cap)),
         reason: row.reason,
       }
     }),
@@ -179,7 +184,7 @@ export function valueAtSpot({ type, strike, expiry, nowSec, spot, iv }) {
 }
 
 /** Signed package loss from the current bid or ask to the invalidation. Null when a leg cannot be priced. */
-export function packageLoss(legs, invalidation, nowSec) {
+export function packageMove(legs, invalidation, nowSec) {
   const stop = num(invalidation)
   if (!(stop > 0)) return null
   let loss = 0
@@ -196,7 +201,41 @@ export function packageLoss(legs, invalidation, nowSec) {
     if (ref == null || atStop == null) return null
     loss += leg.action === 'buy' ? (ref - atStop) : (atStop - ref)
   }
+  return loss
+}
+
+export function packageLoss(legs, invalidation, nowSec) {
+  const loss = packageMove(legs, invalidation, nowSec)
   return loss > 0 ? loss : null
+}
+
+/**
+ * Fees one hedge has to earn back across every option leg.
+ * An open includes each leg's opening fee. A reopen does not, because those fees are already paid.
+ * Both include each leg's close at the invalidation, and the perpetual open and close.
+ */
+export function packageCoverageFees({ legs, perp, spot, invalidation, nowSec, includeOpen }) {
+  let optionFee = 0
+  for (const leg of legs || []) {
+    const index = num(leg && leg.index) ?? num(spot)
+    const mark = num(leg && leg.mark) ?? (leg && leg.action === 'buy' ? num(leg.ask) : num(leg && leg.bid))
+    if (includeOpen) optionFee += takerFeePerUnit(leg, index, mark)
+    const atStop = valueAtSpot({
+      type: leg && leg.type,
+      strike: leg && leg.strike,
+      expiry: leg && leg.expiry,
+      nowSec,
+      spot: invalidation,
+      iv: leg && leg.iv,
+    })
+    optionFee += takerFeePerUnit(leg, invalidation, atStop)
+  }
+  const perpIndex = num(perp && perp.index) ?? num(spot)
+  const perpMark = num(perp && perp.mark) ?? num(spot)
+  return {
+    optionFeePerContract: optionFee,
+    perpFeePerCoin: takerFeePerUnit(perp, perpIndex, perpMark) + takerFeePerUnit(perp, invalidation, invalidation),
+  }
 }
 
 export function priceSurfaceChain(snapshot, now, expiry, options = {}) {

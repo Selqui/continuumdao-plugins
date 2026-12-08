@@ -13,7 +13,7 @@
 import { tradingSubaccount } from './account.js'
 import { fetchDeriveOptionBook, fetchDerivePerp, fetchDeriveSettlementPrice } from './deriveBook.js'
 import { perpInitialMargin } from './margin.js'
-import { fallbackChain, packageLoss, priceSnapshotChain, priceSurfaceChain, realizedVol, surfaceRequested, venueRows } from './price.js'
+import { fallbackChain, packageCoverageFees, packageMove, priceSnapshotChain, priceSurfaceChain, realizedVol, surfaceRequested, venueRows } from './price.js'
 import { tryOpen, walkBacktest } from './backtest.js'
 import {
   positionStateFile,
@@ -36,6 +36,7 @@ import {
   calendarExit,
   exitPrice,
   hedgeBar,
+  hedgeCoinSize,
   intrinsicValue,
   closeIsFavourable,
   competitionAllows,
@@ -863,7 +864,19 @@ async function decideMarket(input) {
       const bid = quote ? num(quote.bid) : null
       const ask = quote ? num(quote.ask) : null
       const next = quote
-        ? { ...leg, bid, ask, modelPrice: num(quote.modelPrice), side: quote.side, iv: num(quote.iv) ?? num(leg.iv) }
+        ? {
+          ...leg,
+          bid,
+          ask,
+          mark: num(quote.mark) ?? num(leg.mark),
+          modelPrice: num(quote.modelPrice),
+          side: quote.side,
+          iv: num(quote.iv) ?? num(leg.iv),
+          index: num(quote.index) ?? num(leg.index),
+          takerFeeRate: num(quote.takerFeeRate) ?? num(leg.takerFeeRate),
+          baseFee: num(quote.baseFee) ?? num(leg.baseFee),
+          markPriceFeeRateCap: num(quote.markPriceFeeRateCap) ?? num(leg.markPriceFeeRateCap),
+        }
         : { ...leg, bid: null, ask: null, modelPrice: null }
       if (leg.action === 'buy' && bid > 0) next.lastBid = bid
       if (leg.action === 'sell' && ask > 0) next.lastAsk = ask
@@ -900,13 +913,36 @@ async function decideMarket(input) {
     const open = entry.open
     const hedge = open && open.hedge
     if (!hedge || !hedge.suspended) return
-    const loss = packageLoss(open.legs, open.invalidation, nowSec)
+    const move = packageMove(open.legs, open.invalidation, nowSec)
     const stop = num(open.invalidation)
     const touch = hedge.side === 'short' ? (perp && perp.bid) || spot : (perp && perp.ask) || spot
     const distance = hedge.side === 'short' ? touch - stop : stop - touch
-    const size = loss > 0 && distance > 0 ? Math.floor(((loss * open.qty) / distance) / 0.001) * 0.001 : 0
+    const fees = move == null ? { optionFeePerContract: 0, perpFeePerCoin: 0 } : packageCoverageFees({
+      legs: open.legs,
+      perp,
+      spot,
+      invalidation: open.invalidation,
+      nowSec,
+      includeOpen: false,
+    })
+    const optionFee = fees.optionFeePerContract > 0 ? fees.optionFeePerContract : 0
+    const perpFee = fees.perpFeePerCoin > 0 ? fees.perpFeePerCoin : 0
+    const loss = move > 0 ? move : 0
+    let size = 0
+    let blocked = null
+    if (move != null && (loss > 0 || optionFee > 0) && distance > 0 && !(distance > perpFee)) {
+      blocked = 'The perpetual fees are larger than the move to the invalidation.'
+    } else if (move != null) {
+      size = hedgeCoinSize({
+        lossPerContract: loss,
+        contracts: open.qty,
+        distance,
+        optionFeePerContract: optionFee,
+        perpFeePerCoin: perpFee,
+      })
+    }
     if (!(size > 0)) {
-      actions.push({ market, decision: 'nothing', reason: 'The hedge size is zero.', structure: 'perpetual' })
+      actions.push({ market, decision: 'nothing', reason: blocked || 'The hedge size is zero.', structure: 'perpetual' })
       return
     }
     const margin = perpInitialMargin(market, size, spot)
@@ -1164,6 +1200,7 @@ async function decideMarket(input) {
   let opened = tryOpen({
     route,
     snapshot: chain.snapshot,
+    perp,
     pricedRows: chain.pricedRows,
     priceSource: chain.priceSource,
     spot,
@@ -1185,6 +1222,7 @@ async function decideMarket(input) {
       opened = tryOpen({
         route,
         snapshot: { ts: nowSec, tickers: fallback.rows },
+        perp,
         pricedRows: fallback.rows,
         priceSource: 'black-scholes-fallback',
         spot,
