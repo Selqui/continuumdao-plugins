@@ -103,6 +103,18 @@ function ymdOf(instrument) {
   return null
 }
 
+function feeFields(row) {
+  const rate = num(row?.taker_fee_rate ?? row?.takerFeeRate)
+  if (rate == null || rate < 0) return {}
+  const base = num(row?.base_fee ?? row?.baseFee)
+  const cap = num(row?.mark_price_fee_rate_cap ?? row?.markPriceFeeRateCap)
+  return {
+    takerFeeRate: rate,
+    baseFee: base > 0 ? base : 0,
+    markPriceFeeRateCap: cap > 0 ? cap : 0,
+  }
+}
+
 /** amount_step and minimum_amount from public/get_all_instruments, keyed by instrument name. */
 export function instrumentAmounts(rows) {
   const amounts = new Map()
@@ -112,7 +124,7 @@ export function instrumentAmounts(rows) {
     const step = num(row?.amount_step ?? row?.amountStep)
     const min = num(row?.minimum_amount ?? row?.minimumAmount)
     if (!name || !(step > 0) || !(min > 0)) continue
-    amounts.set(name, { amountStep: step, minimumAmount: min })
+    amounts.set(name, { amountStep: step, minimumAmount: min, ...feeFields(row) })
   }
   return amounts
 }
@@ -179,13 +191,16 @@ export async function fetchDerivePerp(underlying) {
   const currency = String(underlying || '').trim().toUpperCase()
   if (!currency) throw new Error('A Derive underlying is required.')
   const instrumentName = `${currency}-PERP`
-  const result = await rpc('public/get_ticker', { instrument_name: instrumentName })
+  const [result, instrument] = await Promise.all([
+    rpc('public/get_ticker', { instrument_name: instrumentName }),
+    rpc('public/get_instrument', { instrument_name: instrumentName }).catch(() => null),
+  ])
   const row = mapDeriveTicker(instrumentName, result)
   const read = readDeriveTicker(row, Date.now() / 1000)
   const bid = num(read.bid)
   const ask = num(read.ask)
   if (!(bid > 0) || !(ask > 0)) throw new Error(`Derive returned no ${instrumentName} quote.`)
-  return { instrumentName, bid, ask, mark: num(read.mark), index: num(read.index) }
+  return { instrumentName, bid, ask, mark: num(read.mark), index: num(read.index), ...feeFields(instrument) }
 }
 
 function num(value) {

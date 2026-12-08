@@ -293,8 +293,12 @@ export function selectLongLeg(route, chain) {
       side: row.side ?? null,
       delta: num(row.delta),
       iv: num(row.iv),
+      index: num(row.index),
       amountStep: num(row.amountStep),
       minimumAmount: num(row.minimumAmount),
+      takerFeeRate: num(row.takerFeeRate),
+      baseFee: num(row.baseFee),
+      markPriceFeeRateCap: num(row.markPriceFeeRateCap),
     },
   }
 }
@@ -331,10 +335,77 @@ export function ceilToStep(value, step = PERP_STEP) {
   return Number((units * step).toFixed(8))
 }
 
-/** Coin size whose profit from the touch to the invalidation covers the option loss. */
-export function hedgeCoinSize({ lossPerContract, contracts, distance }) {
-  if (!(lossPerContract > 0) || !(contracts > 0) || !(distance > 0)) return 0
-  return floorToStep((lossPerContract * contracts) / distance)
+function feeSchedule(row) {
+  const rate = num(row && (row.takerFeeRate ?? row.taker_fee_rate))
+  if (rate == null || rate < 0) return null
+  const base = num(row.baseFee ?? row.base_fee)
+  const cap = num(row.markPriceFeeRateCap ?? row.mark_price_fee_rate_cap)
+  return {
+    takerFeeRate: rate,
+    baseFee: base > 0 ? base : 0,
+    markPriceFeeRateCap: cap > 0 ? cap : 0,
+  }
+}
+
+/** One taker fill. Rate times index, capped by mark times the mark cap, plus the base fee. */
+export function takerFeePerUnit(row, index, mark) {
+  const schedule = feeSchedule(row)
+  if (!schedule) return 0
+  const indexN = num(index)
+  if (!(indexN > 0)) return 0
+  let variable = schedule.takerFeeRate * indexN
+  const markN = num(mark)
+  if (schedule.markPriceFeeRateCap > 0 && markN > 0) {
+    variable = Math.min(variable, markN * schedule.markPriceFeeRateCap)
+  }
+  return variable + schedule.baseFee
+}
+
+/**
+ * Fees one hedge has to earn back.
+ * An open includes the option buy. A reopen does not, because that premium fee is already paid.
+ * Both include the option sale and the perpetual open and close, priced at the invalidation.
+ */
+export function coverageFees({
+  option,
+  perp,
+  index,
+  mark,
+  invalidation,
+  valueAtInvalidation,
+  perpIndex,
+  perpMark,
+  includeBuy,
+}) {
+  const buy = includeBuy ? takerFeePerUnit(option, index, mark) : 0
+  const sell = takerFeePerUnit(option, invalidation, valueAtInvalidation)
+  return {
+    optionFeePerContract: buy + sell,
+    perpFeePerCoin: takerFeePerUnit(perp, perpIndex, perpMark) + takerFeePerUnit(perp, invalidation, invalidation),
+  }
+}
+
+/**
+ * Coin size whose profit from the touch to the invalidation covers the option loss and the fees.
+ * With no fees the size is floored to the perpetual step. With fees it is raised to that step,
+ * and the perpetual's own fees are taken out of the distance first.
+ */
+export function hedgeCoinSize({
+  lossPerContract,
+  contracts,
+  distance,
+  optionFeePerContract = 0,
+  perpFeePerCoin = 0,
+}) {
+  const loss = lossPerContract > 0 ? lossPerContract : 0
+  const optionFee = optionFeePerContract > 0 ? optionFeePerContract : 0
+  const perpFee = perpFeePerCoin > 0 ? perpFeePerCoin : 0
+  if ((!(loss > 0) && !(optionFee > 0)) || !(contracts > 0) || !(distance > 0)) return 0
+  const room = distance - perpFee
+  if (!(room > 0)) return 0
+  const raw = ((loss + optionFee) * contracts) / room
+  if (!(optionFee > 0) && !(perpFee > 0)) return floorToStep(raw)
+  return ceilToStep(raw)
 }
 
 /**
@@ -342,20 +413,37 @@ export function hedgeCoinSize({ lossPerContract, contracts, distance }) {
  * is required, fits in the budget. A listed amountStep and minimumAmount win.
  * Without them, BTC and ETH use their known venue minimums.
  */
-export function fitPackage({ currency, ask, lossPerContract, distance, spot, budget, hedgeRequired, amountStep, minimumAmount }) {
+export function fitPackage({
+  currency,
+  ask,
+  lossPerContract,
+  distance,
+  spot,
+  budget,
+  hedgeRequired,
+  amountStep,
+  minimumAmount,
+  optionFeePerContract = 0,
+  perpFeePerCoin = 0,
+}) {
   if (!(budget > 0)) return { qty: 0, reason: 'No collateral is available.' }
   if (!(ask > 0)) return { qty: 0, reason: 'The option has no ask.' }
   if (hedgeRequired && !(distance > 0)) return { qty: 0, reason: 'The perpetual quote is already through the invalidation.' }
-  if (hedgeRequired && !(lossPerContract > 0)) return { qty: 0, reason: 'The hedge size is zero.' }
+  const optionFee = optionFeePerContract > 0 ? optionFeePerContract : 0
+  const perpFee = perpFeePerCoin > 0 ? perpFeePerCoin : 0
+  const room = distance - perpFee
+  if (hedgeRequired && !(lossPerContract > 0) && !(optionFee > 0)) return { qty: 0, reason: 'The hedge size is zero.' }
+  if (hedgeRequired && !(room > 0)) return { qty: 0, reason: 'The perpetual fees are larger than the move to the invalidation.' }
   const listed = optionAmount(currency)
   const step = amountStep > 0 ? amountStep : listed.step
   const min = minimumAmount > 0 ? minimumAmount : listed.min
-  const hedgePer = hedgeRequired ? (lossPerContract / distance) * spot * perpInitialRate(currency) : 0
+  const cashPer = (lossPerContract > 0 ? lossPerContract : 0) + optionFee
+  const hedgePer = hedgeRequired ? (cashPer / room) * spot * perpInitialRate(currency) : 0
   const per = ask + hedgePer
   if (!(per > 0)) return { qty: 0, reason: 'Collateral cannot cover the option and the perpetual.' }
   let minQty = min
   if (hedgeRequired) {
-    const hedgeQty = ceilToStep((PERP_STEP * distance) / lossPerContract, step)
+    const hedgeQty = ceilToStep((PERP_STEP * room) / cashPer, step)
     if (hedgeQty > minQty) minQty = hedgeQty
   }
   let qty = floorToStep(budget / per, step)
@@ -364,7 +452,9 @@ export function fitPackage({ currency, ask, lossPerContract, distance, spot, bud
   function quote(amount) {
     if (!(amount > 0)) return null
     const premium = amount * ask
-    const hedgeSize = hedgeRequired ? hedgeCoinSize({ lossPerContract, contracts: amount, distance }) : 0
+    const hedgeSize = hedgeRequired
+      ? hedgeCoinSize({ lossPerContract, contracts: amount, distance, optionFeePerContract: optionFee, perpFeePerCoin: perpFee })
+      : 0
     if (hedgeRequired && !(hedgeSize > 0)) return null
     const margin = hedgeSize > 0 ? perpInitialMargin(currency, hedgeSize, spot) : 0
     if (!Number.isFinite(margin)) return { error: 'The perpetual margin could not be priced.' }

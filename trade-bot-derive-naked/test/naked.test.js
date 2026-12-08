@@ -9,8 +9,10 @@ import {
   analysisDue,
   barDecision,
   clampBacktest,
+  coverageFees,
   fitPackage,
   hedgeCoinSize,
+  takerFeePerUnit,
   accountBook,
   netPerpOrder,
   reconcileOpen,
@@ -38,6 +40,57 @@ test('hedge size covers the option loss down to the invalidation', () => {
   const size = hedgeCoinSize({ lossPerContract: 4, contracts: 2, distance: 10 })
   assert.equal(size, 0.8)
   assert.equal(hedgeCoinSize({ lossPerContract: 0.0001, contracts: 1, distance: 10 }), 0)
+})
+
+test('hedge size also covers the option and perpetual taker fees', () => {
+  const option = { takerFeeRate: 0.001, baseFee: 0, markPriceFeeRateCap: 0 }
+  const perp = { takerFeeRate: 0.0005, baseFee: 0, markPriceFeeRateCap: 0 }
+  const openFees = coverageFees({
+    option,
+    perp,
+    index: 100,
+    mark: 10,
+    invalidation: 90,
+    valueAtInvalidation: 1,
+    perpIndex: 100,
+    perpMark: 100,
+    includeBuy: true,
+  })
+  assert.equal(openFees.optionFeePerContract, 0.19)
+  assert.equal(Number(openFees.perpFeePerCoin.toFixed(6)), 0.095)
+  const size = hedgeCoinSize({ lossPerContract: 4, contracts: 2, distance: 10, ...openFees })
+  const covered = size * 10 - size * openFees.perpFeePerCoin
+  assert.ok(covered + 1e-8 >= (4 + openFees.optionFeePerContract) * 2)
+  const reopenFees = coverageFees({
+    option,
+    perp,
+    index: 100,
+    mark: 10,
+    invalidation: 90,
+    valueAtInvalidation: 1,
+    perpIndex: 100,
+    perpMark: 100,
+    includeBuy: false,
+  })
+  assert.equal(reopenFees.optionFeePerContract, 0.09)
+  const capped = takerFeePerUnit(
+    { takerFeeRate: 0.0003, baseFee: 0.5, markPriceFeeRateCap: 0.125 },
+    1700,
+    1,
+  )
+  assert.equal(capped, 0.625)
+  const blocked = fitPackage({
+    currency: 'ETH',
+    ask: 8,
+    lossPerContract: 8,
+    distance: 1,
+    spot: 2000,
+    budget: 500,
+    hedgeRequired: true,
+    perpFeePerCoin: 2,
+  })
+  assert.equal(blocked.qty, 0)
+  assert.equal(blocked.reason, 'The perpetual fees are larger than the move to the invalidation.')
 })
 
 test('percent budget refuses a package whose premium plus perp margin does not fit', () => {

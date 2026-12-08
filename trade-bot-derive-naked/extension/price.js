@@ -26,11 +26,19 @@ export function realizedVol(closes, periodsPerYear) {
 export function priceSnapshotChain(snapshot, model, expiry) {
   const tickers = (snapshot.tickers || []).filter((row) => num(row.expiry) === expiry)
   const amounts = new Map()
+  const carried = new Map()
   for (const row of tickers) {
     const name = String(row.instrumentName || '').trim().toUpperCase()
-    if (name && num(row.amountStep) > 0 && num(row.minimumAmount) > 0) {
+    if (!name) continue
+    if (num(row.amountStep) > 0 && num(row.minimumAmount) > 0) {
       amounts.set(name, { amountStep: num(row.amountStep), minimumAmount: num(row.minimumAmount) })
     }
+    carried.set(name, {
+      index: num(row.index),
+      takerFeeRate: num(row.takerFeeRate),
+      baseFee: num(row.baseFee),
+      markPriceFeeRateCap: num(row.markPriceFeeRateCap),
+    })
   }
   const priced = priceSnapshot({ ...snapshot, tickers }, { model })
   const refused = model === 'heston' && priced.rows.length > 0 && priced.rows.every((row) => row.modelPrice == null)
@@ -38,7 +46,9 @@ export function priceSnapshotChain(snapshot, model, expiry) {
   return {
     source: 'snapshot',
     rows: priced.rows.map((row) => {
-      const amount = amounts.get(String(row.instrumentName || '').trim().toUpperCase())
+      const name = String(row.instrumentName || '').trim().toUpperCase()
+      const amount = amounts.get(name)
+      const extra = carried.get(name) || {}
       return {
         instrumentName: row.instrumentName,
         type: row.type,
@@ -53,6 +63,7 @@ export function priceSnapshotChain(snapshot, model, expiry) {
         iv: row.iv,
         reason: row.reason,
         ...(amount || {}),
+        ...extra,
       }
     }),
   }

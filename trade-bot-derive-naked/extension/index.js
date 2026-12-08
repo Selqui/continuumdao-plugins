@@ -26,6 +26,7 @@ import {
   competitionAllows,
   deltaAllowed,
   episodeKey,
+  coverageFees,
   fitPackage,
   hedgeCoinSize,
   intrinsicValue,
@@ -280,20 +281,11 @@ function quoteOpen(open, rows) {
     mark: num(row.mark),
     modelPrice: num(row.modelPrice),
     iv: num(row.iv) ?? open.leg.iv,
+    index: num(row.index) ?? open.leg.index,
+    takerFeeRate: num(row.takerFeeRate) ?? open.leg.takerFeeRate,
+    baseFee: num(row.baseFee) ?? open.leg.baseFee,
+    markPriceFeeRateCap: num(row.markPriceFeeRateCap) ?? open.leg.markPriceFeeRateCap,
   }
-}
-
-function lossAt(open, leg, reference, invalidation, nowSec) {
-  const atStop = valueAtSpot({
-    type: open.leg.type,
-    strike: open.strike,
-    expiry: open.expiry,
-    nowSec,
-    spot: invalidation,
-    iv: leg.iv,
-  })
-  if (reference == null || atStop == null) return null
-  return Math.max(0, reference - atStop)
 }
 
 export default async function plugin(pi) {
@@ -711,11 +703,30 @@ async function decideMarket(input) {
           open.reserved = Math.max(0, (open.reserved || 0) - (open.hedge.margin || 0))
         }
         const reference = num(leg.mark) ?? num(leg.bid)
-        const lossPer = lossAt(open, leg, reference, open.invalidation, nowSec)
+        const atStop = valueAtSpot({
+          type: open.leg.type,
+          strike: open.strike,
+          expiry: open.expiry,
+          nowSec,
+          spot: open.invalidation,
+          iv: leg.iv,
+        })
+        const lossPer = reference == null || atStop == null ? null : Math.max(0, reference - atStop)
         const hedgeSide = open.side === 'long' ? 'short' : 'long'
         const fill = touch(hedgeSide)
         const distance = fill ? (hedgeSide === 'short' ? fill.price - open.invalidation : open.invalidation - fill.price) : 0
-        const size = lossPer == null ? 0 : hedgeCoinSize({ lossPerContract: lossPer, contracts: open.qty, distance })
+        const fees = coverageFees({
+          option: leg,
+          perp,
+          index: num(leg.index) ?? spot,
+          mark: reference,
+          invalidation: open.invalidation,
+          valueAtInvalidation: atStop,
+          perpIndex: num(perp && perp.index) ?? spot,
+          perpMark: num(perp && perp.mark) ?? (fill && fill.price),
+          includeBuy: false,
+        })
+        const size = lossPer == null ? 0 : hedgeCoinSize({ lossPerContract: lossPer, contracts: open.qty, distance, ...fees })
         const margin = size > 0 && spot > 0 ? perpInitialMargin(market, size, spot) : Infinity
         if (!(size > 0) || !(margin <= budget.collateral)) {
           actions.push({
@@ -808,6 +819,17 @@ async function decideMarket(input) {
               const hedgeSide = route.side === 'long' ? 'short' : 'long'
               const fill = through ? null : touch(hedgeSide)
               const distance = !fill ? 0 : (hedgeSide === 'short' ? fill.price - route.invalidation : route.invalidation - fill.price)
+              const fees = coverageFees({
+                option: picked.leg,
+                perp,
+                index: num(picked.leg.index) ?? spot,
+                mark: num(picked.leg.mark) ?? picked.leg.ask,
+                invalidation: route.invalidation,
+                valueAtInvalidation: atStop,
+                perpIndex: num(perp && perp.index) ?? spot,
+                perpMark: num(perp && perp.mark) ?? (fill && fill.price),
+                includeBuy: true,
+              })
               const fitted = fitPackage({
                 currency: market,
                 ask: picked.leg.ask,
@@ -818,6 +840,7 @@ async function decideMarket(input) {
                 hedgeRequired: !through,
                 amountStep: picked.leg.amountStep,
                 minimumAmount: picked.leg.minimumAmount,
+                ...fees,
               })
               if (!(fitted.qty > 0)) {
                 actions.push({ market, decision: 'nothing', reason: fitted.reason })

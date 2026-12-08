@@ -14,6 +14,7 @@ import {
   closeIsFavourable,
   deltaAllowed,
   episodeKey,
+  coverageFees,
   fitPackage,
   hedgeCoinSize,
   intrinsicValue,
@@ -72,6 +73,10 @@ function quoteLeg(leg, rows) {
     iv: num(row.iv) ?? leg.iv,
     side: row.side ?? leg.side,
     delta: num(row.delta) ?? leg.delta,
+    index: num(row.index) ?? leg.index,
+    takerFeeRate: num(row.takerFeeRate) ?? leg.takerFeeRate,
+    baseFee: num(row.baseFee) ?? leg.baseFee,
+    markPriceFeeRateCap: num(row.markPriceFeeRateCap) ?? leg.markPriceFeeRateCap,
   }
 }
 
@@ -228,7 +233,19 @@ export async function walkBacktest(input) {
       return
     }
     const distance = hedgeSide === 'short' ? touch.price - held.invalidation : held.invalidation - touch.price
-    const size = hedgeCoinSize({ lossPerContract: lossPer, contracts: held.qty, distance })
+    const perp = snapshot && snapshot.perp
+    const fees = coverageFees({
+      option: leg,
+      perp,
+      index: num(leg.index) ?? spot,
+      mark: reference,
+      invalidation: held.invalidation,
+      valueAtInvalidation: atStop,
+      perpIndex: num(perp && perp.index) ?? spot,
+      perpMark: num(perp && perp.mark) ?? touch.price,
+      includeBuy: false,
+    })
+    const size = hedgeCoinSize({ lossPerContract: lossPer, contracts: held.qty, distance, ...fees })
     const margin = size > 0 ? perpInitialMargin(input.underlying, size, spot) : Infinity
     if (!(size > 0) || !(margin <= cash)) {
       note(size > 0 ? 'Free collateral cannot reopen the perpetual.' : 'The hedge size is zero.')
@@ -381,6 +398,18 @@ export async function walkBacktest(input) {
     const hedgeSide = route.side === 'long' ? 'short' : 'long'
     const touch = through ? null : perpTouch(snapshot, spot, hedgeSide)
     const distance = !touch ? 0 : (hedgeSide === 'short' ? touch.price - route.invalidation : route.invalidation - touch.price)
+    const perp = snapshot && snapshot.perp
+    const fees = coverageFees({
+      option: picked.leg,
+      perp,
+      index: num(picked.leg.index) ?? spot,
+      mark: num(picked.leg.mark) ?? picked.leg.ask,
+      invalidation: route.invalidation,
+      valueAtInvalidation: atStop,
+      perpIndex: num(perp && perp.index) ?? spot,
+      perpMark: num(perp && perp.mark) ?? (touch && touch.price),
+      includeBuy: true,
+    })
     const fitted = fitPackage({
       currency: input.underlying,
       ask: picked.leg.ask,
@@ -391,6 +420,7 @@ export async function walkBacktest(input) {
       hedgeRequired: !through,
       amountStep: picked.leg.amountStep,
       minimumAmount: picked.leg.minimumAmount,
+      ...fees,
     })
     if (!(fitted.qty > 0)) {
       note(fitted.reason || 'Collateral cannot cover the option and the perpetual.')
