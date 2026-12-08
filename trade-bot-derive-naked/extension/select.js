@@ -567,6 +567,23 @@ export function accountBook(positions, orders) {
   return { held, working }
 }
 
+/**
+ * A stored option against the live account.
+ * held means the long is on the account. working means a buy is still open.
+ * missing means neither, so the pattern was not processed.
+ * unread means the account was not loaded and the book must be left alone.
+ */
+export function reconcileOpen(open, book) {
+  if (!open) return { status: 'flat' }
+  if (!book || !book.held || !book.working) return { status: 'unread' }
+  const name = String(open.leg && open.leg.instrumentName || '').trim().toUpperCase()
+  if (!name) return { status: 'missing' }
+  const held = book.held.get(name) || 0
+  if (held > 0) return { status: 'held', qty: held }
+  if (book.working.has(`${name}|buy`)) return { status: 'working' }
+  return { status: 'missing' }
+}
+
 export function perpPosition(book, currency) {
   if (!book || !book.held) return 0
   return book.held.get(`${String(currency || '').trim().toUpperCase()}-PERP`) || 0

@@ -11,7 +11,9 @@ import {
   clampBacktest,
   fitPackage,
   hedgeCoinSize,
+  accountBook,
   netPerpOrder,
+  reconcileOpen,
   routeStructure,
 } from '../extension/select.js'
 
@@ -153,6 +155,32 @@ test('a call hedge and a put hedge net to one perpetual', () => {
   assert.equal(order.direction, 'sell')
   assert.equal(order.amount, 0.7)
   assert.equal(order.instrumentName, 'ETH-PERP')
+})
+
+test('a stored option that is not on the account is not a processed pattern', () => {
+  const open = {
+    leg: { instrumentName: 'ETH-20261212-1450-P' },
+    qty: 1.58,
+    episode: 'chart_patterns|Bearish Pennant|short',
+  }
+  assert.equal(reconcileOpen(open, accountBook([], [])).status, 'missing')
+  const held = reconcileOpen(open, accountBook([{ instrumentName: 'ETH-20261212-1450-P', amount: '1.5' }], []))
+  assert.equal(held.status, 'held')
+  assert.equal(held.qty, 1.5)
+  assert.equal(reconcileOpen(open, accountBook([], [{ instrumentName: 'ETH-20261212-1450-P', direction: 'buy' }])).status, 'working')
+  assert.equal(reconcileOpen(open, null).status, 'unread')
+})
+
+test('clearing a missing option is a change note', () => {
+  const text = changeMessage([{
+    market: 'ETH',
+    actions: [{
+      decision: 'nothing',
+      reason: 'The option is not on the account.',
+      instrumentName: 'ETH-20261212-1450-P',
+    }],
+  }])
+  assert.match(text, /ETH-20261212-1450-P is not on the account/)
 })
 
 test('a channel without a side is skipped', () => {

@@ -40,12 +40,17 @@ function subaccountLabel(subaccountId) {
 export function isShownChange(action) {
   if (!action) return false
   if (action.decision === 'open' || action.decision === 'close') return true
+  if (action.reason === 'The option is not on the account.') return true
   return action.reason === 'The open option stays. The entry and invalidation move to the new idea.'
 }
 
 export function changeLine(market, action) {
   if (action.reason === 'The open option stays. The entry and invalidation move to the new idea.') {
     return `${market || 'Market'} entry and invalidation moved`
+  }
+  if (action.reason === 'The option is not on the account.') {
+    const name = action.instrumentName || market || 'Market'
+    return `${name} is not on the account. The book entry was cleared.`
   }
   const verb = action.decision === 'open' ? 'Open' : 'Close'
   const name = action.instrumentName || [market, action.structure || action.slot].filter(Boolean).join(' ')

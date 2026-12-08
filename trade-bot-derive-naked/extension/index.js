@@ -31,6 +31,7 @@ import {
   intrinsicValue,
   legIsPriced,
   netPerpOrder,
+  reconcileOpen,
   num,
   parseModel,
   parseUnderlyings,
@@ -549,7 +550,38 @@ async function decideMarket(input) {
     return price > 0 ? { price, synthetic: false } : null
   }
 
+  const waiting = new Set()
+  if (mode === 'live' && liveBook) {
+    for (const slot of ['call', 'put']) {
+      const entry = book[slot]
+      const open = entry && entry.open
+      if (!open) continue
+      const seen = reconcileOpen(open, liveBook)
+      if (seen.status === 'unread') continue
+      if (seen.status === 'held') {
+        entry.open.qty = seen.qty
+        if (open.episode) entry.consumedEpisode = open.episode
+        continue
+      }
+      if (seen.status === 'working') {
+        waiting.add(slot)
+        continue
+      }
+      const instrumentName = open.leg && open.leg.instrumentName
+      entry.open = null
+      entry.consumedEpisode = null
+      actions.push({
+        market,
+        decision: 'nothing',
+        reason: 'The option is not on the account.',
+        slot,
+        instrumentName,
+      })
+    }
+  }
+
   for (const slot of ['call', 'put']) {
+    if (waiting.has(slot)) continue
     const entry = book[slot]
     const open = entry && entry.open
     if (!open) continue
@@ -809,7 +841,7 @@ async function decideMarket(input) {
                   hedge,
                   expiryShifted: expiryPick.shifted,
                 }
-                entry.consumedEpisode = key
+                if (mode !== 'live') entry.consumedEpisode = key
                 budget.collateral = Math.max(0, budget.collateral - fitted.used)
                 actions.push({
                   market,
@@ -861,7 +893,9 @@ async function decideMarket(input) {
   }
 
   const liveSigned = liveBook ? (liveBook.held.get(`${market}-PERP`) || 0) : signedFromBook(book)
-  const net = netPerpOrder(market, book.call.open, book.put.open, liveSigned)
+  const callOpen = waiting.has('call') ? null : book.call.open
+  const putOpen = waiting.has('put') ? null : book.put.open
+  const net = netPerpOrder(market, callOpen, putOpen, liveSigned)
   if (net && mode === 'live') {
     const limit = net.direction === 'sell' ? (perp && perp.bid) : (perp && perp.ask)
     if (limit > 0) {
