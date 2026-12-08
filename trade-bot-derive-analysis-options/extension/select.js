@@ -1,8 +1,10 @@
 /*
  * Pure spread selection for trade-bot-derive-analysis-options.
- * Strike choice, richness, collateral, and the exit calendar live here.
+ * Strike choice, richness, collateral, the exit calendar, and the directional hedge live here.
  * This file does not read the network or the options database.
  */
+
+import { perpInitialMargin, perpInitialRate } from './margin.js'
 
 export const PAPER_COLLATERAL = 1000
 export const DAY_SECONDS = 86400
@@ -17,6 +19,16 @@ export const RWA_UNDERLYINGS = Object.freeze([
   'GOLD',
   'XAU',
 ])
+
+export const ANALYSIS_PERIODS = Object.freeze(['1h', '4h', '1d', '1w'])
+export const MANAGE_SECONDS = 1800
+export const PERP_STEP = 0.001
+
+export const OPTION_AMOUNT = Object.freeze({
+  BTC: { step: 0.00001, min: 0.01 },
+  ETH: { step: 0.01, min: 0.1 },
+})
+const DEFAULT_OPTION_AMOUNT = { step: 1, min: 1 }
 
 export const ANALYSIS_TYPES = Object.freeze([
   'trend_structure',
@@ -612,6 +624,9 @@ function legFrom(chain, expiry, type, strike, action) {
     modelPrice: num(row.modelPrice),
     side: row.side ?? null,
     delta: num(row.delta),
+    iv: num(row.iv),
+    amountStep: num(row.amountStep),
+    minimumAmount: num(row.minimumAmount),
   }
 }
 
@@ -934,14 +949,29 @@ export function unitEconomics(structure, legs) {
   return { risk: debit, netPremium: -debit }
 }
 
-export function sizeContracts({ structure, legs, percent, collateral }) {
+export function sizeContracts({ structure, legs, percent, collateral, currency, hedgePerUnit }) {
   const budget = Number(collateral) * (Number(percent) / 100)
   if (!(budget > 0)) return { qty: 0, reason: 'No collateral is available.' }
   const unit = unitEconomics(structure, legs)
   if (!(unit.risk > 0)) return { qty: 0, reason: 'The spread has no price.' }
-  const qty = Math.floor(budget / unit.risk)
-  if (qty < 1) return { qty: 0, reason: 'Collateral cannot buy one contract.' }
-  return { qty, risk: unit.risk, netPremium: unit.netPremium }
+  const { step, min } = packageAmount(legs, currency)
+  const extra = num(hedgePerUnit) > 0 ? num(hedgePerUnit) : 0
+  const per = unit.risk + extra
+  let qty = floorToStep(budget / per, step)
+  if (qty + 1e-12 < min) {
+    const raised = ceilToStep(min, step)
+    if (!(raised > 0) || raised * per > budget + 1e-8) {
+      return { qty: 0, reason: 'Collateral cannot buy one contract.', risk: unit.risk, netPremium: unit.netPremium }
+    }
+    qty = raised
+  }
+  let best = qty
+  for (let i = 0; i < 100000; i += 1) {
+    const next = Number((best + step).toFixed(8))
+    if (next * per > budget + 1e-8) break
+    best = next
+  }
+  return { qty: best, risk: unit.risk, netPremium: unit.netPremium, hedgePerUnit: extra }
 }
 
 export function snapshotSpan(snapshots) {
@@ -1003,7 +1033,8 @@ export function underlyingExit(position, bar) {
   if (!position || (position.side !== 'long' && position.side !== 'short')) return null
   const open = bar && (bar.open != null ? bar.open : bar.close)
   if (!(open > 0)) return null
-  const goal = position.optionTarget != null ? position.optionTarget : position.target
+  const single = position.structure === 'long-call' || position.structure === 'long-put'
+  const goal = single ? null : (position.optionTarget != null ? position.optionTarget : position.target)
   const hits = []
   if (position.side === 'long') {
     if (position.invalidation != null && bar.low != null && bar.low <= position.invalidation) hits.push(['invalidation', position.invalidation])
@@ -1019,16 +1050,167 @@ export function underlyingExit(position, bar) {
 
 /**
  * Calendar exit. The sell day closes only at a favourable quote.
- * The next UTC day closes at the market.
  */
 export function calendarExit(position, nowSec, favourable) {
   const opened = utcDayStart(position.openedAtSec)
   const sellDay = opened + position.sellDeltaDays * DAY_SECONDS
-  const forceDay = sellDay + DAY_SECONDS
   const today = utcDayStart(nowSec)
-  if (today >= forceDay) return 'force-exit'
   if (today >= sellDay && favourable) return 'sell-delta'
   return null
+}
+
+export function optionAmount(currency) {
+  const name = String(currency || '').trim().toUpperCase()
+  return OPTION_AMOUNT[name] || DEFAULT_OPTION_AMOUNT
+}
+
+export function packageAmount(legs, currency) {
+  const listed = optionAmount(currency)
+  let step = listed.step
+  let min = listed.min
+  for (const leg of legs || []) {
+    const legStep = num(leg.amountStep)
+    const legMin = num(leg.minimumAmount)
+    if (legStep > 0 && legStep > step) step = legStep
+    if (legMin > 0 && legMin > min) min = legMin
+  }
+  return { step, min }
+}
+
+export function floorToStep(value, step) {
+  if (!(value > 0) || !(step > 0)) return 0
+  const units = Math.floor((value / step) + 1e-9)
+  return Number((units * step).toFixed(8))
+}
+
+export function ceilToStep(value, step) {
+  if (!(value > 0) || !(step > 0)) return 0
+  const units = Math.ceil((value / step) - 1e-9)
+  return Number((units * step).toFixed(8))
+}
+
+export function isDirectional(structure) {
+  return structure === 'long-call' || structure === 'long-put' || structure === 'bull-call' || structure === 'bear-put'
+}
+
+export function directionalLongStrike(open) {
+  const legs = open && Array.isArray(open.legs) ? open.legs : []
+  const type = open && (open.structure === 'long-put' || open.structure === 'bear-put') ? 'put' : 'call'
+  if (!isDirectional(open && open.structure)) return null
+  const leg = legs.find((row) => row && row.action === 'buy' && row.type === type)
+  return leg ? num(leg.strike) : null
+}
+
+/** A close through the long strike flattens the hedge. A close back through the entry reopens it. */
+export function hedgeBar(open, bar) {
+  if (!open || !isDirectional(open.structure)) return null
+  const strike = directionalLongStrike(open)
+  const close = num(bar && bar.close)
+  const entry = num(open.entry)
+  if (!(strike > 0) || close == null) return null
+  const suspended = Boolean(open.hedge && open.hedge.suspended)
+  const through = open.side === 'short' ? close < strike : close > strike
+  const back = entry != null && (open.side === 'short' ? close > entry : close < entry)
+  if (through) return suspended ? null : { action: 'suspend', reason: 'strike' }
+  if (suspended && back) return { action: 'reopen', reason: 'entry' }
+  return null
+}
+
+export function priceThroughStrike(side, strike, spot) {
+  if (!(strike > 0) || !(spot > 0)) return false
+  return side === 'short' ? spot < strike : spot > strike
+}
+
+export function intrinsicValue(type, strike, spot) {
+  const k = num(strike)
+  const px = num(spot)
+  if (!(k > 0) || !(px > 0)) return 0
+  return type === 'put' ? Math.max(0, k - px) : Math.max(0, px - k)
+}
+
+export function closedCandles(candles, periodSec, nowSec) {
+  return (candles || []).filter((bar) => {
+    const open = bar && bar.timestampMs != null ? bar.timestampMs / 1000 : null
+    return open != null && open + periodSec <= nowSec
+  })
+}
+
+export function analysisDue(candles, periodSec, nowSec, lastOpen) {
+  const closed = closedCandles(candles, periodSec, nowSec)
+  const last = closed.length ? closed[closed.length - 1] : null
+  const open = last && last.timestampMs != null ? last.timestampMs / 1000 : null
+  if (open == null) return { due: false, closed, open: null }
+  if (lastOpen != null && open <= lastOpen) return { due: false, closed, open }
+  return { due: true, closed, open }
+}
+
+/**
+ * Directional hedge quote. Iron condors, straddles, and strangles return null.
+ * Already through the long strike starts the hedge off. perUnit is margin per contract.
+ */
+export function hedgeAttach({ structure, side, legs, spot, invalidation, lossPerContract, currency }) {
+  if (!isDirectional(structure)) return null
+  const hedgeSide = side === 'short' ? 'long' : 'short'
+  const strike = directionalLongStrike({ structure, legs })
+  const through = priceThroughStrike(side, strike, spot)
+  if (through) {
+    return { side: hedgeSide, size: 0, margin: 0, suspended: true, perUnit: 0, through: true }
+  }
+  const stop = num(invalidation)
+  const distance = hedgeSide === 'short' ? num(spot) - stop : stop - num(spot)
+  if (!(lossPerContract > 0) || !(distance > 0) || !(num(spot) > 0)) {
+    return { side: hedgeSide, size: 0, margin: 0, suspended: false, perUnit: 0 }
+  }
+  const perUnit = (lossPerContract / distance) * num(spot) * perpInitialRate(currency)
+  return { side: hedgeSide, size: 0, margin: 0, suspended: false, perUnit, distance, lossPerContract }
+}
+
+export function hedgeFromQty(attach, qty, currency, spot) {
+  if (!attach) return null
+  if (!(attach.perUnit > 0) || !(attach.distance > 0) || !(attach.lossPerContract > 0) || !(qty > 0)) {
+    return { side: attach.side, size: 0, margin: 0, suspended: Boolean(attach.through), perUnit: 0 }
+  }
+  const size = floorToStep((attach.lossPerContract * qty) / attach.distance, PERP_STEP)
+  if (!(size > 0)) return { side: attach.side, size: 0, margin: 0, suspended: false, perUnit: attach.perUnit }
+  const margin = perpInitialMargin(currency, size, spot)
+  if (!Number.isFinite(margin)) return { side: attach.side, size: 0, margin: 0, suspended: false, perUnit: 0 }
+  return {
+    side: attach.side,
+    size,
+    margin,
+    suspended: false,
+    perUnit: attach.perUnit,
+    distance: attach.distance,
+    lossPerContract: attach.lossPerContract,
+    reopenSize: size,
+    reopenMargin: margin,
+  }
+}
+
+/** A long with no bid sells at the last bid only when that bid covers intrinsic. A short with no ask is kept. */
+export function exitPrice(leg, spot) {
+  if (!leg) return { price: null, held: true }
+  if (leg.action === 'buy') {
+    if (num(leg.bid) > 0) return { price: num(leg.bid), held: false }
+    const intrinsic = intrinsicValue(leg.type, leg.strike, spot)
+    if (num(leg.lastBid) > 0 && num(leg.lastBid) >= intrinsic) return { price: num(leg.lastBid), held: false, lastBid: true }
+    if (intrinsic > 0) return { price: null, held: true }
+    return { price: null, held: true }
+  }
+  if (num(leg.ask) > 0) return { price: num(leg.ask), held: false }
+  const fair = num(leg.modelPrice)
+  const lastAsk = num(leg.lastAsk)
+  if (lastAsk > 0 && fair != null && lastAsk <= fair) return { price: lastAsk, held: false, lastAsk: true }
+  return { price: null, held: true }
+}
+
+export function barsAfter(bars, lastManagedAt) {
+  const rows = bars || []
+  if (lastManagedAt == null) return rows.length ? [rows[rows.length - 1]] : []
+  return rows.filter((bar) => {
+    const ts = bar && bar.timestampMs != null ? bar.timestampMs / 1000 : null
+    return ts != null && ts > lastManagedAt
+  })
 }
 
 /**

@@ -11,8 +11,9 @@
  */
 
 import { tradingSubaccount } from './account.js'
-import { fetchDeriveOptionBook } from './deriveBook.js'
-import { fallbackChain, priceSnapshotChain, priceSurfaceChain, realizedVol, surfaceRequested, venueRows } from './price.js'
+import { fetchDeriveOptionBook, fetchDerivePerp, fetchDeriveSettlementPrice } from './deriveBook.js'
+import { perpInitialMargin } from './margin.js'
+import { fallbackChain, packageLoss, priceSnapshotChain, priceSurfaceChain, realizedVol, surfaceRequested, venueRows } from './price.js'
 import { tryOpen, walkBacktest } from './backtest.js'
 import {
   positionStateFile,
@@ -24,12 +25,18 @@ import {
 import { attachDryRunFigure, dryRunFigure } from './dryRunFigure.js'
 import { messageRequested, publishTradeNotes, tradeNotices } from './notify.js'
 import {
+  ANALYSIS_PERIODS,
   ANALYSIS_TYPES,
   DAY_SECONDS,
   PAPER_COLLATERAL,
   bookEntries,
   snapshotAt,
+  analysisDue,
+  barsAfter,
   calendarExit,
+  exitPrice,
+  hedgeBar,
+  intrinsicValue,
   closeIsFavourable,
   competitionAllows,
   accountBook,
@@ -329,13 +336,14 @@ export default async function plugin(pi) {
     parameters: {
       underlyings: { type: 'string', description: 'Derive underlyings in order, such as ETH, BTC or ["ETH", "BTC"]. A contract address is rejected.' },
       asset: { type: 'string', description: 'One Derive underlying, or several separated by commas. A contract address is rejected.' },
-      interval: { type: 'string', description: 'Candle interval. Derive candles: 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w.' },
+      analysisPeriod: { type: 'string', description: 'Analysis candle. 1h, 4h, 1d, or 1w. Management stays on the 30-minute index.' },
+      interval: { type: 'string', description: 'Alias of analysisPeriod when it is 1h, 4h, 1d, or 1w.' },
       candleCount: { type: 'number', description: 'Number of candles to keep. At least 2. A shorter Derive history is used and reported.' },
       analysisType: { type: 'string', description: 'Library analysis id, underscores.' },
       mode: { type: 'string', description: 'dry-run, backtest, or live. Default dry-run.' },
       competition: { type: 'boolean', description: 'When true, only RWA underlyings and absolute delta 0.10 to 0.60.' },
       buyDeltaDays: { type: 'number', description: 'Expiry is the listed date this many UTC days from today. Both legs share it.' },
-      sellDeltaDays: { type: 'number', description: 'Close on this many UTC days after entry. Must be below buyDeltaDays.' },
+      sellDeltaDays: { type: 'number', description: 'On this UTC day after entry, close only when the quote is favourable. A long with no bid is held when the last bid is below intrinsic. Must be below buyDeltaDays.' },
       model: { type: 'string', description: 'Black-Scholes, Binomial, or Heston. Default Black-Scholes. Ignored for pricing when surface is on.' },
       surface: { type: 'boolean', description: 'When true, price from the tested volatility surface. The short strike stays on the target or the channel. The long strike is the best one inside the delta band. A failed surface refuses the trade. On the sell day the close uses that same fair price. Omit it for the nearest listed strikes.' },
       percent: { type: 'number', description: 'Percent of Derive collateral the structure may use. Default 5.' },
@@ -352,9 +360,9 @@ export default async function plugin(pi) {
       if (markets.some((market) => isAddress(market))) {
         return { error: 'A contract address is rejected. Pass the market name, such as ETH or NVDA.' }
       }
-      const interval = String(args.interval || '4h')
-      if (!INTERVALS.includes(interval)) {
-        return { error: `interval must be one Derive can chart: ${INTERVALS.join(', ')}.` }
+      const analysisPeriod = String(args.analysisPeriod || args['analysis-period'] || args.interval || '4h')
+      if (!ANALYSIS_PERIODS.includes(analysisPeriod)) {
+        return { error: 'analysisPeriod must be 1h, 4h, 1d, or 1w.' }
       }
       const candleCount = Math.floor(Number(args.candleCount))
       if (!Number.isFinite(candleCount) || candleCount < 2) return { error: 'candleCount must be a number of candles.' }
@@ -420,7 +428,7 @@ export default async function plugin(pi) {
       for (const market of markets) {
         results.push(await decideMarket({
           market,
-          interval,
+          interval: analysisPeriod,
           candleCount,
           analysisType,
           mode,
@@ -479,6 +487,36 @@ export default async function plugin(pi) {
   })
 }
 
+function perpPayload(order, limitPrice, subaccountId) {
+  return {
+    kind: 'derive-perp',
+    ...(subaccountId != null ? { subaccountId } : {}),
+    legs: [{
+      instrumentName: order.instrumentName,
+      direction: order.direction,
+      amount: String(order.amount),
+      limitPrice: String(limitPrice),
+      ...(subaccountId != null ? { subaccountId } : {}),
+    }],
+  }
+}
+
+async function loadCandles(derive, ohlcv, market, interval, count) {
+  const fetched = await derive.deriveFetchOhlcvSummary({
+    currency: market,
+    marketKind: 'index',
+    interval,
+    lookbackDays: lookbackDays(interval, count),
+  })
+  const extracted = typeof ohlcv.extractOhlcvBarsFromUnknown === 'function'
+    ? ohlcv.extractOhlcvBarsFromUnknown(fetched)
+    : null
+  const raw = Array.isArray(extracted) && extracted.length
+    ? extracted
+    : (fetched && fetched.ohlcv && fetched.ohlcv.candles)
+  return candleRows(raw).slice(-count)
+}
+
 async function decideMarket(input) {
   const {
     market, interval, candleCount, analysisType, mode, buyDeltaDays, sellDeltaDays, model,
@@ -489,19 +527,7 @@ async function decideMarket(input) {
   }
   let candles
   try {
-    const fetched = await derive.deriveFetchOhlcvSummary({
-      currency: market,
-      marketKind: 'index',
-      interval,
-      lookbackDays: lookbackDays(interval, candleCount),
-    })
-    const extracted = typeof ohlcv.extractOhlcvBarsFromUnknown === 'function'
-      ? ohlcv.extractOhlcvBarsFromUnknown(fetched)
-      : null
-    const raw = Array.isArray(extracted) && extracted.length
-      ? extracted
-      : (fetched && fetched.ohlcv && fetched.ohlcv.candles)
-    candles = candleRows(raw).slice(-candleCount)
+    candles = await loadCandles(derive, ohlcv, market, interval, candleCount)
   } catch (err) {
     return { market, error: err instanceof Error ? err.message : String(err) }
   }
@@ -542,9 +568,16 @@ async function decideMarket(input) {
       ? { ...result, candlesRequested: candleCount, candlesUsed: candles.length, candleNote }
       : result
     const withBook = bookNote ? { ...noted, bookNote } : noted
-    if (mode !== 'dry-run' || !(spot > 0) || !Array.isArray(withBook.actions)) return withBook
-    const figure = dryRunFigure(market, spot, withBook.actions, nowSec)
-    return figure ? { ...withBook, figure } : withBook
+    const clocked = mode === 'backtest' || !state[market]
+      ? withBook
+      : {
+        ...withBook,
+        analysisRan: Boolean(state[market].analysisRan),
+        analysisCandleOpen: state[market].lastAnalysisOpen,
+      }
+    if (mode !== 'dry-run' || !(spot > 0) || !Array.isArray(clocked.actions)) return clocked
+    const figure = dryRunFigure(market, spot, clocked.actions, nowSec)
+    return figure ? { ...clocked, figure } : clocked
   }
   const stored = readSnapshots(userFolder, market)
   if (mode === 'backtest') {
@@ -575,8 +608,28 @@ async function decideMarket(input) {
     const reason = err instanceof Error ? err.message : String(err)
     bookNote = `The live Derive book was not read (${reason}). The stored snapshots were used.`
   }
-  const entries = bookEntries(state[market])
-  state[market] = { entries }
+  const priorBook = state[market] && typeof state[market] === 'object' ? state[market] : {}
+  const entries = bookEntries(priorBook)
+  state[market] = {
+    entries,
+    lastAnalysisOpen: priorBook.lastAnalysisOpen ?? null,
+    lastManagedAt: priorBook.lastManagedAt ?? null,
+    analysisRan: false,
+  }
+  let manageBars = []
+  try {
+    manageBars = await loadCandles(derive, ohlcv, market, '30m', 96)
+  } catch {
+    manageBars = []
+  }
+  let perp = null
+  if (mode === 'live' || mode === 'dry-run') {
+    try {
+      perp = await fetchDerivePerp(market)
+    } catch {
+      perp = null
+    }
+  }
   function listedOpen(book, actions) {
     const sending = new Set()
     if (account) {
@@ -663,8 +716,9 @@ async function decideMarket(input) {
     return { ...withLevels(result, route), live: listedOpen(entries, result.actions) }
   }
   const last = candles[candles.length - 1]
-  spot = num(last.close)
-  nowSec = last.timestampMs != null ? last.timestampMs / 1000 : Date.now() / 1000
+  const clock = manageBars.length ? manageBars[manageBars.length - 1] : last
+  spot = num(clock.close)
+  nowSec = clock.timestampMs != null ? clock.timestampMs / 1000 : Date.now() / 1000
   const chain = decisionChain(
     snapshots,
     model,
@@ -711,13 +765,29 @@ async function decideMarket(input) {
   }
   function closeEntry(slot, entry, reason) {
     if (!entry || !entry.open) return 'failed'
+    if (reason === 'settlement') {
+      if (entry.open.hedge && entry.open.hedge.size > 0) flattenHedge(entry, 'settlement')
+      budget.collateral += reservedOf(entry.open)
+      const closed = entry.open
+      entry.open = null
+      dirty = true
+      actions.push({
+        market,
+        decision: 'close',
+        reason: 'settlement',
+        structure: closed.structure,
+        pattern: closed.pattern || null,
+        slot,
+        qty: closed.qty,
+      })
+      return 'closed'
+    }
     const priced = pricedFor(entry.open, reason)
     if (priced.error) return 'failed'
     const liveLegs = quoteLegs(entry.open, priced.rows)
     if (mode !== 'live') {
       const closed = { ...entry.open, legs: liveLegs }
       budget.collateral += reservedOf(entry.open)
-      entry.open = null
       dirty = true
       actions.push({
         market,
@@ -737,6 +807,8 @@ async function decideMarket(input) {
         model,
         priceSource: priced.source || chain.priceSource,
       })
+      if (entry.open.hedge && entry.open.hedge.size > 0) flattenHedge(entry, reason)
+      entry.open = null
       return 'closed'
     }
     const step = legsToClose(liveLegs, entry.open.qty, account)
@@ -745,6 +817,7 @@ async function decideMarket(input) {
     dirty = true
     if (step.done) {
       budget.collateral += reservedOf(entry.open)
+      if (entry.open.hedge && entry.open.hedge.size > 0) flattenHedge(entry, reason)
       entry.open = null
       return 'closed'
     }
@@ -780,38 +853,156 @@ async function decideMarket(input) {
       payload: payloadFor('close', closing, closing.qty, subaccountId),
       subaccountId,
     })
+    if (entry.open.hedge && entry.open.hedge.size > 0) flattenHedge(entry, reason)
     return 'staged'
   }
-  for (const [slot, entry] of Object.entries(entries)) {
-    if (!entry || !entry.open) continue
-    if (mode === 'live' && entry.open.closing) {
-      closeEntry(slot, entry, entry.open.closing)
-      continue
+  function rememberQuotes(open, rows) {
+    open.legs = (open.legs || []).map((leg) => {
+      const quote = (rows || []).find((row) => row.instrumentName === leg.instrumentName
+        || (row.type === leg.type && num(row.strike) === num(leg.strike) && num(row.expiry) === num(leg.expiry)))
+      const bid = quote ? num(quote.bid) : null
+      const ask = quote ? num(quote.ask) : null
+      const next = quote
+        ? { ...leg, bid, ask, modelPrice: num(quote.modelPrice), side: quote.side, iv: num(quote.iv) ?? num(leg.iv) }
+        : { ...leg, bid: null, ask: null, modelPrice: null }
+      if (leg.action === 'buy' && bid > 0) next.lastBid = bid
+      if (leg.action === 'sell' && ask > 0) next.lastAsk = ask
+      return next
+    })
+  }
+  function flattenHedge(entry, reason) {
+    const hedge = entry.open && entry.open.hedge
+    if (!hedge || !(hedge.size > 0)) return
+    const limit = hedge.side === 'short' ? (perp && perp.ask) : (perp && perp.bid)
+    if (mode === 'live' && limit > 0) {
+      actions.push({
+        market,
+        decision: 'close',
+        reason,
+        structure: 'perpetual',
+        hedge: 'flatten',
+        qty: hedge.size,
+        payload: perpPayload({
+          instrumentName: perp.instrumentName,
+          direction: hedge.side === 'short' ? 'buy' : 'sell',
+          amount: hedge.size,
+        }, limit, subaccountId),
+        subaccountId,
+      })
+    } else if (mode !== 'live') {
+      actions.push({ market, decision: 'close', reason, structure: 'perpetual', hedge: 'flatten', qty: hedge.size })
     }
-    const level = underlyingExit({ ...entry.open, ...liveBook(entry.open) }, last)
-    let favourable = false
-    if (!level) {
+    budget.collateral += num(hedge.margin) || 0
+    entry.open.hedge = { ...hedge, size: 0, margin: 0, suspended: true }
+    dirty = true
+  }
+  function reopenHedge(entry) {
+    const open = entry.open
+    const hedge = open && open.hedge
+    if (!hedge || !hedge.suspended) return
+    const loss = packageLoss(open.legs, open.invalidation, nowSec)
+    const stop = num(open.invalidation)
+    const touch = hedge.side === 'short' ? (perp && perp.bid) || spot : (perp && perp.ask) || spot
+    const distance = hedge.side === 'short' ? touch - stop : stop - touch
+    const size = loss > 0 && distance > 0 ? Math.floor(((loss * open.qty) / distance) / 0.001) * 0.001 : 0
+    if (!(size > 0)) {
+      actions.push({ market, decision: 'nothing', reason: 'The hedge size is zero.', structure: 'perpetual' })
+      return
+    }
+    const margin = perpInitialMargin(market, size, spot)
+    if (!(margin > 0) || margin > budget.collateral + 1e-8) {
+      actions.push({ market, decision: 'nothing', reason: 'Free collateral cannot reopen the perpetual.', structure: 'perpetual' })
+      return
+    }
+    const limit = hedge.side === 'short' ? (perp && perp.bid) : (perp && perp.ask)
+    if (mode === 'live' && !(limit > 0)) {
+      actions.push({ market, decision: 'nothing', reason: 'The perpetual has no quote.', structure: 'perpetual' })
+      return
+    }
+    budget.collateral -= margin
+    open.hedge = { ...hedge, size, margin, suspended: false, reopenSize: size, reopenMargin: margin }
+    dirty = true
+    actions.push({
+      market,
+      decision: 'open',
+      reason: 'entry',
+      structure: 'perpetual',
+      hedge: 'reopen',
+      qty: size,
+      ...(mode === 'live' ? {
+        payload: perpPayload({
+          instrumentName: perp.instrumentName,
+          direction: hedge.side === 'short' ? 'sell' : 'buy',
+          amount: size,
+        }, limit, subaccountId),
+        subaccountId,
+      } : {}),
+    })
+  }
+  const fresh = barsAfter(manageBars.length ? manageBars : [last], state[market].lastManagedAt)
+  for (const bar of fresh) {
+    const barTs = bar.timestampMs != null ? bar.timestampMs / 1000 : nowSec
+    for (const [slot, entry] of Object.entries(entries)) {
+      if (!entry || !entry.open) continue
+      if (mode === 'live' && entry.open.closing) {
+        closeEntry(slot, entry, entry.open.closing)
+        continue
+      }
+      if (num(entry.open.expiry) > 0 && barTs >= num(entry.open.expiry)) {
+        let settleSpot = null
+        if (mode === 'live') {
+          try {
+            settleSpot = await fetchDeriveSettlementPrice(market, entry.open.expiry)
+          } catch {
+            settleSpot = null
+          }
+        }
+        if (!(settleSpot > 0) && barTs > num(entry.open.expiry)) settleSpot = num(bar.close)
+        if (settleSpot > 0) {
+          flattenHedge(entry, 'settlement')
+          const legs = entry.open.legs.map((leg) => {
+            const price = intrinsicValue(leg.type, leg.strike, settleSpot)
+            return { ...leg, bid: price, ask: price }
+          })
+          entry.open.legs = legs
+          closeEntry(slot, entry, 'settlement')
+          continue
+        }
+        actions.push({ market, decision: 'nothing', reason: 'The settlement price is not published yet.' })
+        continue
+      }
       const mark = surfaceOn
-        ? priceSurfaceChain(chain.snapshot, nowSec, entry.open.expiry, { buyDeltaDays })
+        ? priceSurfaceChain(chain.snapshot, barTs, entry.open.expiry, { buyDeltaDays })
         : chain.pricedRows
           ? { rows: chain.pricedRows }
           : priceSnapshotChain(chain.snapshot, model, entry.open.expiry)
-      if (!mark.error) {
-        const liveLegs = entry.open.legs.map((leg) => {
-          const quote = (mark.rows || []).find((row) => row.instrumentName === leg.instrumentName
-            || (row.type === leg.type && num(row.strike) === num(leg.strike) && num(row.expiry) === num(leg.expiry)))
-          return quote ? { ...leg, bid: num(quote.bid), ask: num(quote.ask), modelPrice: num(quote.modelPrice), side: quote.side } : { ...leg, bid: null, ask: null, modelPrice: null }
-        })
-        favourable = closeIsFavourable(liveLegs)
+      if (!mark.error) rememberQuotes(entry.open, mark.rows)
+      const level = underlyingExit({ ...entry.open, ...liveBook(entry.open) }, bar)
+      const favourable = !level && closeIsFavourable(entry.open.legs)
+      const timed = calendarExit(entry.open, barTs, favourable)
+      const reason = level || timed
+      if (reason) {
+        const exits = (entry.open.legs || []).map((leg) => exitPrice(leg, num(bar.close)))
+        if (exits.some((row) => row.held)) entry.open.awaitingSettlement = true
+        else closeEntry(slot, entry, reason)
+        if (!entry.open) continue
       }
+      const move = hedgeBar(entry.open, bar)
+      if (move && move.action === 'suspend') flattenHedge(entry, 'strike')
+      else if (move && move.action === 'reopen') reopenHedge(entry)
     }
-    const timed = calendarExit(entry.open, nowSec, favourable)
-    const reason = level || timed
-    if (!reason) continue
-    closeEntry(slot, entry, reason)
+    state[market].lastManagedAt = barTs
+    dirty = true
   }
 
-  const primary = await runAnalysis(pi, ideas, analysisType, candles, settings)
+  const due = analysisDue(candles, (INTERVAL_HOURS[interval] || 4) * 3600, nowSec, state[market].lastAnalysisOpen)
+  if (!due.due) {
+    if (dirty) await writePositionState(stateFile, state)
+    return finish(withLive({ market, actions, analysisRan: false, analysisCandleOpen: state[market].lastAnalysisOpen }))
+  }
+  state[market].lastAnalysisOpen = due.open
+  state[market].analysisRan = true
+  const primary = await runAnalysis(pi, ideas, analysisType, due.closed.slice(-candleCount), settings)
   if (primary.error) {
     if (dirty) await writePositionState(stateFile, state)
     return finish(withLive({ market, error: primary.error, actions }))
@@ -1026,6 +1217,12 @@ async function decideMarket(input) {
     })
     return finish(withLive({ market, actions }, route))
   }
+  let hedge = opened.hedge || null
+  if (hedge && hedge.size > 0 && mode === 'live') {
+    const limit = hedge.side === 'short' ? perp && perp.bid : perp && perp.ask
+    if (!(limit > 0)) hedge = { ...hedge, size: 0, margin: 0, suspended: false }
+  }
+  const hedgeMargin = hedge && hedge.size > 0 ? num(hedge.margin) || 0 : 0
   const reserved = opened.risk * opened.qty
   const open = {
     analysisType,
@@ -1047,11 +1244,12 @@ async function decideMarket(input) {
     qty: opened.qty,
     netPremium: opened.netPremium,
     reserved,
+    ...(hedge ? { hedge } : {}),
     openedAtSec: nowSec,
     sellDeltaDays,
   }
   entries[slot] = { open, consumedEpisode: key }
-  budget.collateral = Math.max(0, budget.collateral - reserved)
+  budget.collateral = Math.max(0, budget.collateral - reserved - hedgeMargin)
   await writePositionState(stateFile, state)
   const reported = mode === 'live' ? sending : opened.legs
   const bought = optionList(reported.filter((leg) => leg.action === 'buy'), opened.qty, (leg) => leg.ask)
@@ -1076,8 +1274,28 @@ async function decideMarket(input) {
     model: opened.model || model,
     priceSource: opened.priceSource,
     expiryShifted: opened.expiryShifted,
+    ...(hedge && hedge.size > 0 ? { hedge: 'open', hedgeQty: hedge.size } : {}),
     ...(mode === 'live' ? { payload: payloadFor('open', { ...opened, legs: sending }, opened.qty, subaccountId), subaccountId } : {}),
   })
+  if (hedge && hedge.size > 0) {
+    const limit = hedge.side === 'short' ? perp && perp.bid : perp && perp.ask
+    actions.push({
+      market,
+      decision: 'open',
+      reason: 'hedge',
+      structure: 'perpetual',
+      hedge: 'open',
+      qty: hedge.size,
+      ...(mode === 'live' && limit > 0 ? {
+        payload: perpPayload({
+          instrumentName: perp.instrumentName,
+          direction: hedge.side === 'short' ? 'sell' : 'buy',
+          amount: hedge.size,
+        }, limit, subaccountId),
+        subaccountId,
+      } : {}),
+    })
+  }
   return finish(withLive({ market, actions }, route))
 }
 

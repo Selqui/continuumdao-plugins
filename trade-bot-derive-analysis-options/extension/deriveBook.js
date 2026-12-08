@@ -103,8 +103,28 @@ function ymdOf(instrument) {
   return null
 }
 
-async function fetchExpiries(currency) {
+function num(value) {
+  const n = typeof value === 'string' ? Number.parseFloat(value) : Number(value)
+  return Number.isFinite(n) ? n : null
+}
+
+/** amount_step and minimum_amount from public/get_all_instruments, keyed by instrument name. */
+export function instrumentAmounts(rows) {
+  const amounts = new Map()
+  for (const row of rows || []) {
+    if (row?.is_active === false) continue
+    const name = String(row?.instrument_name || row?.instrumentName || '').trim().toUpperCase()
+    const step = num(row?.amount_step ?? row?.amountStep)
+    const min = num(row?.minimum_amount ?? row?.minimumAmount)
+    if (!name || !(step > 0) || !(min > 0)) continue
+    amounts.set(name, { amountStep: step, minimumAmount: min })
+  }
+  return amounts
+}
+
+async function fetchListed(currency) {
   const ymds = new Set()
+  const amounts = new Map()
   for (let page = 1; page <= 40; page += 1) {
     const result = await rpc('public/get_all_instruments', {
       instrument_type: 'option',
@@ -119,10 +139,41 @@ async function fetchExpiries(currency) {
       const ymd = ymdOf(row)
       if (ymd) ymds.add(ymd)
     }
+    for (const [name, amount] of instrumentAmounts(pageRows)) amounts.set(name, amount)
     const pages = Number(result?.pagination?.num_pages)
     if (pageRows.length < PAGE_SIZE || (Number.isFinite(pages) && page >= pages)) break
   }
-  return [...ymds].sort()
+  return { ymds: [...ymds].sort(), amounts }
+}
+
+/** The published settlement index for one expiry. Null until Derive prints it. */
+export function settlementPriceFrom(result, expirySec) {
+  const rows = Array.isArray(result && result.expiries) ? result.expiries : []
+  const target = Number(expirySec)
+  const row = rows.find((item) => Number(item && item.utc_expiry_sec) === target)
+  const price = Number(row && row.price)
+  return price > 0 ? price : null
+}
+
+export async function fetchDeriveSettlementPrice(underlying, expirySec) {
+  const currency = String(underlying || '').trim().toUpperCase()
+  if (!currency) throw new Error('A Derive underlying is required.')
+  const result = await rpc('public/get_option_settlement_prices', { currency })
+  return settlementPriceFrom(result, expirySec)
+}
+
+/** Public perpetual bid and ask. A sell hedges at the bid. A buy hedges at the ask. */
+export async function fetchDerivePerp(underlying) {
+  const currency = String(underlying || '').trim().toUpperCase()
+  if (!currency) throw new Error('A Derive underlying is required.')
+  const instrumentName = `${currency}-PERP`
+  const result = await rpc('public/get_ticker', { instrument_name: instrumentName })
+  const row = mapDeriveTicker(instrumentName, result)
+  const read = readDeriveTicker(row, Date.now() / 1000)
+  const bid = num(read.bid)
+  const ask = num(read.ask)
+  if (!(bid > 0) || !(ask > 0)) throw new Error(`Derive returned no ${instrumentName} quote.`)
+  return { instrumentName, bid, ask, mark: num(read.mark), index: num(read.index) }
 }
 
 async function fetchExpiryTickers(currency, ymd) {
@@ -145,12 +196,16 @@ async function fetchExpiryTickers(currency, ymd) {
 export async function fetchDeriveOptionBook(underlying) {
   const currency = String(underlying || '').trim().toUpperCase()
   if (!currency) throw new Error('A Derive underlying is required.')
-  const ymds = await fetchExpiries(currency)
-  if (!ymds.length) throw new Error(`Derive listed no ${currency} option expiries.`)
+  const listed = await fetchListed(currency)
+  if (!listed.ymds.length) throw new Error(`Derive listed no ${currency} option expiries.`)
   const now = Date.now() / 1000
-  const pages = await Promise.all(ymds.map((ymd) => fetchExpiryTickers(currency, ymd)))
+  const pages = await Promise.all(listed.ymds.map((ymd) => fetchExpiryTickers(currency, ymd)))
   const tickers = pages.flat()
-    .map((row) => readDeriveTicker(row, now))
+    .map((row) => {
+      const read = readDeriveTicker(row, now)
+      const amount = listed.amounts.get(String(read.instrumentName || '').trim().toUpperCase())
+      return amount ? { ...read, ...amount } : read
+    })
     .filter((row) => row.instrumentName && row.strike != null && row.type)
   if (!tickers.length) throw new Error(`Derive returned no ${currency} option quotes.`)
   return {

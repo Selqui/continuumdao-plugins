@@ -9,10 +9,10 @@ Fair value is the selected model's price of the stored Derive snapshot. Dry-run 
 Chat command:
 
 ```text
-/trade-bot-derive-analysis-options <market[,market...]> <interval> <candles> <analysisType> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [target-range-percent <percent>] [surface] [message] [keygen <KeyGen id>] [tradingAccount <id>]
+/trade-bot-derive-analysis-options <market[,market...]> <analysisType> analysis-period <1h|4h|1d|1w> <candles> [dry-run|backtest|live] [competition] buy-delta-days <n> sell-delta-days <n> [model <Black-Scholes|Binomial|Heston>] [percent] [target-range-percent <percent>] [surface] [message] [keygen <KeyGen id>] [tradingAccount <id>]
 ```
 
-The first word is one market, or several markets separated by commas. Then come the interval, the candle count, and the analysis. The rest may follow in any order. `buy-delta-days` and `sell-delta-days` are required.
+The first word is one market, or several markets separated by commas. Then comes the analysis. `analysis-period` is `1h`, `4h`, `1d`, or `1w`, and the next number is the candle count. Management stays on the 30-minute index. The rest may follow in any order. `buy-delta-days` and `sell-delta-days` are required.
 
 The node registers the decision as `plugin_trade_bot_derive_analysis_options_derive_options_decision` when the skill loads. That name is not in the Continuum catalog.
 
@@ -32,30 +32,30 @@ flowchart TD
   single --> price
   condor --> price
   straddle --> price
-  price --> budget{Collateral covers one contract}
+  price --> budget{Collateral covers the minimum}
   budget -->|no| skip[Do not trade]
   budget -->|yes| order[Unsigned legs or paper fill]
 ```
 
-The plugin loads the Derive index candles for each named market, in order, runs the one analysis over that window, and turns the result into a Trade Idea. Only `chart_patterns` can leave the directional path. A channel, range, or rectangle with spot strictly inside the bounds is an iron condor. A symmetrical triangle is a long straddle, and a strangle when that straddle is refused. A breakout, from the setup phase or from spot leaving the channel, closes that inside spread and opens the directional structure. A clear side opens at the trade idea entry. A target is a bull call or a bear put. An idea with no target is a long call or a long put. A candlestick idea often has an invalidation and no target. A price on the wrong side of the entry is left off. The inside spread is still closed when the breakout is clear.
+The plugin loads the analysis candles for each named market and, on every pass, the 30-minute index. Analysis runs only when a new analysis candle has closed. The 30-minute bars still check the invalidation, the target, the hedge, and the sell day. It turns the result into a Trade Idea. Only `chart_patterns` can leave the directional path. A channel, range, or rectangle with spot strictly inside the bounds is an iron condor. A symmetrical triangle is a long straddle, and a strangle when that straddle is refused. A breakout, from the setup phase or from spot leaving the channel, closes that inside spread and opens the directional structure. A clear side opens at the trade idea entry. A target is a bull call or a bear put. An idea with no target is a long call or a long put. A candlestick idea often has an invalidation and no target. A price on the wrong side of the entry is left off. The inside spread is still closed when the breakout is clear.
 
-The chosen legs are then priced. Dry-run and live read the current Derive option book, every listed expiry. Backtest reads the stored snapshots, and every expiry saved at the same time is one book. A spread may pay the ask and hit the bid. The extra debit may be as large as the quoted width of the legs, and a wider gap is refused. With `surface` on, each leg still has to be at or better than the surface. Size is a percent of collateral. Fewer than one contract means the run does nothing.
+The chosen legs are then priced. Dry-run and live read the current Derive option book, every listed expiry. Backtest reads the stored snapshots, and every expiry saved at the same time is one book. A spread may pay the ask and hit the bid. The extra debit may be as large as the quoted width of the legs, and a wider gap is refused. With `surface` on, each leg still has to be at or better than the surface. Size is a percent of collateral and can be a fraction of a contract, down to the listed step and minimum. A bull call, a bear put, a long call, and a long put can add a perpetual until price closes through the long strike. An iron condor, a straddle, and a strangle are not hedged.
 
 Each underlying holds one open directional structure. A new chart pattern in the same direction keeps those options. A new stop or target on that idea replaces the stored one. A level the new idea does not have stays. A change from bullish to bearish, or the other way, closes those options. A breakout replaces the inside entry on that same pattern. A second entry for the same pattern and direction does nothing. A non-chart analysis, such as supertrend, has one entry of its own on that underlying. The same analysis type, pattern name, and side is bought once, including after that entry has closed. A bar with no structure ends that episode. The next signal for a free pattern may buy once.
 
 ## Arguments
 
 - `market` — one or more Derive underlyings, comma-separated, such as `ETH` or `ETH,BTC,NVDA`. They are analysed in that order. A `0x` contract address is rejected. The candles are the Derive index for each name.
-- `interval` — `1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `1d`, or `1w`. These are the intervals Derive charts.
+- `analysis-period` — `1h`, `4h`, `1d`, or `1w`. Analysis uses that candle. The open book is managed on the 30-minute index even when this candle has not closed.
 - `candles` — how many candles to analyse. An integer of at least 2. The newest candles in the fetched window are kept. When Derive has fewer, that shorter series is used and the result says so.
 - `analysisType` — one analysis. The fifteen ids are listed below.
 - `mode` — `dry-run` (the default), `backtest`, or `live`. A dry-run that opens or closes also opens the payoff of those orders. The result still lists the contracts and the prices the live call would send.
 - `buy-delta-days` — a whole number of at least 1. Both legs share the listed Derive expiry on UTC today plus this many days. A weekend or a holiday uses the next listed expiry, and the result says the date moved.
-- `sell-delta-days` — a whole number of at least 0, and lower than `buy-delta-days`. On the UTC day of entry plus this many days, the structure is closed when every leg can be closed at a favourable price. The next UTC day closes at the market, so the book is not held into later time decay.
+- `sell-delta-days` — a whole number of at least 0, and lower than `buy-delta-days`. On the UTC day of entry plus this many days, the structure is closed only when every leg can be closed at a favourable price. A long leg with no bid is held when the last bid is below intrinsic, and cash-settled after expiry. A short leg with no ask is not bought back above fair.
 - `model` — `Black-Scholes` (the default), `Binomial`, or `Heston`. Dry-run and live price the current Derive book. Backtest prices the stored snapshots. Heston fits only the selected expiry. A thin smile is skipped and is left as a refusal, so that run is not quietly repriced with Black-Scholes. `surface` replaces this engine for that run.
-- `surface` — omit it, or include the word. With the word, fair value comes from the tested volatility surface used by the Derive market maker: event variance is taken out, strikes that break the call-price shape are dropped, then SVI, SSVI or eSSVI, with SABR only for a slice the surface does not cover. A quote is kept only where the density and calendar checks pass, and the price is Black-76. The structure, the expiry, and the short strike stay where the chart put them. The long strike is the listed one inside absolute delta 0.15 to 0.60 with the most width toward the target per unit of debit, or the most credit per unit of wing width. A buy still has to be at or below that fair price, and a sell at or above it. If the surface fails, the trade is refused. There is no Black-Scholes fallback on that run. On the sell day the same fair price decides whether the close is favourable. A touch of the target or the invalidation, and the day after the sell day, still close at the market.
+- `surface` — omit it, or include the word. With the word, fair value comes from the tested volatility surface used by the Derive market maker: event variance is taken out, strikes that break the call-price shape are dropped, then SVI, SSVI or eSSVI, with SABR only for a slice the surface does not cover. A quote is kept only where the density and calendar checks pass, and the price is Black-76. The structure, the expiry, and the short strike stay where the chart put them. The long strike is the listed one inside absolute delta 0.15 to 0.60 with the most width toward the target per unit of debit, or the most credit per unit of wing width. A buy still has to be at or below that fair price, and a sell at or above it. If the surface fails, the trade is refused. There is no Black-Scholes fallback on that run. On the sell day the same fair price decides whether the close is favourable. A touch of the target or the invalidation still closes at the market.
 - `competition` — omit it, or include the word. With the word, the underlying must be `NVDA`, `US100`, `US500`, `WTI`, `ANT`, `GOLD`, or `XAU`, and every leg's absolute delta at entry must sit from 0.10 to 0.60. Gold is `GOLD`. `XAU` is accepted when that is the Derive currency.
-- `percent` — a positive number, default `5`. The share of Derive collateral the structure may use. A debit structure is sized so the net debit stays inside that budget. An iron condor is sized so the larger wing width minus the credit stays inside that budget. A number written with `%` is the same argument.
+- `percent` — a positive number, default `5`. The share of Derive collateral the first open may use, including perpetual margin when that hedge is placed immediately. A later reopen uses whatever collateral is free. A debit structure is sized so the net debit stays inside that budget. An iron condor is sized so the larger wing width minus the credit stays inside that budget. Quantity follows the listed step and minimum. A number written with `%` is the same argument.
 - `target-range-percent` — a percentage, written as `80` or `80%`. Default `100`. The short strike of a bull call or a bear put is placed at this share of the distance from the entry to the analysis target, and the spread closes when spot trades through that same price. `100` uses the target itself. The analysis target is not the exit, because that price is not always met. An iron condor, a straddle, and a strangle do not use this price.
 - `message` — omit it, or include the word. With the word, and when the mode is not backtest, the plugin posts each note to Telegram and to the KeyGen. Without the word, nothing is posted.
 - `keygen` — omit it to use the preferred KeyGen for this chat, or pass a KeyGen id. Dry-run and live check whether that Ethereum address is registered with Derive. Backtest does not. Registration lasts about 7 days. An unregistered address returns a login signature. The caller waits 1 minute, then calls again. A saved login returns the registration signature. After another 1 minute wait, the next call continues the analysis. The plugin does not sign either one. Live also reads that address for collateral.
@@ -142,55 +142,55 @@ Before the decision, the catalog server `options-analysis` is loaded. Pricing st
 A dry-run is the default. This reads ETH, then BTC, each on 200 four-hour candles with supertrend, targets the listed expiry about 14 days out, and plans to close seven days after entry. The second market is sized from the collateral left after the first:
 
 ```text
-/trade-bot-derive-analysis-options ETH,BTC 4h 200 supertrend buy-delta-days 14 sell-delta-days 7
+/trade-bot-derive-analysis-options ETH,BTC supertrend analysis-period 4h 200 buy-delta-days 14 sell-delta-days 7
 ```
 
 One market is the same command with a single name. This reads 200 four-hour ETH candles:
 
 ```text
-/trade-bot-derive-analysis-options ETH 4h 200 supertrend buy-delta-days 14 sell-delta-days 7
+/trade-bot-derive-analysis-options ETH supertrend analysis-period 4h 200 buy-delta-days 14 sell-delta-days 7
 ```
 
 The same dry-run with `surface`. The expiry and the short strike stay on the chart. The long strike is chosen inside the delta band, and the sell day uses that same fair price:
 
 ```text
-/trade-bot-derive-analysis-options ETH 4h 200 supertrend buy-delta-days 14 sell-delta-days 7 surface
+/trade-bot-derive-analysis-options ETH supertrend analysis-period 4h 200 buy-delta-days 14 sell-delta-days 7 surface
 ```
 
 Eighty percent of the way from the entry to the target. The short strike uses that price, and the spread closes when spot trades through it:
 
 ```text
-/trade-bot-derive-analysis-options ETH 4h 200 supertrend buy-delta-days 14 sell-delta-days 7 target-range-percent 80
+/trade-bot-derive-analysis-options ETH supertrend analysis-period 4h 200 buy-delta-days 14 sell-delta-days 7 target-range-percent 80
 ```
 
 A backtest replays chart patterns across each stored tape. A new pattern in the same direction keeps the open structure and can move its stop and target. The bare `25` is 25 percent of that tape's 1000 USDC paper collateral:
 
 ```text
-/trade-bot-derive-analysis-options BTC 1h 400 chart_patterns backtest buy-delta-days 21 sell-delta-days 10 25
+/trade-bot-derive-analysis-options BTC chart_patterns analysis-period 1h 400 backtest buy-delta-days 21 sell-delta-days 10 25
 ```
 
 `competition` keeps the book on an RWA underlying and inside absolute delta 0.10 to 0.60. This dry-run prices NVDA with the binomial tree and uses the default 5 percent of paper collateral:
 
 ```text
-/trade-bot-derive-analysis-options NVDA 1d 120 supertrend competition buy-delta-days 30 sell-delta-days 14 model Binomial
+/trade-bot-derive-analysis-options NVDA supertrend analysis-period 1d 120 competition buy-delta-days 30 sell-delta-days 14 model Binomial
 ```
 
 Heston fits the smile of the one expiry. This live run asks for that fit on US500, still inside the competition band:
 
 ```text
-/trade-bot-derive-analysis-options US500 4h 200 ichimoku competition live buy-delta-days 10 sell-delta-days 3 model Heston
+/trade-bot-derive-analysis-options US500 ichimoku analysis-period 4h 200 competition live buy-delta-days 10 sell-delta-days 3 model Heston
 ```
 
 Live with an explicit KeyGen, and with `message` so the notes are posted. Omit `keygen` when the chat's preferred KeyGen is the one that should trade. Omit `message` and nothing is posted:
 
 ```text
-/trade-bot-derive-analysis-options ETH 15m 300 donchian_breakout live buy-delta-days 7 sell-delta-days 2 message keygen <KeyGen id>
+/trade-bot-derive-analysis-options ETH donchian_breakout analysis-period 4h 300 live buy-delta-days 7 sell-delta-days 2 message keygen <KeyGen id>
 ```
 
-A shorter hold on a one-week window. The sell day is two days after entry, and the day after that is the market close if the sell day was not favourable:
+A shorter hold. The sell day is two days after entry, and the close still waits for a favourable quote:
 
 ```text
-/trade-bot-derive-analysis-options ETH 4h 200 key_levels dry-run buy-delta-days 7 sell-delta-days 2 40
+/trade-bot-derive-analysis-options ETH key_levels analysis-period 4h 200 dry-run buy-delta-days 7 sell-delta-days 2 40
 ```
 
-Version **v1.1.0**.
+Version **v1.1.2**.

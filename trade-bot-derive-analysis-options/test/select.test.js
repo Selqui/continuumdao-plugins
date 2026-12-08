@@ -5,6 +5,9 @@ import { walkBacktest } from '../extension/backtest.js'
 import {
   bookEntries,
   calendarExit,
+  exitPrice,
+  hedgeBar,
+  intrinsicValue,
   entrySlot,
   episodeKey,
   parseUnderlyings,
@@ -293,12 +296,47 @@ test('straddle shares a strike and a refused straddle becomes a strangle', () =>
   assert.notEqual(opened.legs[0].strike, opened.legs[1].strike)
 })
 
-test('sell day waits for a favourable quote and the next day closes anyway', () => {
+test('sell day waits for a favourable quote and does not force the next day', () => {
   const openedAtSec = Date.UTC(2026, 0, 10) / 1000
   const position = { openedAtSec, sellDeltaDays: 2 }
   assert.equal(calendarExit(position, openedAtSec + 2 * 86400, false), null)
   assert.equal(calendarExit(position, openedAtSec + 2 * 86400, true), 'sell-delta')
-  assert.equal(calendarExit(position, openedAtSec + 3 * 86400, false), 'force-exit')
+  assert.equal(calendarExit(position, openedAtSec + 3 * 86400, false), null)
+})
+
+test('a package can be a fraction of an ETH contract', () => {
+  const sized = sizeContracts({
+    structure: 'long-call',
+    legs: [{ action: 'buy', type: 'call', strike: 105, ask: 10, bid: 9 }],
+    percent: 50,
+    collateral: 30,
+    currency: 'ETH',
+  })
+  assert.equal(sized.qty, 1.5)
+})
+
+test('the directional hedge flattens through the long strike and reopens through the entry', () => {
+  const open = {
+    structure: 'bull-call',
+    side: 'long',
+    entry: 100,
+    legs: [{ action: 'buy', type: 'call', strike: 105 }],
+    hedge: { size: 1, suspended: false },
+  }
+  assert.equal(hedgeBar(open, { close: 104 }), null)
+  assert.equal(hedgeBar(open, { close: 106 }).action, 'suspend')
+  open.hedge.suspended = true
+  open.hedge.size = 0
+  assert.equal(hedgeBar(open, { close: 106 }), null)
+  assert.equal(hedgeBar(open, { close: 99 }).action, 'reopen')
+})
+
+test('a long leg with no bid is held when the last bid is below intrinsic', () => {
+  const held = exitPrice({ action: 'buy', type: 'call', strike: 100, bid: 0, lastBid: 1 }, 120)
+  assert.equal(held.held, true)
+  const sold = exitPrice({ action: 'buy', type: 'call', strike: 100, bid: 0, lastBid: 25 }, 120)
+  assert.equal(sold.price, 25)
+  assert.equal(intrinsicValue('call', 100, 120), 20)
 })
 
 test('a backtest refuses a tape shorter than buy-delta-days', async () => {

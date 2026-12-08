@@ -3,12 +3,17 @@
  * Buys pay the stored ask. Sells receive the stored bid.
  */
 
-import { priceSnapshotChain, priceSurfaceChain, venueRows } from './price.js'
+import { packageLoss, priceSnapshotChain, priceSurfaceChain, venueRows } from './price.js'
 import {
   calendarExit,
   closeIsFavourable,
   entrySlot,
   episodeKey,
+  exitPrice,
+  hedgeAttach,
+  hedgeBar,
+  hedgeFromQty,
+  intrinsicValue,
   spreadIsPriced,
   num,
   applySameDirection,
@@ -219,18 +224,22 @@ export async function walkBacktest(input) {
       if (input.surface) return priceSurfaceChain(snapshot, ts, held.expiry, { buyDeltaDays: input.buyDeltaDays })
       return priceSnapshotChain(snapshot, input.model, held.expiry)
     }
-    function closeHeld(reason, held) {
+    function closeHeld(reason, held, spotNow) {
       const chain = marksFor(reason, held)
       if (chain.error) return chain.error
       const live = refreshLegs(held.legs, chain.rows)
       const quotes = quoteMap(live)
-      const proceeds = closeCash(held.legs, held.qty, quotes)
+      const proceeds = closeProceeds(held, quotes, spotNow ?? num(bar.close))
       if (proceeds == null) return 'A close quote is missing.'
       const pnl = held.structure === 'iron-condor'
         ? held.entryCredit + proceeds
         : proceeds - held.debit
       cash += held.reserved + pnl
       reserved -= held.reserved
+      if (held.hedge && held.hedge.size > 0) {
+        cash += held.hedge.margin
+        reserved -= held.hedge.margin
+      }
       held.quotes = quotes
       pushClose(i, reason, bar, pnl, held)
       return null
@@ -252,12 +261,50 @@ export async function walkBacktest(input) {
       const reason = level || timed
       const closeBook = reason ? marksFor(reason, held) : null
       const closeQuotes = closeBook && !closeBook.error ? quoteMap(refreshLegs(held.legs, closeBook.rows)) : null
-      if (reason && closeQuotes && closeCash(held.legs, held.qty, closeQuotes) != null) {
-        const failed = closeHeld(reason, held)
+      const spotNow = num(bar.close)
+      if (num(held.expiry) > 0 && ts >= num(held.expiry)) {
+        const published = num(snapshot.settlementPrice)
+        const printedAfter = num(snapshot.ts) > num(held.expiry)
+        if (published > 0 || printedAfter) {
+          const settleSpot = published > 0 ? published : spotNow
+          const proceeds = settlementProceeds(held.legs, held.qty, settleSpot)
+          const pnl = held.structure === 'iron-condor'
+            ? held.entryCredit + proceeds
+            : proceeds - held.debit
+          cash += held.reserved + pnl
+          if (held.hedge && held.hedge.size > 0) cash += held.hedge.margin
+          reserved -= held.reserved
+          if (held.hedge && held.hedge.margin > 0) reserved -= held.hedge.margin
+          pushClose(i, 'settlement', bar, pnl, { ...held, quotes: settlementQuotes(held.legs, settleSpot) })
+          positions.delete(slot)
+          continue
+        }
+      }
+      if (reason && closeQuotes && closeProceeds(held, closeQuotes, spotNow) != null) {
+        const failed = closeHeld(reason, held, spotNow)
         if (failed) noteSkip(failed)
-        else positions.delete(slot)
-      } else if (utcDayStart(ts) >= utcDayStart(held.openedAtSec) + held.sellDeltaDays * 86400 && !favourable) {
-        held.awaitingForce = true
+        else {
+          positions.delete(slot)
+          continue
+        }
+      } else if (reason) {
+        held.awaitingSettlement = true
+      }
+      const move = hedgeBar(held, bar)
+      if (move && move.action === 'suspend' && held.hedge && held.hedge.size > 0) {
+        cash += held.hedge.margin
+        reserved -= held.hedge.margin
+        held.hedge = { ...held.hedge, size: 0, margin: 0, suspended: true }
+      } else if (move && move.action === 'reopen' && held.hedge && held.hedge.suspended) {
+        const size = num(held.hedge.reopenSize)
+        const margin = num(held.hedge.reopenMargin)
+        if (!(size > 0)) noteSkip('The hedge size is zero.')
+        else if (!(margin > 0) || margin > cash + 1e-8) noteSkip('Free collateral cannot reopen the perpetual.')
+        else {
+          cash -= margin
+          reserved += margin
+          held.hedge = { ...held.hedge, size, margin, suspended: false }
+        }
       }
     }
     const slice = rows.slice(0, i + 1)
@@ -347,16 +394,17 @@ export async function walkBacktest(input) {
             const unit = opened.netPremium
             const debit = opened.structure === 'iron-condor' ? 0 : -unit * opened.qty
             const credit = opened.structure === 'iron-condor' ? unit * opened.qty : 0
-            const risk = opened.risk * opened.qty
-            reserved += risk
-            cash -= risk
+            const hedgeMargin = opened.hedge && opened.hedge.margin > 0 ? opened.hedge.margin : 0
+            const optionRisk = opened.risk * opened.qty
+            reserved += optionRisk + hedgeMargin
+            cash -= optionRisk + hedgeMargin
             positions.set(slot, {
               ...opened,
               phase: opened.phase || null,
               qty: opened.qty,
               debit,
               entryCredit: credit,
-              reserved: risk,
+              reserved: optionRisk,
               openedAt: i,
               openedAtSec: ts,
               entryTimeMs: bar.timestampMs ?? null,
@@ -425,6 +473,64 @@ export async function walkBacktest(input) {
   }
 }
 
+function closeProceeds(held, quotes, spot) {
+  let cash = 0
+  for (const leg of held.legs) {
+    const quote = quotes.get(legKey(leg)) || {}
+    const priced = {
+      ...leg,
+      bid: num(quote.bid),
+      ask: num(quote.ask),
+      modelPrice: num(quote.modelPrice),
+    }
+    const exit = exitPrice(priced, spot)
+    if (exit.held || exit.price == null) return null
+    cash += (leg.action === 'buy' ? exit.price : -exit.price) * held.qty
+  }
+  return cash
+}
+
+function settlementProceeds(legs, qty, spot) {
+  let cash = 0
+  for (const leg of legs) {
+    const intrinsic = intrinsicValue(leg.type, leg.strike, spot)
+    cash += (leg.action === 'buy' ? intrinsic : -intrinsic) * qty
+  }
+  return cash
+}
+
+function settlementQuotes(legs, spot) {
+  const map = new Map()
+  for (const leg of legs) {
+    const price = intrinsicValue(leg.type, leg.strike, spot)
+    map.set(legKey(leg), { bid: price, ask: price })
+  }
+  return map
+}
+
+function sizedLegs(structure, picked, input) {
+  const loss = packageLoss(picked.legs, input.route && input.route.invalidation, input.nowSec)
+  const attach = hedgeAttach({
+    structure,
+    side: input.route && input.route.side,
+    legs: picked.legs,
+    spot: input.spot,
+    invalidation: input.route && input.route.invalidation,
+    lossPerContract: loss,
+    currency: input.underlying,
+  })
+  const sized = sizeContracts({
+    structure,
+    legs: picked.legs,
+    percent: input.percent,
+    collateral: input.collateral,
+    currency: input.underlying,
+    hedgePerUnit: attach && attach.perUnit,
+  })
+  if (!(sized.qty > 0)) return { error: sized.reason || 'Collateral cannot buy one contract.' }
+  return { sized, hedge: hedgeFromQty(attach, sized.qty, input.underlying, input.spot) }
+}
+
 function strikeAnchor(input) {
   const entry = input.route && num(input.route.entry)
   return entry != null && entry > 0 ? entry : input.spot
@@ -452,6 +558,7 @@ function tryOpen(input) {
     qty: sized.qty,
     risk: sized.risk,
     netPremium: sized.netPremium,
+    ...(extra && extra.hedge ? { hedge: extra.hedge } : {}),
     ...(strikeTarget != null ? {
       optionTarget: strikeTarget,
       targetRangePercent: input.targetRangePercent == null ? 100 : input.targetRangePercent,
@@ -464,14 +571,9 @@ function tryOpen(input) {
     const attemptSurface = (structure) => {
       const picked = selectSurfaceLegs(selectRoute(structure), priced.rows, anchor, { competition: input.competition })
       if (picked.error) return picked
-      const sized = sizeContracts({
-        structure,
-        legs: picked.legs,
-        percent: input.percent,
-        collateral: input.collateral,
-      })
-      if (sized.qty < 1) return { error: sized.reason }
-      return openedFrom(structure, picked, sized, { priceSource: 'surface', model: priced.model })
+      const fitted = sizedLegs(structure, picked, input)
+      if (fitted.error) return fitted
+      return openedFrom(structure, picked, fitted.sized, { priceSource: 'surface', model: priced.model, hedge: fitted.hedge })
     }
     const firstSurface = attemptSurface(input.route.structure)
     if (!firstSurface.error) return firstSurface
@@ -497,15 +599,11 @@ function tryOpen(input) {
     if (picked.error) return picked
     const pricedLegs = spreadIsPriced(picked.legs)
     if (!pricedLegs.ok) return { error: pricedLegs.reason }
-    const sized = sizeContracts({
-      structure,
-      legs: picked.legs,
-      percent: input.percent,
-      collateral: input.collateral,
-    })
-    if (sized.qty < 1) return { error: sized.reason }
-    return openedFrom(structure, picked, sized, {
+    const fitted = sizedLegs(structure, picked, input)
+    if (fitted.error) return fitted
+    return openedFrom(structure, picked, fitted.sized, {
       priceSource: input.priceSource === 'live' ? 'live' : priced.source,
+      hedge: fitted.hedge,
     })
   }
   const first = attempt(input.route.structure)

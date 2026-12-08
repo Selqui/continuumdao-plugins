@@ -125,12 +125,24 @@ function leftoverClose(row) {
   return names.length ? `Closing ${names.join(', ')}.` : ''
 }
 
+function hedgeSentence(row) {
+  const lines = []
+  for (const action of (row && row.actions) || []) {
+    if (!action || action.structure !== 'perpetual') continue
+    if (action.hedge === 'open' && action.reason === 'hedge') lines.push(`Hedge opened, qty ${action.qty}.`)
+    if (action.hedge === 'flatten') lines.push(`Hedge flattened, ${action.reason}.`)
+    if (action.hedge === 'reopen') lines.push(`Hedge reopened, qty ${action.qty}.`)
+  }
+  return lines.join(' ')
+}
+
 /** Open options name their target and invalidation when those prices exist. An empty book says there is no trade. */
 export function passDetail(row) {
   const live = liveSentence(row && row.live)
   const closing = leftoverClose(row)
+  const hedge = hedgeSentence(row)
   if (!live) {
-    if (closing) return closing
+    if (closing || hedge) return [closing, hedge].filter(Boolean).join('\n')
     const name = row && row.market ? String(row.market).trim() : ''
     const price = row && Number(row.spot) > 0 ? formatPrice(row.spot) : ''
     return name && price ? `No trade. ${name} price ${price}.` : 'No trade.'
@@ -144,7 +156,7 @@ export function passDetail(row) {
     : ''
   const head = [valueLine, levels.join(' ')].filter(Boolean).join('\n')
   const body = head ? `${head}\n${live}.` : `${live}.`
-  return closing ? `${body}\n${closing}` : body
+  return [body, closing, hedge].filter(Boolean).join('\n')
 }
 
 function levelText(action) {

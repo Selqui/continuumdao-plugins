@@ -49,6 +49,7 @@ export function fallbackChain({ underlying, spot, nowSec, expiry, vol, strikes }
         modelPrice: priced.price,
         side: 'inside',
         delta: priced.delta,
+        iv: vol,
       })
     }
   }
@@ -62,18 +63,25 @@ export function priceSnapshotChain(snapshot, model, expiry) {
   if (refused) return { error: priced.hestonReason || 'heston fit refused', rows: [], source: 'snapshot' }
   return {
     source: 'snapshot',
-    rows: priced.rows.map((row) => ({
-      instrumentName: row.instrumentName,
-      type: row.type,
-      strike: row.strike,
-      expiry: row.expiry,
-      bid: row.venue && row.venue.bid,
-      ask: row.venue && row.venue.ask,
-      modelPrice: row.modelPrice,
-      side: row.side,
-      delta: (row.venue && row.venue.delta != null) ? row.venue.delta : (row.greeks && row.greeks.delta),
-      reason: row.reason,
-    })),
+    rows: priced.rows.map((row) => {
+      const ticker = tickers.find((item) => item.instrumentName === row.instrumentName
+        || (item.type === row.type && num(item.strike) === num(row.strike)))
+      return {
+        instrumentName: row.instrumentName,
+        type: row.type,
+        strike: row.strike,
+        expiry: row.expiry,
+        bid: row.venue && row.venue.bid,
+        ask: row.venue && row.venue.ask,
+        modelPrice: row.modelPrice,
+        side: row.side,
+        delta: (row.venue && row.venue.delta != null) ? row.venue.delta : (row.greeks && row.greeks.delta),
+        iv: num(ticker && ticker.iv) ?? num(row.iv),
+        amountStep: num(ticker && (ticker.amountStep ?? ticker.amount_step)),
+        minimumAmount: num(ticker && (ticker.minimumAmount ?? ticker.minimum_amount)),
+        reason: row.reason,
+      }
+    }),
   }
 }
 
@@ -128,6 +136,7 @@ function fitSurface(snapshot, now, buyDeltaDays) {
       modelPrice: row.fair,
       side: sideOf(row.fair, bid, ask),
       delta: row.delta,
+      iv: row.iv,
     })
     byExpiry.set(key, list)
   }
@@ -157,6 +166,39 @@ export function venueRows(snapshot, expiry) {
  * Fair prices from the tested volatility surface. A failed fit is an error.
  * The same snapshot is fit once.
  */
+/** Black-Scholes value of one leg at a shocked index. The Heston fit is only stored for today's spot. */
+export function valueAtSpot({ type, strike, expiry, nowSec, spot, iv }) {
+  const vol = num(iv)
+  const time = expiry != null && nowSec != null ? yearFraction(nowSec, expiry) : null
+  if (!(vol > 0) || !(time > 0) || !(spot > 0) || !(strike > 0)) return null
+  try {
+    return blackScholesMerton({ type, spot, strike, vol, time, rate: 0, dividend: 0 }).price
+  } catch {
+    return null
+  }
+}
+
+/** Signed package loss from the current bid or ask to the invalidation. Null when a leg cannot be priced. */
+export function packageLoss(legs, invalidation, nowSec) {
+  const stop = num(invalidation)
+  if (!(stop > 0)) return null
+  let loss = 0
+  for (const leg of legs || []) {
+    const ref = leg && leg.action === 'buy' ? num(leg.ask) : num(leg && leg.bid)
+    const atStop = valueAtSpot({
+      type: leg && leg.type,
+      strike: leg && leg.strike,
+      expiry: leg && leg.expiry,
+      nowSec,
+      spot: stop,
+      iv: leg && leg.iv,
+    })
+    if (ref == null || atStop == null) return null
+    loss += leg.action === 'buy' ? (ref - atStop) : (atStop - ref)
+  }
+  return loss > 0 ? loss : null
+}
+
 export function priceSurfaceChain(snapshot, now, expiry, options = {}) {
   if (!snapshot || typeof snapshot !== 'object') return { error: 'The volatility surface needs a stored Derive snapshot.' }
   let book = surfaceCache.get(snapshot)
