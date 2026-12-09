@@ -1,6 +1,6 @@
 ---
-description: Long Derive option and perpetual hedge from one or more markets and one analysis type
-argument-hint: <market[,market...]> <analysisType> [analysis-period <period> <candles>] [dry-run|backtest|live] [percent] [start <Nd>] [buy-delta-days <n>] [sell-delta-days <n>] [model <name>] [competition] [message] [keygen <id>] [tradingAccount <id>]
+description: Long Derive option from one or more markets and one analysis type
+argument-hint: <market[,market...]> <analysisType> [analysis-period <period> <candles>] [dry-run|backtest|live] [percent] [start <Nd>] [buy-delta-days <n>] [sell-delta-days <n>] [no-sale-candles <n>] [model <name>] [competition] [message] [keygen <id>] [tradingAccount <id>]
 ---
 
 Load the `trade-bot-derive-naked` skill once, then follow it. Do not load that skill a second time.
@@ -26,9 +26,10 @@ Read the remainder from the left.
 - `analysis-period` takes the next token, `1h`, `4h`, `1d`, or `1w`. Pass it as `analysisPeriod`. The next whole number is the candle count. Pass it as `candleCount`. Both are required.
 - `buy-delta-days` takes the next whole number. Pass it as `buyDeltaDays`. It is required.
 - `sell-delta-days` takes the next whole number. Pass it as `sellDeltaDays`. It is required and must be below `buyDeltaDays`.
+- `no-sale-candles` takes the next whole number, at least 2. Pass it as `noSaleCandles`. It is required. It is not `percent`.
 - `model` takes the next token: `Black-Scholes`, `Binomial`, or `Heston`. Pass it as `model`. When the word is absent, the plugin uses Black-Scholes.
 - `start` takes the next token, a whole number of days with a `d` suffix, such as `30d`. Pass the number as `startDays`. It is only for `backtest`. When the word is absent, omit it.
-- A remaining number, or a number with `%`, is `percent`. Otherwise `percent` is 5. The day counts and the candle count after `analysis-period` are not `percent`.
+- A remaining number, or a number with `%`, is `percent`. Otherwise `percent` is 5. The day counts, the candle count after `analysis-period`, and the number after `no-sale-candles` are not `percent`.
 - `backtest`, `dry-run`, and `live` choose `mode`. If none is present, use `dry-run`.
 - The word `competition` turns that switch on. Leave it off when the word is absent.
 - When the word `message` is present, pass `message` true. Otherwise leave it off. On dry-run and live the plugin then posts the notes. Backtest does not post, even when the word is present.
@@ -37,4 +38,4 @@ Read the remainder from the left.
 
 Dry-run and live check whether the KeyGen Ethereum address is registered with Derive. Backtest does not. Registration lasts about 7 days. If `decision` is `login`, call `tool` once with `toolArguments`, wait `waitSeconds` (1 minute), then call this decision tool again with the same arguments. Do not stop for a person to sign. If that next result is `register`, call `tool` once with `toolArguments`, wait `waitSeconds`, then call this decision tool again. That call continues the analysis. Report `results` when they are present. If the same `decision` is still there after the wait, say that step did not finish and do not open a second copy of that signature.
 
-Quote `analysisRan` and `analysisCandleOpen` for each underlying. Quote `spanNote` when a backtest sets it. Live signs a new perpetual before an option buy, each with `ctm_derive_build_place_order_multisign`. A perpetual that only reduces the open hedge follows the option and is reduce-only. Pass `stopLoss` when the perpetual leg sets it. Wait until each request is broadcast before the next. This plugin does not sign.
+Quote `analysisRan` and `analysisCandleOpen` for each underlying. Quote `spanNote` when a backtest sets it. Sign each option payload with `ctm_derive_build_place_order_multisign`. Wait until each request is broadcast before the next. This plugin does not sign.

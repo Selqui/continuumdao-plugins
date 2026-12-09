@@ -4,26 +4,23 @@
  * The model price is not a fill.
  */
 
-import { perpInitialMargin } from './margin.js'
-import { priceSnapshotChain, valueAtSpot } from './price.js'
+import { priceSnapshotChain } from './price.js'
 import {
   MANAGE_SECONDS,
   analysisDue,
-  barDecision,
   clampBacktest,
   closeIsFavourable,
   deltaAllowed,
   episodeKey,
-  coverageFees,
   fitPackage,
-  hedgeCoinSize,
   intrinsicValue,
   legIsPriced,
   num,
-  perpStop,
-  priceThroughStrike,
+  optionExit,
   selectExpiry,
   selectLongLeg,
+  smoothedClose,
+  stampNoSale,
   snapshotAt,
 } from './select.js'
 
@@ -193,79 +190,6 @@ export async function walkBacktest(input) {
     book[slot] = { open: null, consumedEpisode: held.episode }
   }
 
-  function flattenHedge(slot, spot, snapshot, ts, reason) {
-    const held = book[slot].open
-    if (!held || !held.hedge || !(held.hedge.size > 0)) return
-    const touch = perpTouch(snapshot, spot, held.hedge.side === 'short' ? 'long' : 'short')
-    const hedgePnl = touch ? perpPnl(held.hedge, touch.price) : 0
-    cash += (held.hedge.margin || 0) + hedgePnl
-    held.reserved -= held.hedge.margin || 0
-    held.hedge = { side: held.hedge.side, size: 0, suspended: true, fill: null, margin: 0 }
-    ledger.push({
-      status: 'suspended',
-      slot,
-      reason,
-      pnl: money(hedgePnl),
-      balanceUsdc: money(cash),
-      ts,
-      ...(touch && touch.synthetic ? { perpFill: 'index' } : {}),
-    })
-  }
-
-  function tryReopen(slot, snapshot, spot) {
-    const held = book[slot].open
-    if (!held || !held.hedge || !held.hedge.suspended) return
-    const rows = pricedExpiry(snapshot, held.expiry, model, pricedCache).rows
-    const leg = quoteLeg(held.leg, rows)
-    const reference = num(leg.mark) ?? num(leg.bid)
-    const atStop = valueAtSpot({
-      type: held.leg.type,
-      strike: held.strike,
-      expiry: held.expiry,
-      nowSec: snapshot.ts,
-      spot: held.invalidation,
-      iv: leg.iv,
-    })
-    const lossPer = reference != null && atStop != null ? Math.max(0, reference - atStop) : null
-    const hedgeSide = held.side === 'long' ? 'short' : 'long'
-    const touch = perpTouch(snapshot, spot, hedgeSide)
-    if (lossPer == null || !touch) {
-      note('The hedge could not be priced.')
-      return
-    }
-    const distance = hedgeSide === 'short' ? touch.price - held.invalidation : held.invalidation - touch.price
-    const perp = snapshot && snapshot.perp
-    const fees = coverageFees({
-      option: leg,
-      perp,
-      index: num(leg.index) ?? spot,
-      mark: reference,
-      invalidation: held.invalidation,
-      valueAtInvalidation: atStop,
-      perpIndex: num(perp && perp.index) ?? spot,
-      perpMark: num(perp && perp.mark) ?? touch.price,
-      includeBuy: false,
-    })
-    const size = hedgeCoinSize({ lossPerContract: lossPer, contracts: held.qty, distance, ...fees })
-    const margin = size > 0 ? perpInitialMargin(input.underlying, size, spot) : Infinity
-    if (!(size > 0) || !(margin <= cash)) {
-      note(size > 0 ? 'Free collateral cannot reopen the perpetual.' : 'The hedge size is zero.')
-      return
-    }
-    cash -= margin
-    held.reserved += margin
-    held.hedge = { side: hedgeSide, size, fill: touch.price, suspended: false, synthetic: touch.synthetic }
-    ledger.push({
-      status: 'reopened',
-      slot,
-      side: hedgeSide,
-      amount: size,
-      price: money(touch.price),
-      balanceUsdc: money(cash),
-      ...(touch.synthetic ? { perpFill: 'index' } : {}),
-    })
-  }
-
   for (const ts of steps) {
     const snapshot = snapshotAt(input.snapshots, ts)
     if (!snapshot) {
@@ -309,24 +233,18 @@ export async function walkBacktest(input) {
       } else if (intrinsic > 0) {
         held.awaitingSettlement = true
       }
-      if (held.invalidated) continue
-      const decision = barDecision(held, bar, ts, closeIsFavourable(leg))
-      if (!decision) continue
-      if (decision.action === 'close') {
-        if (held.awaitingSettlement && !(leg.bid > 0)) {
-          if (decision.reason === 'invalidation') {
-            flattenHedge(slot, spot, snapshot, ts, 'invalidation')
-            held.invalidated = true
-          }
-          continue
-        }
-        closePackage(slot, decision.reason, spot, snapshot, ts)
-        continue
-      }
-      if ((decision.action === 'suspend' || decision.action === 'reopen') && held.hedge && held.hedge.size > 0) {
-        flattenHedge(slot, spot, snapshot, ts, 'strike')
-      }
-      if (decision.action === 'reopen') tryReopen(slot, snapshot, spot)
+      stampNoSale(held, ts)
+      const closes = (input.bars || []).filter((row) => row.timestampMs != null && row.timestampMs / 1000 <= ts).map((row) => row.close)
+      const exit = optionExit({
+        open: held,
+        nowSec: ts,
+        favourable: closeIsFavourable(leg),
+        smoothed: smoothedClose(closes, input.noSaleCandles),
+        previousBar: bar,
+        forming: null,
+        noSaleCandles: input.noSaleCandles,
+      })
+      if (exit && !(held.awaitingSettlement && !(leg.bid > 0))) closePackage(slot, exit.reason, spot, snapshot, ts)
     }
 
     const due = analysisDue(input.analysisCandles || [], period, ts, lastAnalysisOpen)
@@ -347,19 +265,26 @@ export async function walkBacktest(input) {
     }
     const slot = route.slot
     if (book[slot].open) {
-      if (route.entry > 0) book[slot].open.entry = route.entry
-      if (route.invalidation != null) book[slot].open.invalidation = route.invalidation
       if (route.target != null) book[slot].open.target = route.target
+      const held = book[slot].open
+      const rows = pricedExpiry(snapshot, held.expiry, model, pricedCache).rows
+      const leg = quoteLeg(held.leg, rows)
+      const closes = (input.bars || []).filter((row) => row.timestampMs != null && row.timestampMs / 1000 <= ts).map((row) => row.close)
+      const exit = optionExit({
+        open: held,
+        nowSec: ts,
+        favourable: closeIsFavourable(leg),
+        smoothed: smoothedClose(closes, input.noSaleCandles),
+        previousBar: bar,
+        forming: null,
+        noSaleCandles: input.noSaleCandles,
+      })
+      if (exit && !(held.awaitingSettlement && !(leg.bid > 0))) closePackage(slot, exit.reason, spot, snapshot, ts)
       continue
     }
     const key = episodeKey({ analysisType: input.analysisType, pattern: route.pattern, side: route.side })
     if (book[slot].consumedEpisode === key) {
       note('This pattern episode was already traded.')
-      continue
-    }
-    if ((bar.low != null && route.side === 'long' && bar.low <= route.invalidation)
-      || (bar.high != null && route.side === 'short' && bar.high >= route.invalidation)) {
-      note('The path has already traded through the invalidation.')
       continue
     }
     const expiryPick = selectExpiry(snapshot.tickers || [], ts, input.buyDeltaDays)
@@ -386,78 +311,41 @@ export async function walkBacktest(input) {
       note('The option is outside the competition delta band.')
       continue
     }
-    const through = priceThroughStrike(route.side, picked.leg.strike, spot)
-    const atStop = valueAtSpot({
-      type: picked.leg.type,
-      strike: picked.leg.strike,
-      expiry: picked.leg.expiry,
-      nowSec: ts,
-      spot: route.invalidation,
-      iv: picked.leg.iv,
-    })
-    const lossPer = atStop == null ? null : Math.max(0, picked.leg.ask - atStop)
-    const hedgeSide = route.side === 'long' ? 'short' : 'long'
-    const touch = perpTouch(snapshot, spot, hedgeSide)
-    const stop = touch ? perpStop(hedgeSide === 'short' ? 'sell' : 'buy', touch.price, picked.leg.strike) : null
-    const hedgeOn = !through && stop != null
-    const distance = !touch ? 0 : (hedgeSide === 'short' ? touch.price - route.invalidation : route.invalidation - touch.price)
-    const perp = snapshot && snapshot.perp
-    const fees = coverageFees({
-      option: picked.leg,
-      perp,
-      index: num(picked.leg.index) ?? spot,
-      mark: num(picked.leg.mark) ?? picked.leg.ask,
-      invalidation: route.invalidation,
-      valueAtInvalidation: atStop,
-      perpIndex: num(perp && perp.index) ?? spot,
-      perpMark: num(perp && perp.mark) ?? (touch && touch.price),
-      includeBuy: true,
-    })
     const fitted = fitPackage({
       currency: input.underlying,
       ask: picked.leg.ask,
-      lossPerContract: lossPer ?? 0,
-      distance,
       spot,
       budget: cash * ((input.percent ?? 5) / 100),
-      hedgeRequired: hedgeOn,
+      hedgeRequired: false,
       amountStep: picked.leg.amountStep,
       minimumAmount: picked.leg.minimumAmount,
-      ...fees,
     })
     if (!(fitted.qty > 0)) {
-      note(fitted.reason || 'Collateral cannot cover the option and the perpetual.')
+      note(fitted.reason || 'Collateral cannot cover the option.')
       continue
     }
     const premium = fitted.qty * picked.leg.ask
-    const margin = fitted.margin || 0
-    cash -= premium + margin
-    const hedge = hedgeOn
-      ? {
-        side: hedgeSide,
-        size: fitted.hedgeSize,
-        fill: touch.price,
-        suspended: false,
-        margin,
-        synthetic: touch.synthetic,
-        stop,
-      }
-      : { side: hedgeSide, size: 0, suspended: true, margin: 0 }
+    cash -= premium
     book[slot] = {
       open: {
-        ...route,
+        structure: route.structure,
+        side: route.side,
+        slot: route.slot,
+        pattern: route.pattern,
+        entry: route.entry,
+        target: route.target,
         leg: { ...picked.leg, fill: picked.leg.ask },
         strike: picked.leg.strike,
         expiry: picked.leg.expiry,
         qty: fitted.qty,
         premium,
-        reserved: premium + margin,
+        reserved: premium,
         openedAtSec: ts,
+        noSaleFromSec: ts,
         sellDeltaDays: input.sellDeltaDays,
         lastBid: picked.leg.bid > 0 ? picked.leg.bid : null,
         lastBidTs: picked.leg.bid > 0 ? num(snapshot.ts) : null,
         episode: key,
-        hedge,
       },
       consumedEpisode: key,
     }
@@ -469,10 +357,9 @@ export async function walkBacktest(input) {
       strike: picked.leg.strike,
       qty: fitted.qty,
       optionPrice: money(picked.leg.ask),
-      hedgeSize: hedge.size,
+      hedgeSize: 0,
       balanceUsdc: money(cash),
       ts,
-      ...(hedge.synthetic ? { perpFill: 'index' } : {}),
     })
   }
 

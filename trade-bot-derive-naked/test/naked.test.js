@@ -8,6 +8,9 @@ import {
   DAY_SECONDS,
   analysisDue,
   barDecision,
+  optionExit,
+  smoothedClose,
+  stampNoSale,
   flatThroughOpen,
   perpStop,
   stoppedHedge,
@@ -172,61 +175,109 @@ test('a forming 30-minute candle is read again after it closes', () => {
   assert.deepEqual(after.map((bar) => bar.timestampMs), [forming.timestampMs])
 })
 
-test('a bullish stop closes the option and the short', () => {
-  const decision = barDecision(longOpen(), { high: 101, low: 89, close: 91 }, 10, false)
-  assert.deepEqual(decision, { action: 'close', reason: 'invalidation' })
+function decideExit(extra = {}) {
+  const open = { ...longOpen(), noSaleFromSec: 1, ...(extra.open || {}) }
+  return optionExit({
+    open,
+    nowSec: extra.nowSec ?? 100_000,
+    favourable: extra.favourable ?? false,
+    smoothed: extra.smoothed,
+    previousBar: extra.previousBar ?? null,
+    forming: extra.forming ?? null,
+    noSaleCandles: extra.noSaleCandles ?? 2,
+  })
+}
+
+test('a wick through the strike does not sell while the smoothed index is above it', () => {
+  const decision = decideExit({ smoothed: 120, previousBar: { high: 140, low: 80, close: 120 } })
+  assert.equal(decision, null)
 })
 
-test('a close above the call strike flattens only the short', () => {
-  const decision = barDecision(longOpen(), { high: 112, low: 105, close: 111 }, 10, false)
-  assert.equal(decision.action, 'suspend')
+test('a smoothed index through the strike sells at the bid', () => {
+  const decision = decideExit({ smoothed: 100, favourable: false })
+  assert.deepEqual(decision, { action: 'close', reason: 'strike' })
 })
 
-test('a put already through the strike leaves the hedge off', () => {
-  const held = {
-    side: 'short',
-    entry: 1457,
-    strike: 1450,
-    invalidation: 1459,
-    sellDeltaDays: 2,
-    openedAtSec: 0,
-    hedge: { side: 'long', size: 1, suspended: false },
-  }
-  assert.equal(barDecision(held, { high: 1452, low: 1440, close: 1444 }, 10, false).action, 'suspend')
-  assert.equal(barDecision(held, { high: 1462, low: 1448, close: 1450 }, 10, false).reason, 'invalidation')
-  assert.equal(flatThroughOpen({ side: 'short', strike: 1450, hedge: { size: 0, suspended: true } }, 1437), false)
+test('a target wick sells only when the bid is fair', () => {
+  const previousBar = { high: 130, low: 120, close: 125 }
+  assert.deepEqual(decideExit({ smoothed: 120, previousBar, favourable: true }), { action: 'close', reason: 'target' })
+  assert.deepEqual(decideExit({ smoothed: 120, forming: previousBar, favourable: true }), { action: 'close', reason: 'target' })
+  assert.equal(decideExit({ smoothed: 120, previousBar, favourable: false }), null)
+  assert.equal(decideExit({ smoothed: 120, previousBar: { high: 100, low: 90, close: 95 }, favourable: true }), null)
+})
+
+test('a target changed on this run sells when it is already reached and the bid is fair', () => {
+  const decision = decideExit({
+    open: { target: 125 },
+    smoothed: 126,
+    favourable: true,
+  })
+  assert.deepEqual(decision, { action: 'close', reason: 'target' })
+})
+
+test('the no-sale window blocks the target and the strike, and the sell day still runs', () => {
+  const nowSec = 50_000
+  const held = decideExit({
+    open: { noSaleFromSec: nowSec },
+    nowSec,
+    smoothed: 50,
+    previousBar: { high: 200, low: 40, close: 50 },
+    favourable: true,
+  })
+  assert.equal(held, null)
+  const opened = 10 * DAY_SECONDS
+  const onSellDay = opened + 7 * DAY_SECONDS + 3600
+  const timed = decideExit({
+    open: { openedAtSec: opened, noSaleFromSec: onSellDay },
+    nowSec: onSellDay,
+    smoothed: 200,
+    favourable: true,
+  })
+  assert.deepEqual(timed, { action: 'close', reason: 'sell-delta' })
+})
+
+test('an option already open with no restart time is not sold on the first run', () => {
+  const open = longOpen()
+  delete open.noSaleFromSec
+  stampNoSale(open, 80_000)
+  assert.equal(open.noSaleFromSec, 80_000)
+  stampNoSale(open, 90_000)
+  assert.equal(open.noSaleFromSec, 80_000)
+  const first = optionExit({
+    open,
+    nowSec: 80_000,
+    favourable: true,
+    smoothed: 50,
+    previousBar: { high: 200, low: 40, close: 50 },
+    forming: null,
+    noSaleCandles: 4,
+  })
+  assert.equal(first, null)
+  const later = optionExit({
+    open,
+    nowSec: 80_000 + 4 * 1800,
+    favourable: false,
+    smoothed: 50,
+    previousBar: null,
+    forming: null,
+    noSaleCandles: 4,
+  })
+  assert.deepEqual(later, { action: 'close', reason: 'strike' })
+})
+
+test('a short series does not invent a smoothed price', () => {
+  assert.equal(smoothedClose([100, 101, 99], 4), null)
+  const calm = Array.from({ length: 32 }, () => 100)
+  calm[8] = 40
+  const last = smoothedClose(calm, 8)
+  assert.ok(Math.abs(last - 100) < 5)
+})
+
+test('a short stop above the entry is kept and one below the entry is refused', () => {
   assert.equal(perpStop('sell', 1410, 1425), 1425)
   assert.equal(perpStop('sell', 1496, 1425), null)
   assert.equal(stoppedHedge({ side: 'long', strike: 1425, hedge: { size: 0.4, suspended: false } }, 0, 1496), true)
-  assert.equal(stoppedHedge({ side: 'long', strike: 1425, hedge: { size: 0.4, suspended: false } }, -0.4, 1496), false)
-})
-
-test('a later close below the entry reopens the short', () => {
-  const held = longOpen({ hedge: { side: 'short', size: 0, suspended: true } })
-  const decision = barDecision(held, { high: 102, low: 97, close: 99 }, 10, false)
-  assert.equal(decision.action, 'reopen')
-})
-
-test('a bearish stop, strike, and reopen mirror the call', () => {
-  const held = {
-    side: 'short',
-    entry: 100,
-    strike: 90,
-    invalidation: 110,
-    sellDeltaDays: 7,
-    openedAtSec: 0,
-    hedge: { side: 'long', size: 1, suspended: false },
-  }
-  assert.equal(barDecision(held, { high: 111, low: 100, close: 108 }, 10, false).reason, 'invalidation')
-  assert.equal(barDecision(held, { high: 95, low: 88, close: 89 }, 10, false).action, 'suspend')
-  const flat = { ...held, hedge: { side: 'long', size: 0, suspended: true } }
-  assert.equal(barDecision(flat, { high: 102, low: 99, close: 101 }, 10, false).action, 'reopen')
-})
-
-test('a target touch does not sell an in-the-money call', () => {
-  const decision = barDecision(longOpen(), { high: 140, low: 120, close: 125 }, 10, true)
-  assert.equal(decision.action, 'suspend')
-  assert.notEqual(decision.reason, 'target')
+  assert.equal(flatThroughOpen({ side: 'short', strike: 1450, hedge: { size: 0, suspended: true } }, 1437), false)
 })
 
 test('the sell day sells an in-the-money call', () => {
@@ -481,7 +532,7 @@ test('a start after the last snapshot does not walk', () => {
   assert.match(gate.error, /after the last stored snapshot/)
 })
 
-test('an invalidation close receives the stored bid', async () => {
+test('a smoothed strike sale after the no-sale window receives the stored bid', async () => {
   const start = 1_700_000_000
   const expiry = start + 20 * DAY_SECONDS
   const ticker = (ts, bid, ask) => ({
@@ -501,10 +552,12 @@ test('an invalidation close receives the stored bid', async () => {
     }],
   })
   const openBar = { timestampMs: start * 1000, open: 100, high: 101, low: 99, close: 100 }
-  const stopBar = { timestampMs: (start + 1800) * 1000, open: 100, high: 100, low: 80, close: 85 }
+  const wickBar = { timestampMs: (start + 1800) * 1000, open: 100, high: 100, low: 80, close: 100 }
+  const stopBar = { timestampMs: (start + 3600) * 1000, open: 100, high: 100, low: 80, close: 85 }
   const walked = await walkBacktest({
-    snapshots: [ticker(start, 1, 1.2), ticker(start + 1800, 0.4, 0.5)],
-    bars: [openBar, stopBar],
+    snapshots: [ticker(start, 1, 1.2), ticker(start + 1800, 0.4, 0.5), ticker(start + 3600, 0.4, 0.5)],
+    bars: [openBar, wickBar, stopBar],
+    noSaleCandles: 2,
     analysisCandles: [{ timestampMs: (start - 4 * HOUR) * 1000, close: 100, high: 101, low: 99, open: 100 }],
     analysisPeriodSec: 4 * HOUR,
     candleCount: 1,
@@ -529,7 +582,7 @@ test('an invalidation close receives the stored bid', async () => {
   const closed = walked.ledger.find((row) => row.status === 'closed')
   assert.ok(closed)
   assert.equal(closed.optionPrice, 0.4)
-  assert.equal(closed.reason, 'invalidation')
+  assert.equal(closed.reason, 'strike')
   assert.equal(walked.analysisCalls, 1)
 })
 
@@ -829,13 +882,13 @@ test('a dead bid at or above intrinsic still sells the last real bid', async () 
 
 test('the opening cron note keeps the name and totals, and a change note does not repeat them', () => {
   const quiet = startMessage(
-    [{ market: 'ETH', spot: 2450.126, optionValue: 318.3, actions: [{ decision: 'nothing', reason: 'The buy is above the fair price.' }] }],
+    [{ market: 'ETH', spot: 2450.126, smoothed: 2440.118, optionValue: 318.3, actions: [{ decision: 'nothing', reason: 'The buy is above the fair price.' }] }],
     { subaccountId: 124298, balance: 1000 },
   )
   assert.equal(quiet, [
     'trade-bot-derive-naked',
     'Subaccount 124298 collateral 1000.00 USDC',
-    'ETH 2450.13',
+    'ETH 2450.13 · smoothed 2440.12',
     'Options 318.30 USDC',
     'Total 1318.30 USDC',
     'No trade',
@@ -844,17 +897,19 @@ test('the opening cron note keeps the name and totals, and a change note does no
     [{
       market: 'ETH',
       spot: 1510.16,
+      smoothed: 1488.2,
       optionValue: 85.34,
-      live: [{ slot: 'call', entry: 1424.2, target: 1678.37, invalidation: 1422.78 }],
-      actions: [{ decision: 'nothing', reason: 'The open option stays. The entry and invalidation move to the new idea.', slot: 'call', entry: 1424.2, target: 1678.37, invalidation: 1422.78 }],
+      live: [{ slot: 'call', strike: 1425, target: 1678.37 }],
+      actions: [{ decision: 'nothing', reason: 'The open option stays. The target moves to the new idea.', slot: 'call', strike: 1425, target: 1678.37 }],
     }],
     { subaccountId: 124298, balance: 146.6 },
   )
-  assert.match(held, /ETH 1510\.16\nCall entry 1424\.2 · target 1678\.37 · invalidation 1422\.78/)
+  assert.match(held, /ETH 1510\.16 · smoothed 1488\.2\nCall stop 1425 · target 1678\.37/)
+  assert.doesNotMatch(held, /invalidation|1422/)
   assert.match(changeMessage([{
     market: 'ETH',
-    actions: [{ decision: 'nothing', reason: 'The open option stays. The entry and invalidation move to the new idea.', slot: 'call', entry: 1424.2, target: 1678.37, invalidation: 1422.78 }],
-  }]), /Keeping the existing ETH call · entry 1424\.2 · target 1678\.37 · invalidation 1422\.78/)
+    actions: [{ decision: 'nothing', reason: 'The open option stays. The target moves to the new idea.', slot: 'call', strike: 1425, target: 1678.37 }],
+  }]), /Keeping the existing ETH call · stop 1425 · target 1678\.37/)
   assert.equal(changeMessage([{ market: 'ETH', actions: [{ decision: 'nothing', reason: 'The buy is above the fair price.' }] }]), '')
 
   const book = [{
@@ -864,7 +919,7 @@ test('the opening cron note keeps the name and totals, and a change note does no
     actions: [
       { decision: 'open', reason: 'A new analysis candle is clear.', instrumentName: 'ETH-20261211-1600-C', qty: 0.44, price: 12.5, pattern: 'Bear Flag' },
       { decision: 'close', reason: 'strike', instrumentName: 'ETH-PERP', amount: 0.12, direction: 'buy' },
-      { decision: 'nothing', reason: 'The open option stays. The entry and invalidation move to the new idea.', slot: 'call' },
+      { decision: 'nothing', reason: 'The open option stays. The target moves to the new idea.', slot: 'call', strike: 1425, target: 1565 },
     ],
   }]
   assert.doesNotMatch(startMessage(book, { subaccountId: 124298, balance: 950.5 }), /No trade/)
@@ -881,6 +936,7 @@ test('the opening cron note keeps the name and totals, and a change note does no
     [{ market: 'ETH', error: 'The live book was not read.' }],
     { subaccountId: 124298, balance: 1000 },
   )
+  assert.match(failed, /ETH unavailable · smoothed unavailable/)
   assert.match(failed, /Options unavailable/)
   assert.match(failed, /Total unavailable/)
   assert.doesNotMatch(failed, /No trade/)

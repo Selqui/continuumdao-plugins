@@ -2,17 +2,16 @@
  * trade-bot-derive-naked
  *
  * One tool, derive_naked_decision. Cron is every 30 minutes.
- * Each run checks the index, the hedge, and the sell day.
+ * Each run checks the smoothed index, the target wick, and the sell day.
  * The analysis runs only when a new analysis-period candle has closed.
  * The plugin never signs.
  */
 
 import { tradingSubaccount } from './account.js'
 import { walkBacktest } from './backtest.js'
-import { fetchDeriveOptionBook, fetchDerivePerp, fetchDeriveSettlementPrice } from './deriveBook.js'
-import { perpInitialMargin } from './margin.js'
+import { fetchDeriveOptionBook, fetchDeriveSettlementPrice } from './deriveBook.js'
 import { messageRequested, publishTradeNotes, tradeNotices } from './notify.js'
-import { priceSnapshotChain, realizedVol, valueAtSpot } from './price.js'
+import { priceSnapshotChain, realizedVol } from './price.js'
 import {
   ANALYSIS_PERIODS,
   ANALYSIS_TYPES,
@@ -21,31 +20,25 @@ import {
   PAPER_COLLATERAL,
   accountBook,
   analysisDue,
-  managementBars,
   bookEntries,
   closeIsFavourable,
   competitionAllows,
   deltaAllowed,
   episodeKey,
-  coverageFees,
   fitPackage,
-  hedgeCoinSize,
+  formingBar,
   intrinsicValue,
+  latestClosedBar,
   legIsPriced,
-  insertOpeningPerp,
-  netPerpOrder,
-  perpOrderReduces,
+  optionExit,
   reconcileOpen,
   num,
   parseModel,
   parseUnderlyings,
-  pathHitsInvalidation,
-  priceThroughStrike,
-  perpStop,
-  stoppedHedge,
   registrationStep,
-  replayPath,
   routeStructure,
+  smoothedClose,
+  stampNoSale,
   selectExpiry,
   selectLongLeg,
   snapshotAt,
@@ -178,22 +171,6 @@ function optionPayload(direction, leg, quantity, limitPrice, subaccountId) {
   }
 }
 
-function perpPayload(order, limitPrice, subaccountId) {
-  return {
-    kind: 'derive-perp',
-    ...(subaccountId != null ? { subaccountId } : {}),
-    legs: [{
-      instrumentName: order.instrumentName,
-      direction: order.direction,
-      amount: String(order.amount),
-      limitPrice: String(limitPrice),
-      ...(order.stopLoss != null ? { stopLoss: String(order.stopLoss) } : {}),
-      ...(order.reduceOnly ? { reduceOnly: true } : {}),
-      ...(subaccountId != null ? { subaccountId } : {}),
-    }],
-  }
-}
-
 function reservedTotal(state) {
   let total = 0
   for (const book of Object.values(state || {})) {
@@ -307,7 +284,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'derive_naked_decision',
-    description: 'Decide a long Derive call or put plus a perpetual hedge. The cron is every 30 minutes and is not an argument. Each run checks price, invalidation, the strike, a hedge reopen, and the sell day. Analysis runs only when a new analysis-period candle has closed. A bullish idea buys a call above the entry and shorts the perpetual at the touch. A bearish idea buys a put below the entry and buys the perpetual. The target does not sell the option. percent covers the option premium and the perpetual margin. Backtest uses stored bid and ask only. Live is unsigned.',
+    description: 'Decide a long Derive call or put. The cron is every 30 minutes and is not an argument. Each run checks the smoothed index, a target wick, and the sell day. Analysis runs only when a new analysis-period candle has closed. A bullish idea buys a call above the entry. A bearish idea buys a put below the entry. There is no perpetual. percent covers the option premium. Backtest uses stored bid and ask only. Live is unsigned.',
     parameters: {
       underlyings: { type: 'string', description: 'Derive underlyings in order, such as ETH, BTC. A contract address is rejected.' },
       asset: { type: 'string', description: 'One Derive underlying, or several separated by commas.' },
@@ -318,8 +295,9 @@ export default async function plugin(pi) {
       competition: { type: 'boolean', description: 'When true, only RWA underlyings and absolute delta 0.10 to 0.60.' },
       buyDeltaDays: { type: 'number', description: 'Expiry is the listed date this many UTC days from today.' },
       sellDeltaDays: { type: 'number', description: 'Sell this many UTC days after entry. Must be below buyDeltaDays.' },
+      noSaleCandles: { type: 'number', description: '30-minute candles. Fourier cutoff and the no-sale window after the fill. At least 2.' },
       model: { type: 'string', description: 'Black-Scholes, Binomial, or Heston. Default Black-Scholes. Not the backtest fill.' },
-      percent: { type: 'number', description: 'Percent of free collateral for a new option plus its perpetual. Default 5.' },
+      percent: { type: 'number', description: 'Percent of free collateral for a new option premium. Default 5.' },
       startDays: { type: 'number', description: 'Backtest only. Start this many days before the run. Clamped to the first snapshot.' },
       analysisSettings: { type: 'object', description: 'Desk settings passed in by the caller. This plugin does not read trade-desk.yaml.' },
       message: { type: 'boolean', description: 'When true, and mode is not backtest, post the note to Telegram and to one KeyGen thread.' },
@@ -359,6 +337,8 @@ export default async function plugin(pi) {
       if (!Number.isInteger(buyDeltaDays) || buyDeltaDays < 1) return { error: 'buyDeltaDays must be a whole number of at least 1.' }
       if (!Number.isInteger(sellDeltaDays) || sellDeltaDays < 0) return { error: 'sellDeltaDays must be a whole number of at least 0.' }
       if (!(sellDeltaDays < buyDeltaDays)) return { error: 'sellDeltaDays must be below buyDeltaDays.' }
+      const noSaleCandles = Math.floor(Number(args.noSaleCandles))
+      if (!Number.isInteger(noSaleCandles) || noSaleCandles < 2) return { error: 'noSaleCandles must be a whole number of at least 2.' }
       const parsedModel = parseModel(args.model)
       if (parsedModel.error) return { error: parsedModel.error }
       const competition = asBool(args.competition)
@@ -411,6 +391,7 @@ export default async function plugin(pi) {
           mode,
           buyDeltaDays,
           sellDeltaDays,
+          noSaleCandles,
           model: parsedModel.model,
           competition,
           percent,
@@ -456,7 +437,7 @@ export default async function plugin(pi) {
 
 async function decideMarket(input) {
   const {
-    market, analysisPeriod, candleCount, analysisType, mode, buyDeltaDays, sellDeltaDays, model,
+    market, analysisPeriod, candleCount, analysisType, mode, buyDeltaDays, sellDeltaDays, noSaleCandles, model,
     competition, percent, startDays, settings, state, userFolder, budget, subaccountId, liveBook,
     pi, ideas, ohlcv, derive,
   } = input
@@ -468,7 +449,7 @@ async function decideMarket(input) {
   let manageBars
   try {
     analysisCandles = await fetchCandles(derive, ohlcv, market, analysisPeriod, candleCount + 1)
-    manageBars = await fetchCandles(derive, ohlcv, market, '30m', 48 * 2)
+    manageBars = await fetchCandles(derive, ohlcv, market, '30m', Math.max(96, noSaleCandles * 4))
   } catch (err) {
     return { market, error: err instanceof Error ? err.message : String(err) }
   }
@@ -490,6 +471,7 @@ async function decideMarket(input) {
       candleCount,
       buyDeltaDays,
       sellDeltaDays,
+      noSaleCandles,
       percent,
       model,
       competition,
@@ -523,15 +505,11 @@ async function decideMarket(input) {
     }
     chain = { snapshot: snapshotAt(stored, Number.POSITIVE_INFINITY), bookNote: 'The live Derive book was not read. The stored snapshots were used.' }
   }
-  let perp = null
-  let perpNote = ''
-  try {
-    perp = await fetchDerivePerp(market)
-  } catch (err) {
-    perpNote = err instanceof Error ? err.message : String(err)
-  }
   const spot = manageBars.length ? manageBars[manageBars.length - 1].close : 0
-  const fresh = managementBars(manageBars, book.lastManagedAt, MANAGE_SECONDS, Date.now() / 1000)
+  const runSec = Date.now() / 1000
+  const closedManage = latestClosedBar(manageBars, MANAGE_SECONDS, runSec)
+  const openManage = formingBar(manageBars, MANAGE_SECONDS, runSec)
+  const smoothed = smoothedClose((manageBars || []).map((bar) => bar.close), noSaleCandles)
   const vol = realizedVol(analysisCandles.map((bar) => bar.close), (365.25 * 24) / (PERIOD_HOURS[analysisPeriod] || 4))
 
   function rowsFor(expiry) {
@@ -543,10 +521,32 @@ async function decideMarket(input) {
     return chain.priced.rows || []
   }
 
-  function touch(side) {
-    if (!perp) return spot > 0 ? { price: spot, synthetic: true } : null
-    const price = side === 'short' ? perp.bid : perp.ask
-    return price > 0 ? { price, synthetic: false } : null
+  function sellOpen(slot, reason) {
+    const entry = book[slot]
+    const open = entry && entry.open
+    if (!open) return
+    const rows = rowsFor(open.expiry)
+    const leg = quoteOpen(open, rows)
+    const intrinsic = intrinsicValue(open.leg.type, open.strike, spot)
+    if (!(leg.bid > 0)) {
+      if (intrinsic > 0) open.awaitingSettlement = true
+      else actions.push({ market, decision: 'nothing', reason: 'The option bid is missing.', slot })
+      return
+    }
+    actions.push({
+      market,
+      decision: 'close',
+      reason,
+      slot,
+      structure: open.structure,
+      qty: open.qty,
+      instrumentName: open.leg.instrumentName,
+      price: leg.bid,
+      ...(mode === 'live' ? { payload: optionPayload('sell', open.leg, open.qty, leg.bid, subaccountId), subaccountId } : {}),
+    })
+    budget.collateral += open.premium || 0
+    entry.open = null
+    entry.consumedEpisode = open.episode
   }
 
   const waiting = new Set()
@@ -584,6 +584,7 @@ async function decideMarket(input) {
     const entry = book[slot]
     const open = entry && entry.open
     if (!open) continue
+    delete open.invalidation
     const rows = rowsFor(open.expiry)
     const leg = quoteOpen(open, rows)
     const intrinsic = intrinsicValue(open.leg.type, open.strike, spot)
@@ -612,9 +613,7 @@ async function decideMarket(input) {
         settlementPrice,
         optionFill: 'settlement',
       })
-      if (open.hedge && open.hedge.size > 0) budget.collateral += open.hedge.margin || 0
       budget.collateral += open.premium || 0
-      open.hedge = { ...(open.hedge || {}), size: 0, suspended: true, margin: 0 }
       entry.open = null
       entry.consumedEpisode = open.episode
       continue
@@ -637,7 +636,6 @@ async function decideMarket(input) {
         optionFillTs: open.lastBidTs,
         ...(mode === 'live' ? { payload: optionPayload('sell', open.leg, open.qty, open.lastBid, subaccountId), subaccountId } : {}),
       })
-      if (open.hedge && open.hedge.size > 0) budget.collateral += open.hedge.margin || 0
       budget.collateral += open.premium || 0
       entry.open = null
       entry.consumedEpisode = open.episode
@@ -645,127 +643,19 @@ async function decideMarket(input) {
     } else if (intrinsic > 0) {
       open.awaitingSettlement = true
     }
-    if (open.invalidated) continue
-    const events = replayPath(open, fresh, (bar) => closeIsFavourable(quoteOpen(open, rows)))
-    for (const event of events) {
-      if (event.action === 'close') {
-        if (open.awaitingSettlement && !(leg.bid > 0)) {
-          if (event.reason === 'invalidation') {
-            const closing = open.hedge && open.hedge.size > 0 ? open.hedge : null
-            if (closing) budget.collateral += closing.margin || 0
-            open.hedge = { ...(open.hedge || {}), size: 0, suspended: true, margin: 0 }
-            open.invalidated = true
-            actions.push({
-              market,
-              decision: 'close',
-              reason: 'invalidation',
-              slot,
-              instrumentName: `${market}-PERP`,
-              hedge: 'flat',
-              ...(closing ? { amount: closing.size, direction: closing.side === 'short' ? 'buy' : 'sell' } : {}),
-            })
-          }
-          break
-        }
-        if (!(leg.bid > 0)) {
-          actions.push({ market, decision: 'nothing', reason: 'The option bid is missing.', slot })
-          break
-        }
-        actions.push({
-          market,
-          decision: 'close',
-          reason: event.reason,
-          slot,
-          structure: open.structure,
-          qty: open.qty,
-          instrumentName: open.leg.instrumentName,
-          price: leg.bid,
-          ...(mode === 'live' ? { payload: optionPayload('sell', open.leg, open.qty, leg.bid, subaccountId), subaccountId } : {}),
-        })
-        if (open.hedge && open.hedge.size > 0) {
-          budget.collateral += open.hedge.margin || 0
-        }
-        budget.collateral += open.premium || 0
-        entry.open = null
-        entry.consumedEpisode = open.episode
-        break
-      }
-      if (event.action === 'suspend') {
-        const closing = open.hedge && open.hedge.size > 0 ? open.hedge : null
-        if (closing) budget.collateral += closing.margin || 0
-        open.hedge = { ...(open.hedge || {}), size: 0, suspended: true, margin: 0 }
-        actions.push({
-          market,
-          decision: 'close',
-          reason: 'strike',
-          slot,
-          instrumentName: `${market}-PERP`,
-          hedge: 'flat',
-          ...(closing ? { amount: closing.size, direction: closing.side === 'short' ? 'buy' : 'sell' } : {}),
-        })
-      }
-      if (event.action === 'reopen') {
-        if (open.hedge && open.hedge.size > 0) {
-          budget.collateral += open.hedge.margin || 0
-          open.reserved = Math.max(0, (open.reserved || 0) - (open.hedge.margin || 0))
-        }
-        const reference = num(leg.mark) ?? num(leg.bid)
-        const atStop = valueAtSpot({
-          type: open.leg.type,
-          strike: open.strike,
-          expiry: open.expiry,
-          nowSec,
-          spot: open.invalidation,
-          iv: leg.iv,
-        })
-        const lossPer = reference == null || atStop == null ? null : Math.max(0, reference - atStop)
-        const hedgeSide = open.side === 'long' ? 'short' : 'long'
-        const fill = touch(hedgeSide)
-        const distance = fill ? (hedgeSide === 'short' ? fill.price - open.invalidation : open.invalidation - fill.price) : 0
-        const fees = coverageFees({
-          option: leg,
-          perp,
-          index: num(leg.index) ?? spot,
-          mark: reference,
-          invalidation: open.invalidation,
-          valueAtInvalidation: atStop,
-          perpIndex: num(perp && perp.index) ?? spot,
-          perpMark: num(perp && perp.mark) ?? (fill && fill.price),
-          includeBuy: false,
-        })
-        const size = lossPer == null ? 0 : hedgeCoinSize({ lossPerContract: lossPer, contracts: open.qty, distance, ...fees })
-        const margin = size > 0 && spot > 0 ? perpInitialMargin(market, size, spot) : Infinity
-        if (!(size > 0) || !(margin <= budget.collateral)) {
-          actions.push({
-            market,
-            decision: 'nothing',
-            reason: size > 0 ? 'Free collateral cannot reopen the perpetual.' : 'The hedge size is zero.',
-            slot,
-          })
-          open.hedge = { ...(open.hedge || {}), suspended: true, size: 0 }
-          continue
-        }
-        budget.collateral -= margin
-        open.reserved = (open.reserved || 0) + margin
-        open.hedge = { side: hedgeSide, size, fill: fill.price, suspended: false, margin, synthetic: fill.synthetic }
-        actions.push({
-          market,
-          decision: 'open',
-          reason: 'entry',
-          slot,
-          instrumentName: `${market}-PERP`,
-          direction: hedgeSide === 'short' ? 'sell' : 'buy',
-          amount: size,
-          price: fill.price,
-          ...(fill.synthetic ? { perpFill: 'index' } : {}),
-        })
-      }
-    }
+    stampNoSale(open, runSec)
+    const exit = optionExit({
+      open,
+      nowSec: runSec,
+      favourable: closeIsFavourable(leg),
+      smoothed,
+      previousBar: closedManage,
+      forming: openManage,
+      noSaleCandles,
+    })
+    if (exit) sellOpen(slot, exit.reason)
   }
-  if (fresh.length) {
-    const last = fresh[fresh.length - 1]
-    book.lastManagedAt = last.timestampMs != null ? last.timestampMs / 1000 : nowSec
-  }
+  if (closedManage) book.lastManagedAt = closedManage.timestampMs / 1000
 
   const due = analysisDue(analysisCandles, periodSec, nowSec, book.lastAnalysisOpen)
   let analysisRan = false
@@ -790,24 +680,34 @@ async function decideMarket(input) {
         const slot = route.slot
         const entry = book[slot]
         if (entry.open) {
-          if (route.entry > 0) entry.open.entry = route.entry
-          if (route.invalidation != null) entry.open.invalidation = route.invalidation
+          const nextTarget = route.target != null ? route.target : entry.open.target
+          const moved = route.target != null && route.target !== entry.open.target
           if (route.target != null) entry.open.target = route.target
-          actions.push({
-            market,
-            decision: 'nothing',
-            reason: 'The open option stays. The entry and invalidation move to the new idea.',
-            slot,
-            entry: route.entry,
-            target: route.target,
-            invalidation: route.invalidation,
+          if (moved) {
+            actions.push({
+              market,
+              decision: 'nothing',
+              reason: 'The open option stays. The target moves to the new idea.',
+              slot,
+              strike: entry.open.strike,
+              target: nextTarget,
+            })
+          }
+          const leg = quoteOpen(entry.open, rowsFor(entry.open.expiry))
+          const exit = optionExit({
+            open: entry.open,
+            nowSec: runSec,
+            favourable: closeIsFavourable(leg),
+            smoothed,
+            previousBar: closedManage,
+            forming: openManage,
+            noSaleCandles,
           })
+          if (exit) sellOpen(slot, exit.reason)
         } else {
           const key = episodeKey({ analysisType, pattern: route.pattern, side: route.side })
           if (entry.consumedEpisode === key) {
             actions.push({ market, decision: 'nothing', reason: 'This pattern episode was already traded.', slot })
-          } else if (pathHitsInvalidation(route, fresh)) {
-            actions.push({ market, decision: 'nothing', reason: 'The path has already traded through the invalidation.', slot })
           } else {
             const expiryPick = selectExpiry(chain.snapshot.tickers || [], nowSec, buyDeltaDays)
             const pricedRows = expiryPick ? rowsFor(expiryPick.expiry) : []
@@ -820,78 +720,43 @@ async function decideMarket(input) {
             else if (!priced.ok) actions.push({ market, decision: 'nothing', reason: priced.reason })
             else if (!deltaAllowed(picked.leg, competition)) actions.push({ market, decision: 'nothing', reason: 'The option is outside the competition delta band.' })
             else {
-              const through = priceThroughStrike(route.side, picked.leg.strike, spot)
-              const hedgeSide = route.side === 'long' ? 'short' : 'long'
-              const fill = touch(hedgeSide)
-              const stop = fill ? perpStop(hedgeSide === 'short' ? 'sell' : 'buy', fill.price, picked.leg.strike) : null
-              const hedgeOn = !through && stop != null
               const iv = picked.leg.iv > 0 ? picked.leg.iv : vol
-              const atStop = valueAtSpot({
-                type: picked.leg.type,
-                strike: picked.leg.strike,
-                expiry: picked.leg.expiry,
-                nowSec,
-                spot: route.invalidation,
-                iv,
-              })
-              const lossPer = atStop == null ? 0 : Math.max(0, picked.leg.ask - atStop)
-              const distance = !fill ? 0 : (hedgeSide === 'short' ? fill.price - route.invalidation : route.invalidation - fill.price)
-              const fees = coverageFees({
-                option: picked.leg,
-                perp,
-                index: num(picked.leg.index) ?? spot,
-                mark: num(picked.leg.mark) ?? picked.leg.ask,
-                invalidation: route.invalidation,
-                valueAtInvalidation: atStop,
-                perpIndex: num(perp && perp.index) ?? spot,
-                perpMark: num(perp && perp.mark) ?? (fill && fill.price),
-                includeBuy: true,
-              })
               const fitted = fitPackage({
                 currency: market,
                 ask: picked.leg.ask,
-                lossPerContract: lossPer,
-                distance,
                 spot,
                 budget: budget.collateral * (percent / 100),
-                hedgeRequired: hedgeOn,
+                hedgeRequired: false,
                 amountStep: picked.leg.amountStep,
                 minimumAmount: picked.leg.minimumAmount,
-                ...fees,
               })
               if (!(fitted.qty > 0)) {
                 actions.push({ market, decision: 'nothing', reason: fitted.reason })
               } else {
-                const hedge = hedgeOn
-                  ? {
-                    side: hedgeSide,
-                    size: fitted.hedgeSize,
-                    fill: fill.price,
-                    suspended: false,
-                    margin: fitted.margin,
-                    synthetic: fill.synthetic,
-                    stop,
-                  }
-                  : { side: hedgeSide, size: 0, suspended: true, margin: 0 }
                 entry.open = {
-                  ...route,
+                  structure: route.structure,
+                  side: route.side,
+                  slot: route.slot,
+                  pattern: route.pattern,
+                  entry: route.entry,
+                  target: route.target,
                   analysisType,
                   leg: { ...picked.leg, iv, fill: picked.leg.ask },
                   strike: picked.leg.strike,
                   expiry: picked.leg.expiry,
                   qty: fitted.qty,
                   premium: fitted.premium,
-                  reserved: fitted.used,
-                  openedAtSec: nowSec,
+                  reserved: fitted.premium,
+                  openedAtSec: runSec,
+                  noSaleFromSec: runSec,
                   sellDeltaDays,
                   lastBid: picked.leg.bid > 0 ? picked.leg.bid : null,
                   lastBidTs: picked.leg.bid > 0 ? nowSec : null,
                   episode: key,
-                  hedge,
                   expiryShifted: expiryPick.shifted,
                 }
                 if (mode !== 'live') entry.consumedEpisode = key
-                budget.collateral = Math.max(0, budget.collateral - fitted.used)
+                budget.collateral = Math.max(0, budget.collateral - fitted.premium)
                 actions.push({
                   market,
                   decision: 'open',
@@ -899,8 +764,6 @@ async function decideMarket(input) {
                   slot,
                   structure: route.structure,
                   side: route.side,
-                  entry: route.entry,
-                  invalidation: route.invalidation,
                   target: route.target,
                   strike: picked.leg.strike,
                   qty: fitted.qty,
@@ -908,19 +771,6 @@ async function decideMarket(input) {
                   ...(route.pattern ? { pattern: route.pattern } : {}),
                   ...(mode === 'live' ? { payload: optionPayload('buy', picked.leg, fitted.qty, picked.leg.ask, subaccountId), subaccountId } : {}),
                 })
-                if (hedge.size > 0) {
-                  actions.push({
-                    market,
-                    decision: 'open',
-                    reason: 'hedge',
-                    slot,
-                    instrumentName: `${market}-PERP`,
-                    direction: hedgeSide === 'short' ? 'sell' : 'buy',
-                    amount: hedge.size,
-                    price: fill.price,
-                  ...(fill.synthetic ? { perpFill: 'index' } : {}),
-                })
-                }
               }
             }
           }
@@ -941,63 +791,14 @@ async function decideMarket(input) {
     optionValue += (open.qty || 0) * mark
   }
 
-  const liveSigned = liveBook ? (liveBook.held.get(`${market}-PERP`) || 0) : signedFromBook(book)
-  if (mode === 'live') {
-    for (const slot of ['call', 'put']) {
-      const open = book[slot] && book[slot].open
-      if (!stoppedHedge(open, liveSigned, spot)) continue
-      budget.collateral += open.hedge.margin || 0
-      open.reserved = Math.max(0, (open.reserved || 0) - (open.hedge.margin || 0))
-      open.hedge = { ...open.hedge, size: 0, suspended: true, margin: 0 }
-    }
-  }
-  let callOpen = waiting.has('call') ? null : book.call.open
-  let putOpen = waiting.has('put') ? null : book.put.open
-  for (let pass = 0; pass < 2 && mode === 'live'; pass += 1) {
-    const net = netPerpOrder(market, callOpen, putOpen, liveSigned)
-    if (!net) break
-    const limit = net.direction === 'sell' ? (perp && perp.bid) : (perp && perp.ask)
-    if (!(limit > 0)) break
-    const reduces = perpOrderReduces(liveSigned, net.direction)
-    const source = net.direction === 'sell' ? callOpen : putOpen
-    const stop = reduces ? null : perpStop(net.direction, limit, source && source.strike)
-    if (!reduces && stop == null) {
-      if (source && source.hedge && source.hedge.size > 0) {
-        budget.collateral += source.hedge.margin || 0
-        source.reserved = Math.max(0, (source.reserved || 0) - (source.hedge.margin || 0))
-        source.hedge = { ...source.hedge, size: 0, suspended: true, margin: 0 }
-      }
-      callOpen = waiting.has('call') ? null : book.call.open
-      putOpen = waiting.has('put') ? null : book.put.open
-      continue
-    }
-    const perpAction = {
-      market,
-      decision: net.desired === 0 ? 'close' : 'open',
-      reason: 'net',
-      instrumentName: net.instrumentName,
-      direction: net.direction,
-      amount: net.amount,
-      price: limit,
-      payload: perpPayload({
-        ...net,
-        reduceOnly: reduces,
-        ...(stop != null ? { stopLoss: stop } : {}),
-      }, limit, subaccountId),
-      subaccountId,
-    }
-    actions = reduces ? [...actions, perpAction] : insertOpeningPerp(actions, perpAction)
-    break
-  }
-
   return {
     market,
     analysisType,
     spot,
+    smoothed,
     analysisRan,
     ...(due.open != null ? { analysisCandleOpen: due.open } : {}),
     ...(chain && chain.bookNote ? { bookNote: chain.bookNote } : {}),
-    ...(perpNote ? { perpNote } : {}),
     actions,
     optionValue,
     live: ['call', 'put'].filter((slot) => book[slot].open).map((slot) => ({
@@ -1005,19 +806,10 @@ async function decideMarket(input) {
       structure: book[slot].open.structure,
       side: book[slot].open.side,
       strike: book[slot].open.strike,
-      entry: book[slot].open.entry,
       target: book[slot].open.target,
-      invalidation: book[slot].open.invalidation,
       qty: book[slot].open.qty,
-      hedge: book[slot].open.hedge,
     })),
   }
-}
-
-function signedFromBook(book) {
-  const call = book.call.open && book.call.open.hedge && book.call.open.hedge.side === 'short' ? book.call.open.hedge.size : 0
-  const put = book.put.open && book.put.open.hedge && book.put.open.hedge.side === 'long' ? book.put.open.hedge.size : 0
-  return (put || 0) - (call || 0)
 }
 
 export { ANALYSIS_TYPES, ANALYSIS_PERIODS }

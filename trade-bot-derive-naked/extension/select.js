@@ -528,20 +528,124 @@ function backThroughEntry(open, bar) {
 }
 
 /**
- * One management bar. Invalidation and the sell day close the option and its hedge.
- * A close through the strike flattens only the hedge. A later close back through the
- * entry reopens it. A wick through the strike that closes back through the entry reopens.
+ * Fourier low-pass. Cycles shorter than `periodCandles` are removed and the mean is kept.
+ * Returns null when the series is not longer than the cutoff.
  */
-export function barDecision(open, bar, nowSec, favourable) {
+export function lowpass(values, periodCandles) {
+  const period = Math.floor(Number(periodCandles))
+  const samples = (values || []).map((value) => Number(value)).filter((value) => Number.isFinite(value))
+  const n = samples.length
+  if (!(period >= 2) || n <= period) return null
+  const real = new Array(n).fill(0)
+  const imag = new Array(n).fill(0)
+  for (let k = 0; k < n; k += 1) {
+    let sr = 0
+    let si = 0
+    for (let t = 0; t < n; t += 1) {
+      const angle = (2 * Math.PI * k * t) / n
+      sr += samples[t] * Math.cos(angle)
+      si -= samples[t] * Math.sin(angle)
+    }
+    real[k] = sr
+    imag[k] = si
+  }
+  const keep = n / period
+  for (let k = 0; k < n; k += 1) {
+    const bin = k <= n / 2 ? k : n - k
+    if (bin > keep) {
+      real[k] = 0
+      imag[k] = 0
+    }
+  }
+  const out = new Array(n)
+  for (let t = 0; t < n; t += 1) {
+    let sr = 0
+    for (let k = 0; k < n; k += 1) {
+      const angle = (2 * Math.PI * k * t) / n
+      sr += real[k] * Math.cos(angle) - imag[k] * Math.sin(angle)
+    }
+    out[t] = sr / n
+  }
+  return out
+}
+
+/** Last close of a mirror-padded low-pass, so the endpoint is not an edge spike. */
+export function smoothedClose(closes, periodCandles) {
+  const values = (closes || []).map((value) => Number(value)).filter((value) => Number.isFinite(value) && value > 0)
+  if (values.length <= Math.floor(Number(periodCandles))) return null
+  const mirror = values.length > 2 ? values.slice(1, -1).reverse() : []
+  const filtered = lowpass([...mirror, ...values, ...mirror], periodCandles)
+  if (!filtered) return null
+  return filtered[mirror.length + values.length - 1]
+}
+
+export function latestClosedBar(bars, periodSec, nowSec) {
+  const closed = closedCandles(bars, periodSec, nowSec)
+  return closed.length ? closed[closed.length - 1] : null
+}
+
+export function formingBar(bars, periodSec, nowSec) {
+  const rows = bars || []
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const open = rows[i].timestampMs != null ? rows[i].timestampMs / 1000 : null
+    if (open != null && open + periodSec > nowSec) return rows[i]
+  }
+  return null
+}
+
+/** A position with no stored start is one this version found already open. The clock starts now and is not extended later. */
+export function stampNoSale(open, nowSec) {
+  if (!open || !(nowSec > 0)) return
+  if (!(num(open.noSaleFromSec) > 0)) open.noSaleFromSec = nowSec
+}
+
+export function insideNoSale(open, nowSec, noSaleCandles) {
+  const start = num(open && open.noSaleFromSec)
+  const candles = Math.floor(Number(noSaleCandles))
+  if (!(start > 0) || !(candles >= 2) || !(nowSec > 0)) return false
+  return nowSec < start + candles * MANAGE_SECONDS
+}
+
+export function targetReached(side, target, smoothed, previousBar, forming) {
+  const level = Number(target)
+  if (!(level > 0)) return false
+  const bars = [previousBar, forming].filter(Boolean)
+  if (side === 'long') {
+    if (smoothed != null && smoothed >= level) return true
+    return bars.some((bar) => bar.high != null && Number(bar.high) >= level)
+  }
+  if (smoothed != null && smoothed <= level) return true
+  return bars.some((bar) => bar.low != null && Number(bar.low) <= level)
+}
+
+export function smoothedThroughStrike(side, strike, smoothed) {
+  const level = Number(strike)
+  if (!(smoothed > 0) || !(level > 0)) return false
+  return side === 'long' ? smoothed < level : smoothed > level
+}
+
+/**
+ * Sell day and expiry first, including inside the no-sale window.
+ * Then a fair target, then the smoothed index through the strike.
+ * A target touch with a poor bid falls through to the strike stop.
+ */
+export function optionExit({ open, nowSec, favourable, smoothed, previousBar, forming, noSaleCandles }) {
   if (!open) return null
-  if (hitInvalidation(open, bar)) return { action: 'close', reason: 'invalidation' }
   const timed = calendarExit(open, nowSec, favourable)
   if (timed) return { action: 'close', reason: timed }
-  const suspended = Boolean(open.hedge && open.hedge.suspended)
-  if (closeThroughStrike(open, bar)) return suspended ? null : { action: 'suspend', reason: 'strike' }
-  if ((suspended || wentThroughStrike(open, bar)) && backThroughEntry(open, bar)) {
-    return { action: 'reopen', reason: 'entry' }
+  if (smoothed == null || insideNoSale(open, nowSec, noSaleCandles)) return null
+  if (targetReached(open.side, open.target, smoothed, previousBar, forming) && favourable) {
+    return { action: 'close', reason: 'target' }
   }
+  if (smoothedThroughStrike(open.side, open.strike, smoothed)) return { action: 'close', reason: 'strike' }
+  return null
+}
+
+/** Calendar exit only. The target and the strike are decided by optionExit. */
+export function barDecision(open, _bar, nowSec, favourable) {
+  if (!open) return null
+  const timed = calendarExit(open, nowSec, favourable)
+  if (timed) return { action: 'close', reason: timed }
   return null
 }
 

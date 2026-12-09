@@ -33,13 +33,11 @@ function formatPrice(value) {
 }
 
 function levelText(row) {
-  const entry = formatPrice(row && row.entry)
+  const stop = formatPrice(row && row.strike)
   const target = formatPrice(row && row.target)
-  const invalidation = formatPrice(row && row.invalidation)
   const parts = []
-  if (entry) parts.push(`entry ${entry}`)
+  if (stop) parts.push(`stop ${stop}`)
   if (target) parts.push(`target ${target}`)
-  if (invalidation) parts.push(`invalidation ${invalidation}`)
   return parts.join(' · ')
 }
 
@@ -47,16 +45,16 @@ function subaccountLabel(subaccountId) {
   return subaccountId != null && String(subaccountId).trim() !== '' ? String(subaccountId).trim() : 'unknown'
 }
 
-/** An open, a close, or a moved entry and invalidation. A skipped idea is not a change. */
+/** An open, a close, or a moved target. A skipped idea is not a change. */
 export function isShownChange(action) {
   if (!action) return false
   if (action.decision === 'open' || action.decision === 'close') return true
   if (action.reason === 'The option is not on the account.') return true
-  return action.reason === 'The open option stays. The entry and invalidation move to the new idea.'
+  return action.reason === 'The open option stays. The target moves to the new idea.'
 }
 
 export function changeLine(market, action) {
-  if (action.reason === 'The open option stays. The entry and invalidation move to the new idea.') {
+  if (action.reason === 'The open option stays. The target moves to the new idea.') {
     const levels = levelText(action)
     const side = action.slot === 'put' ? 'put' : action.slot === 'call' ? 'call' : 'option'
     const kept = `Keeping the existing ${market || 'Market'} ${side}`
@@ -91,7 +89,9 @@ export function startMessage(results, account) {
   let options = 0
   for (const row of results || []) {
     const market = row && row.market ? row.market : 'Market'
-    lines.push(`${market} ${Number(row && row.spot) > 0 ? formatPrice(row.spot) : 'unavailable'}`)
+    const spotText = Number(row && row.spot) > 0 ? formatPrice(row.spot) : 'unavailable'
+    const smoothText = formatPrice(row && row.smoothed) || 'unavailable'
+    lines.push(`${market} ${spotText} · smoothed ${smoothText}`)
     for (const position of (row && row.live) || []) {
       const levels = levelText(position)
       if (!levels) continue
