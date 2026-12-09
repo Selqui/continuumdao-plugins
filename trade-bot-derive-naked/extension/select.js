@@ -537,7 +537,6 @@ export function barDecision(open, bar, nowSec, favourable) {
   if (hitInvalidation(open, bar)) return { action: 'close', reason: 'invalidation' }
   const timed = calendarExit(open, nowSec, favourable)
   if (timed) return { action: 'close', reason: timed }
-  if (open.hedge && open.hedge.untilClose) return null
   const suspended = Boolean(open.hedge && open.hedge.suspended)
   if (closeThroughStrike(open, bar)) return suspended ? null : { action: 'suspend', reason: 'strike' }
   if ((suspended || wentThroughStrike(open, bar)) && backThroughEntry(open, bar)) {
@@ -586,10 +585,28 @@ export function priceThroughStrike(side, strike, price) {
   return price < strike
 }
 
-/** A flat hedge with no fill was opened already through the strike, so it still needs the perpetual. */
+/** A suspended hedge stays off while price is through the strike. A close back through the entry reopens it. */
 export function flatThroughOpen(open, spot) {
   const hedge = open && open.hedge
-  if (!hedge || hedge.size > 0 || num(hedge.fill) > 0) return false
+  if (!hedge || hedge.suspended || hedge.size > 0 || num(hedge.fill) > 0) return false
+  return priceThroughStrike(open.side, open.strike, spot)
+}
+
+/** A short stop sits above the entry. A long stop sits below it. */
+export function perpStop(direction, limit, strike) {
+  const px = Number(limit)
+  const stop = Number(strike)
+  if (!(px > 0) || !(stop > 0)) return null
+  if (direction === 'sell' && stop > px) return stop
+  if (direction === 'buy' && stop < px) return stop
+  return null
+}
+
+/** The exchange stop has already flattened the perpetual, and price is still through the strike. */
+export function stoppedHedge(open, liveSigned, spot) {
+  const hedge = open && open.hedge
+  if (!hedge || hedge.suspended || !(hedge.size > 0)) return false
+  if (Math.abs(Number(liveSigned) || 0) > 1e-8) return false
   return priceThroughStrike(open.side, open.strike, spot)
 }
 

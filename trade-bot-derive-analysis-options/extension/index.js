@@ -36,7 +36,6 @@ import {
   calendarExit,
   exitPrice,
   hedgeBar,
-  flatThroughOpen,
   hedgeCoinSize,
   intrinsicValue,
   closeIsFavourable,
@@ -56,6 +55,9 @@ import {
   parseModel,
   parseTargetRangePercent,
   parseUnderlyings,
+  directionalLongStrike,
+  perpStop,
+  stoppedHedge,
   registrationStep,
   routeStructure,
   underlyingExit,
@@ -499,6 +501,7 @@ function perpPayload(order, limitPrice, subaccountId) {
       direction: order.direction,
       amount: String(order.amount),
       limitPrice: String(limitPrice),
+      ...(order.stopLoss != null ? { stopLoss: String(order.stopLoss) } : {}),
       ...(order.reduceOnly ? { reduceOnly: true } : {}),
       ...(subaccountId != null ? { subaccountId } : {}),
     }],
@@ -955,32 +958,45 @@ async function decideMarket(input) {
       return
     }
     const limit = hedge.side === 'short' ? (perp && perp.bid) : (perp && perp.ask)
+    const direction = hedge.side === 'short' ? 'sell' : 'buy'
+    const strikeStop = perpStop(direction, limit || touch, directionalLongStrike(open))
     if (mode === 'live' && !(limit > 0)) {
       actions.push({ market, decision: 'nothing', reason: 'The perpetual has no quote.', structure: 'perpetual' })
       return
     }
+    if (mode === 'live' && strikeStop == null) {
+      actions.push({ market, decision: 'nothing', reason: 'The perpetual stop is already through the strike.', structure: 'perpetual' })
+      return
+    }
     budget.collateral -= margin
-    open.hedge = { ...hedge, size, margin, suspended: false, reopenSize: size, reopenMargin: margin, ...(reason === 'hedge' ? { untilClose: true } : {}) }
+    open.hedge = { ...hedge, size, margin, suspended: false, reopenSize: size, reopenMargin: margin, ...(strikeStop != null ? { stop: strikeStop } : {}) }
     dirty = true
     actions.push({
       market,
       decision: 'open',
       reason,
       structure: 'perpetual',
-      hedge: reason === 'hedge' ? 'open' : 'reopen',
+      hedge: 'reopen',
       qty: size,
       ...(mode === 'live' ? {
         payload: perpPayload({
           instrumentName: perp.instrumentName,
-          direction: hedge.side === 'short' ? 'sell' : 'buy',
+          direction,
           amount: size,
+          stopLoss: strikeStop,
         }, limit, subaccountId),
         subaccountId,
       } : {}),
     })
   }
-  for (const entry of Object.values(entries)) {
-    if (entry && entry.open && flatThroughOpen(entry.open, spot)) reopenHedge(entry, 'hedge')
+  if (mode === 'live' && account && account.held) {
+    const signed = account.held.get(`${market}-PERP`) || 0
+    for (const entry of Object.values(entries)) {
+      if (!entry || !entry.open || !stoppedHedge(entry.open, signed, spot)) continue
+      budget.collateral += num(entry.open.hedge.margin) || 0
+      entry.open.hedge = { ...entry.open.hedge, size: 0, margin: 0, suspended: true }
+      dirty = true
+    }
   }
   const fresh = managementBars(manageBars.length ? manageBars : [last], state[market].lastManagedAt, 30 * 60, Date.now() / 1000)
   for (const bar of fresh) {
@@ -1271,9 +1287,12 @@ async function decideMarket(input) {
     return finish(withLive({ market, actions }, route))
   }
   let hedge = opened.hedge || null
+  let hedgeStop = null
   if (hedge && hedge.size > 0 && mode === 'live') {
     const limit = hedge.side === 'short' ? perp && perp.bid : perp && perp.ask
-    if (!(limit > 0)) hedge = { ...hedge, size: 0, margin: 0, suspended: false }
+    const direction = hedge.side === 'short' ? 'sell' : 'buy'
+    hedgeStop = perpStop(direction, limit, directionalLongStrike({ structure: opened.structure, side: opened.side, legs: opened.legs }))
+    if (!(limit > 0) || hedgeStop == null) hedge = { ...hedge, size: 0, margin: 0, suspended: true }
   }
   const hedgeMargin = hedge && hedge.size > 0 ? num(hedge.margin) || 0 : 0
   const reserved = opened.risk * opened.qty
@@ -1322,6 +1341,7 @@ async function decideMarket(input) {
         instrumentName: perp.instrumentName,
         direction: hedge.side === 'short' ? 'sell' : 'buy',
         amount: hedge.size,
+        stopLoss: hedgeStop,
       }, hedgeLimit, subaccountId),
       subaccountId,
     } : {}),

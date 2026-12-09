@@ -41,7 +41,8 @@ import {
   parseUnderlyings,
   pathHitsInvalidation,
   priceThroughStrike,
-  flatThroughOpen,
+  perpStop,
+  stoppedHedge,
   registrationStep,
   replayPath,
   routeStructure,
@@ -186,6 +187,7 @@ function perpPayload(order, limitPrice, subaccountId) {
       direction: order.direction,
       amount: String(order.amount),
       limitPrice: String(limitPrice),
+      ...(order.stopLoss != null ? { stopLoss: String(order.stopLoss) } : {}),
       ...(order.reduceOnly ? { reduceOnly: true } : {}),
       ...(subaccountId != null ? { subaccountId } : {}),
     }],
@@ -644,57 +646,6 @@ async function decideMarket(input) {
       open.awaitingSettlement = true
     }
     if (open.invalidated) continue
-    if (flatThroughOpen(open, spot)) {
-      const hedgeSide = open.side === 'long' ? 'short' : 'long'
-      const fill = touch(hedgeSide)
-      const reference = num(leg.mark) ?? num(leg.bid)
-      const atStop = valueAtSpot({
-        type: open.leg.type,
-        strike: open.strike,
-        expiry: open.expiry,
-        nowSec,
-        spot: open.invalidation,
-        iv: leg.iv,
-      })
-      const lossPer = reference == null || atStop == null ? null : Math.max(0, reference - atStop)
-      const distance = fill ? (hedgeSide === 'short' ? fill.price - open.invalidation : open.invalidation - fill.price) : 0
-      const fees = coverageFees({
-        option: leg,
-        perp,
-        index: num(leg.index) ?? spot,
-        mark: reference,
-        invalidation: open.invalidation,
-        valueAtInvalidation: atStop,
-        perpIndex: num(perp && perp.index) ?? spot,
-        perpMark: num(perp && perp.mark) ?? (fill && fill.price),
-        includeBuy: false,
-      })
-      const size = lossPer == null ? 0 : hedgeCoinSize({ lossPerContract: lossPer, contracts: open.qty, distance, ...fees })
-      const margin = size > 0 && spot > 0 ? perpInitialMargin(market, size, spot) : Infinity
-      if (!(size > 0) || !(margin <= budget.collateral) || !fill) {
-        actions.push({
-          market,
-          decision: 'nothing',
-          reason: size > 0 ? 'Free collateral cannot reopen the perpetual.' : 'The hedge size is zero.',
-          slot,
-        })
-      } else {
-        budget.collateral -= margin
-        open.reserved = (open.reserved || 0) + margin
-        open.hedge = { side: hedgeSide, size, fill: fill.price, suspended: false, margin, synthetic: fill.synthetic, untilClose: true }
-        actions.push({
-          market,
-          decision: 'open',
-          reason: 'hedge',
-          slot,
-          instrumentName: `${market}-PERP`,
-          direction: hedgeSide === 'short' ? 'sell' : 'buy',
-          amount: size,
-          price: fill.price,
-          ...(fill.synthetic ? { perpFill: 'index' } : {}),
-        })
-      }
-    }
     const events = replayPath(open, fresh, (bar) => closeIsFavourable(quoteOpen(open, rows)))
     for (const event of events) {
       if (event.action === 'close') {
@@ -862,6 +813,10 @@ async function decideMarket(input) {
             else if (!deltaAllowed(picked.leg, competition)) actions.push({ market, decision: 'nothing', reason: 'The option is outside the competition delta band.' })
             else {
               const through = priceThroughStrike(route.side, picked.leg.strike, spot)
+              const hedgeSide = route.side === 'long' ? 'short' : 'long'
+              const fill = touch(hedgeSide)
+              const stop = fill ? perpStop(hedgeSide === 'short' ? 'sell' : 'buy', fill.price, picked.leg.strike) : null
+              const hedgeOn = !through && stop != null
               const iv = picked.leg.iv > 0 ? picked.leg.iv : vol
               const atStop = valueAtSpot({
                 type: picked.leg.type,
@@ -872,8 +827,6 @@ async function decideMarket(input) {
                 iv,
               })
               const lossPer = atStop == null ? 0 : Math.max(0, picked.leg.ask - atStop)
-              const hedgeSide = route.side === 'long' ? 'short' : 'long'
-              const fill = touch(hedgeSide)
               const distance = !fill ? 0 : (hedgeSide === 'short' ? fill.price - route.invalidation : route.invalidation - fill.price)
               const fees = coverageFees({
                 option: picked.leg,
@@ -893,7 +846,7 @@ async function decideMarket(input) {
                 distance,
                 spot,
                 budget: budget.collateral * (percent / 100),
-                hedgeRequired: true,
+                hedgeRequired: hedgeOn,
                 amountStep: picked.leg.amountStep,
                 minimumAmount: picked.leg.minimumAmount,
                 ...fees,
@@ -901,15 +854,17 @@ async function decideMarket(input) {
               if (!(fitted.qty > 0)) {
                 actions.push({ market, decision: 'nothing', reason: fitted.reason })
               } else {
-                const hedge = {
-                  side: hedgeSide,
-                  size: fitted.hedgeSize,
-                  fill: fill.price,
-                  suspended: false,
-                  margin: fitted.margin,
-                  synthetic: fill.synthetic,
-                  ...(through ? { untilClose: true } : {}),
-                }
+                const hedge = hedgeOn
+                  ? {
+                    side: hedgeSide,
+                    size: fitted.hedgeSize,
+                    fill: fill.price,
+                    suspended: false,
+                    margin: fitted.margin,
+                    synthetic: fill.synthetic,
+                    stop,
+                  }
+                  : { side: hedgeSide, size: 0, suspended: true, margin: 0 }
                 entry.open = {
                   ...route,
                   analysisType,
@@ -979,26 +934,52 @@ async function decideMarket(input) {
   }
 
   const liveSigned = liveBook ? (liveBook.held.get(`${market}-PERP`) || 0) : signedFromBook(book)
-  const callOpen = waiting.has('call') ? null : book.call.open
-  const putOpen = waiting.has('put') ? null : book.put.open
-  const net = netPerpOrder(market, callOpen, putOpen, liveSigned)
-  if (net && mode === 'live') {
-    const limit = net.direction === 'sell' ? (perp && perp.bid) : (perp && perp.ask)
-    if (limit > 0) {
-      const reduces = perpOrderReduces(liveSigned, net.direction)
-      const perpAction = {
-        market,
-        decision: net.desired === 0 ? 'close' : 'open',
-        reason: 'net',
-        instrumentName: net.instrumentName,
-        direction: net.direction,
-        amount: net.amount,
-        price: limit,
-        payload: perpPayload({ ...net, reduceOnly: reduces }, limit, subaccountId),
-        subaccountId,
-      }
-      actions = reduces ? [...actions, perpAction] : insertOpeningPerp(actions, perpAction)
+  if (mode === 'live') {
+    for (const slot of ['call', 'put']) {
+      const open = book[slot] && book[slot].open
+      if (!stoppedHedge(open, liveSigned, spot)) continue
+      budget.collateral += open.hedge.margin || 0
+      open.reserved = Math.max(0, (open.reserved || 0) - (open.hedge.margin || 0))
+      open.hedge = { ...open.hedge, size: 0, suspended: true, margin: 0 }
     }
+  }
+  let callOpen = waiting.has('call') ? null : book.call.open
+  let putOpen = waiting.has('put') ? null : book.put.open
+  for (let pass = 0; pass < 2 && mode === 'live'; pass += 1) {
+    const net = netPerpOrder(market, callOpen, putOpen, liveSigned)
+    if (!net) break
+    const limit = net.direction === 'sell' ? (perp && perp.bid) : (perp && perp.ask)
+    if (!(limit > 0)) break
+    const reduces = perpOrderReduces(liveSigned, net.direction)
+    const source = net.direction === 'sell' ? callOpen : putOpen
+    const stop = reduces ? null : perpStop(net.direction, limit, source && source.strike)
+    if (!reduces && stop == null) {
+      if (source && source.hedge && source.hedge.size > 0) {
+        budget.collateral += source.hedge.margin || 0
+        source.reserved = Math.max(0, (source.reserved || 0) - (source.hedge.margin || 0))
+        source.hedge = { ...source.hedge, size: 0, suspended: true, margin: 0 }
+      }
+      callOpen = waiting.has('call') ? null : book.call.open
+      putOpen = waiting.has('put') ? null : book.put.open
+      continue
+    }
+    const perpAction = {
+      market,
+      decision: net.desired === 0 ? 'close' : 'open',
+      reason: 'net',
+      instrumentName: net.instrumentName,
+      direction: net.direction,
+      amount: net.amount,
+      price: limit,
+      payload: perpPayload({
+        ...net,
+        reduceOnly: reduces,
+        ...(stop != null ? { stopLoss: stop } : {}),
+      }, limit, subaccountId),
+      subaccountId,
+    }
+    actions = reduces ? [...actions, perpAction] : insertOpeningPerp(actions, perpAction)
+    break
   }
 
   return {

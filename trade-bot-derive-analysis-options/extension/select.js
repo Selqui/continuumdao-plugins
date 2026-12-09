@@ -1183,7 +1183,6 @@ export function hedgeBar(open, bar) {
   const close = num(bar && bar.close)
   const entry = num(open.entry)
   if (!(strike > 0) || close == null) return null
-  if (open.hedge && open.hedge.untilClose) return null
   const suspended = Boolean(open.hedge && open.hedge.suspended)
   const through = open.side === 'short' ? close < strike : close > strike
   const back = entry != null && (open.side === 'short' ? close > entry : close < entry)
@@ -1197,11 +1196,29 @@ export function priceThroughStrike(side, strike, spot) {
   return side === 'short' ? spot < strike : spot > strike
 }
 
-/** A flat hedge with no fill was opened already through the long strike, so it still needs the perpetual. */
+/** A suspended hedge stays off while price is through the long strike. A close back through the entry reopens it. */
 export function flatThroughOpen(open, spot) {
   const hedge = open && open.hedge
-  if (!hedge || hedge.size > 0 || num(hedge.fill) > 0) return false
+  if (!hedge || hedge.suspended || hedge.size > 0 || num(hedge.fill) > 0) return false
   if (!isDirectional(open.structure)) return false
+  return priceThroughStrike(open.side, directionalLongStrike(open), spot)
+}
+
+/** A short stop sits above the entry. A long stop sits below it. */
+export function perpStop(direction, limit, strike) {
+  const px = Number(limit)
+  const stop = Number(strike)
+  if (!(px > 0) || !(stop > 0)) return null
+  if (direction === 'sell' && stop > px) return stop
+  if (direction === 'buy' && stop < px) return stop
+  return null
+}
+
+/** The exchange stop has already flattened the perpetual, and price is still through the long strike. */
+export function stoppedHedge(open, liveSigned, spot) {
+  const hedge = open && open.hedge
+  if (!hedge || hedge.suspended || !(hedge.size > 0)) return false
+  if (Math.abs(Number(liveSigned) || 0) > 1e-8) return false
   return priceThroughStrike(open.side, directionalLongStrike(open), spot)
 }
 
@@ -1230,7 +1247,7 @@ export function analysisDue(candles, periodSec, nowSec, lastOpen) {
 
 /**
  * Directional hedge quote. Iron condors, straddles, and strangles return null.
- * Already through the long strike opens the hedge and keeps it until the options close.
+ * Already through the long strike leaves the hedge suspended. A later close back through the entry reopens it.
  */
 export function hedgeAttach({
   structure,
@@ -1247,18 +1264,11 @@ export function hedgeAttach({
   const hedgeSide = side === 'short' ? 'long' : 'short'
   const strike = directionalLongStrike({ structure, legs })
   const through = priceThroughStrike(side, strike, spot)
+  if (through) {
+    return { side: hedgeSide, size: 0, margin: 0, suspended: true, perUnit: 0 }
+  }
   const stop = num(invalidation)
   const distance = hedgeSide === 'short' ? num(spot) - stop : stop - num(spot)
-  if (through && !(distance > 0)) {
-    return {
-      side: hedgeSide,
-      size: 0,
-      margin: 0,
-      suspended: false,
-      perUnit: 0,
-      reason: 'The perpetual quote is already through the invalidation.',
-    }
-  }
   const optionFee = optionFeePerContract > 0 ? optionFeePerContract : 0
   const perpFee = perpFeePerCoin > 0 ? perpFeePerCoin : 0
   const loss = lossPerContract > 0 ? lossPerContract : 0
@@ -1287,12 +1297,14 @@ export function hedgeAttach({
     lossPerContract: loss,
     optionFeePerContract: optionFee,
     perpFeePerCoin: perpFee,
-    ...(through ? { untilClose: true } : {}),
   }
 }
 
 export function hedgeFromQty(attach, qty, currency, spot) {
   if (!attach) return null
+  if (attach.suspended) {
+    return { side: attach.side, size: 0, margin: 0, suspended: true, perUnit: 0 }
+  }
   if (attach.reason) {
     return { side: attach.side, size: 0, margin: 0, suspended: false, perUnit: 0, reason: attach.reason }
   }
@@ -1324,7 +1336,6 @@ export function hedgeFromQty(attach, qty, currency, spot) {
     perpFeePerCoin: perpFee,
     reopenSize: size,
     reopenMargin: margin,
-    ...(attach.untilClose ? { untilClose: true } : {}),
   }
 }
 
