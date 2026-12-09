@@ -36,6 +36,7 @@ import {
   calendarExit,
   exitPrice,
   hedgeBar,
+  flatThroughOpen,
   hedgeCoinSize,
   intrinsicValue,
   closeIsFavourable,
@@ -909,7 +910,7 @@ async function decideMarket(input) {
     entry.open.hedge = { ...hedge, size: 0, margin: 0, suspended: true }
     dirty = true
   }
-  function reopenHedge(entry) {
+  function reopenHedge(entry, reason = 'entry') {
     const open = entry.open
     const hedge = open && open.hedge
     if (!hedge || !hedge.suspended) return
@@ -956,14 +957,14 @@ async function decideMarket(input) {
       return
     }
     budget.collateral -= margin
-    open.hedge = { ...hedge, size, margin, suspended: false, reopenSize: size, reopenMargin: margin }
+    open.hedge = { ...hedge, size, margin, suspended: false, reopenSize: size, reopenMargin: margin, ...(reason === 'hedge' ? { untilClose: true } : {}) }
     dirty = true
     actions.push({
       market,
       decision: 'open',
-      reason: 'entry',
+      reason,
       structure: 'perpetual',
-      hedge: 'reopen',
+      hedge: reason === 'hedge' ? 'open' : 'reopen',
       qty: size,
       ...(mode === 'live' ? {
         payload: perpPayload({
@@ -974,6 +975,9 @@ async function decideMarket(input) {
         subaccountId,
       } : {}),
     })
+  }
+  for (const entry of Object.values(entries)) {
+    if (entry && entry.open && flatThroughOpen(entry.open, spot)) reopenHedge(entry, 'hedge')
   }
   const fresh = managementBars(manageBars.length ? manageBars : [last], state[market].lastManagedAt, 30 * 60, Date.now() / 1000)
   for (const bar of fresh) {

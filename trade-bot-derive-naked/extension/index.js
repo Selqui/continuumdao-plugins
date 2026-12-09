@@ -39,6 +39,7 @@ import {
   parseUnderlyings,
   pathHitsInvalidation,
   priceThroughStrike,
+  flatThroughOpen,
   registrationStep,
   replayPath,
   routeStructure,
@@ -640,6 +641,57 @@ async function decideMarket(input) {
       open.awaitingSettlement = true
     }
     if (open.invalidated) continue
+    if (flatThroughOpen(open, spot)) {
+      const hedgeSide = open.side === 'long' ? 'short' : 'long'
+      const fill = touch(hedgeSide)
+      const reference = num(leg.mark) ?? num(leg.bid)
+      const atStop = valueAtSpot({
+        type: open.leg.type,
+        strike: open.strike,
+        expiry: open.expiry,
+        nowSec,
+        spot: open.invalidation,
+        iv: leg.iv,
+      })
+      const lossPer = reference == null || atStop == null ? null : Math.max(0, reference - atStop)
+      const distance = fill ? (hedgeSide === 'short' ? fill.price - open.invalidation : open.invalidation - fill.price) : 0
+      const fees = coverageFees({
+        option: leg,
+        perp,
+        index: num(leg.index) ?? spot,
+        mark: reference,
+        invalidation: open.invalidation,
+        valueAtInvalidation: atStop,
+        perpIndex: num(perp && perp.index) ?? spot,
+        perpMark: num(perp && perp.mark) ?? (fill && fill.price),
+        includeBuy: false,
+      })
+      const size = lossPer == null ? 0 : hedgeCoinSize({ lossPerContract: lossPer, contracts: open.qty, distance, ...fees })
+      const margin = size > 0 && spot > 0 ? perpInitialMargin(market, size, spot) : Infinity
+      if (!(size > 0) || !(margin <= budget.collateral) || !fill) {
+        actions.push({
+          market,
+          decision: 'nothing',
+          reason: size > 0 ? 'Free collateral cannot reopen the perpetual.' : 'The hedge size is zero.',
+          slot,
+        })
+      } else {
+        budget.collateral -= margin
+        open.reserved = (open.reserved || 0) + margin
+        open.hedge = { side: hedgeSide, size, fill: fill.price, suspended: false, margin, synthetic: fill.synthetic, untilClose: true }
+        actions.push({
+          market,
+          decision: 'open',
+          reason: 'hedge',
+          slot,
+          instrumentName: `${market}-PERP`,
+          direction: hedgeSide === 'short' ? 'sell' : 'buy',
+          amount: size,
+          price: fill.price,
+          ...(fill.synthetic ? { perpFill: 'index' } : {}),
+        })
+      }
+    }
     const events = replayPath(open, fresh, (bar) => closeIsFavourable(quoteOpen(open, rows)))
     for (const event of events) {
       if (event.action === 'close') {
@@ -818,7 +870,7 @@ async function decideMarket(input) {
               })
               const lossPer = atStop == null ? 0 : Math.max(0, picked.leg.ask - atStop)
               const hedgeSide = route.side === 'long' ? 'short' : 'long'
-              const fill = through ? null : touch(hedgeSide)
+              const fill = touch(hedgeSide)
               const distance = !fill ? 0 : (hedgeSide === 'short' ? fill.price - route.invalidation : route.invalidation - fill.price)
               const fees = coverageFees({
                 option: picked.leg,
@@ -838,7 +890,7 @@ async function decideMarket(input) {
                 distance,
                 spot,
                 budget: budget.collateral * (percent / 100),
-                hedgeRequired: !through,
+                hedgeRequired: true,
                 amountStep: picked.leg.amountStep,
                 minimumAmount: picked.leg.minimumAmount,
                 ...fees,
@@ -846,8 +898,15 @@ async function decideMarket(input) {
               if (!(fitted.qty > 0)) {
                 actions.push({ market, decision: 'nothing', reason: fitted.reason })
               } else {
-                const hedge = through ? { side: hedgeSide, size: 0, suspended: true, margin: 0 }
-                  : { side: hedgeSide, size: fitted.hedgeSize, fill: fill.price, suspended: false, margin: fitted.margin, synthetic: fill.synthetic }
+                const hedge = {
+                  side: hedgeSide,
+                  size: fitted.hedgeSize,
+                  fill: fill.price,
+                  suspended: false,
+                  margin: fitted.margin,
+                  synthetic: fill.synthetic,
+                  ...(through ? { untilClose: true } : {}),
+                }
                 entry.open = {
                   ...route,
                   analysisType,

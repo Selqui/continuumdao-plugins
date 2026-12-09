@@ -8,6 +8,7 @@ import {
   DAY_SECONDS,
   analysisDue,
   barDecision,
+  flatThroughOpen,
   managementBars,
   clampBacktest,
   coverageFees,
@@ -175,6 +176,22 @@ test('a bullish stop closes the option and the short', () => {
 test('a close above the call strike flattens only the short', () => {
   const decision = barDecision(longOpen(), { high: 112, low: 105, close: 111 }, 10, false)
   assert.equal(decision.action, 'suspend')
+})
+
+test('a put opened through the strike keeps its hedge until the stop', () => {
+  const held = {
+    side: 'short',
+    entry: 1457,
+    strike: 1450,
+    invalidation: 1459,
+    sellDeltaDays: 2,
+    openedAtSec: 0,
+    hedge: { side: 'long', size: 1, suspended: false, untilClose: true },
+  }
+  assert.equal(barDecision(held, { high: 1452, low: 1440, close: 1444 }, 10, false), null)
+  assert.equal(barDecision(held, { high: 1462, low: 1448, close: 1450 }, 10, false).reason, 'invalidation')
+  assert.equal(flatThroughOpen({ side: 'short', strike: 1450, hedge: { size: 0, suspended: true } }, 1437), true)
+  assert.equal(flatThroughOpen({ side: 'short', strike: 1450, hedge: { size: 0, suspended: true, fill: 1452 } }, 1437), false)
 })
 
 test('a later close below the entry reopens the short', () => {
@@ -714,8 +731,10 @@ test('an open backtest row marks the latest bid and the intrinsic', async () => 
   assert.equal(open.intrinsic, 13)
   assert.equal(open.optionPrice, 13)
   assert.equal(open.optionFill, 'intrinsic')
-  assert.equal(open.optionValue, 1300)
-  assert.equal(walked.bookValueUsdc, '1300')
+  assert.equal(open.optionValue, Number((open.qty * 13).toFixed(2)))
+  const opened = walked.ledger.find((row) => row.status === 'opened')
+  assert.ok(opened.hedgeSize > 0)
+  assert.ok(open.qty < 100)
 })
 
 test('listed instrument amounts keep each contract step and minimum', () => {

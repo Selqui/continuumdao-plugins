@@ -396,7 +396,7 @@ export async function walkBacktest(input) {
     })
     const lossPer = atStop == null ? null : Math.max(0, picked.leg.ask - atStop)
     const hedgeSide = route.side === 'long' ? 'short' : 'long'
-    const touch = through ? null : perpTouch(snapshot, spot, hedgeSide)
+    const touch = perpTouch(snapshot, spot, hedgeSide)
     const distance = !touch ? 0 : (hedgeSide === 'short' ? touch.price - route.invalidation : route.invalidation - touch.price)
     const perp = snapshot && snapshot.perp
     const fees = coverageFees({
@@ -417,7 +417,7 @@ export async function walkBacktest(input) {
       distance,
       spot,
       budget: cash * ((input.percent ?? 5) / 100),
-      hedgeRequired: !through,
+      hedgeRequired: true,
       amountStep: picked.leg.amountStep,
       minimumAmount: picked.leg.minimumAmount,
       ...fees,
@@ -429,8 +429,15 @@ export async function walkBacktest(input) {
     const premium = fitted.qty * picked.leg.ask
     const margin = fitted.margin || 0
     cash -= premium + margin
-    const hedge = through || !(fitted.hedgeSize > 0) ? { side: hedgeSide, size: 0, suspended: Boolean(through), fill: null, margin: 0 }
-      : { side: hedgeSide, size: fitted.hedgeSize, fill: touch.price, suspended: false, margin, synthetic: touch.synthetic }
+    const hedge = {
+      side: hedgeSide,
+      size: fitted.hedgeSize,
+      fill: touch.price,
+      suspended: false,
+      margin,
+      synthetic: touch.synthetic,
+      ...(through ? { untilClose: true } : {}),
+    }
     book[slot] = {
       open: {
         ...route,

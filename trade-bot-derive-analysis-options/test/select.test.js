@@ -9,9 +9,10 @@ import {
   exitPrice,
   hedgeAttach,
   hedgeBar,
+  hedgeFromQty,
+  flatThroughOpen,
   managementBars,
   hedgeCoinSize,
-  hedgeFromQty,
   takerFeePerUnit,
   intrinsicValue,
   entrySlot,
@@ -403,6 +404,35 @@ test('a forming 30-minute candle is read again after it closes', () => {
   assert.deepEqual(managementBars([closed, forming], cursor, period, during), [])
   const after = managementBars([closed, forming], cursor, period, 2_800 + period)
   assert.deepEqual(after.map((bar) => bar.timestampMs), [forming.timestampMs])
+})
+
+test('a put opened through the strike keeps the hedge until the options close', () => {
+  const attach = hedgeAttach({
+    structure: 'long-put',
+    side: 'short',
+    legs: [{ action: 'buy', type: 'put', strike: 1450 }],
+    spot: 1437,
+    invalidation: 1459,
+    lossPerContract: 20,
+    currency: 'ETH',
+    optionFeePerContract: 1,
+    perpFeePerCoin: 0.5,
+  })
+  assert.equal(attach.untilClose, true)
+  assert.ok(attach.distance > 20)
+  const hedge = hedgeFromQty(attach, 2.11, 'ETH', 1437)
+  assert.equal(hedge.untilClose, true)
+  assert.ok(hedge.size > 0)
+  const open = {
+    structure: 'long-put',
+    side: 'short',
+    entry: 1457,
+    legs: [{ action: 'buy', type: 'put', strike: 1450 }],
+    hedge,
+  }
+  assert.equal(hedgeBar(open, { close: 1440 }), null)
+  assert.equal(flatThroughOpen({ ...open, hedge: { side: 'long', size: 0, suspended: true } }, 1437), true)
+  assert.equal(flatThroughOpen({ ...open, hedge: { side: 'long', size: 0, suspended: true, fill: 1440 } }, 1437), false)
 })
 
 test('a long leg with no bid is held when the last bid is below intrinsic', () => {

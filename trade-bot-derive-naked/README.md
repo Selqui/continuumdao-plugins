@@ -36,12 +36,11 @@ flowchart TD
   call --> budget{Premium plus perp margin fits percent}
   put --> budget
   budget -->|no| net
-  budget -->|price through the strike| net
   budget -->|yes| openHedge[Open the hedge at the touch]
   openHedge --> net
 ```
 
-A bullish strike touch is an index price above the call strike. The reopen is a later price below the entry. A bearish strike touch is an index price below the put strike, and the reopen is a later price above the entry. If the path both stops out and trades through the strike, the stop wins. A backtest buy of an option pays the stored ask. A backtest sell receives the stored bid.
+A bullish strike touch is an index price above the call strike. The reopen is a later price below the entry. A bearish strike touch is an index price below the put strike, and the reopen is a later price above the entry. A hedge opened already through the strike stays on until the option closes. If the path both stops out and trades through the strike, the stop wins. A backtest buy of an option pays the stored ask. A backtest sell receives the stored bid.
 
 Chat command:
 

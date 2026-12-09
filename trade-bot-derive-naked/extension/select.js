@@ -537,6 +537,7 @@ export function barDecision(open, bar, nowSec, favourable) {
   if (hitInvalidation(open, bar)) return { action: 'close', reason: 'invalidation' }
   const timed = calendarExit(open, nowSec, favourable)
   if (timed) return { action: 'close', reason: timed }
+  if (open.hedge && open.hedge.untilClose) return null
   const suspended = Boolean(open.hedge && open.hedge.suspended)
   if (closeThroughStrike(open, bar)) return suspended ? null : { action: 'suspend', reason: 'strike' }
   if ((suspended || wentThroughStrike(open, bar)) && backThroughEntry(open, bar)) {
@@ -583,6 +584,13 @@ export function pathHitsInvalidation(route, bars) {
 export function priceThroughStrike(side, strike, price) {
   if (side === 'long') return price > strike
   return price < strike
+}
+
+/** A flat hedge with no fill was opened already through the strike, so it still needs the perpetual. */
+export function flatThroughOpen(open, spot) {
+  const hedge = open && open.hedge
+  if (!hedge || hedge.size > 0 || num(hedge.fill) > 0) return false
+  return priceThroughStrike(open.side, open.strike, spot)
 }
 
 /** A candle is closed when its open plus the period is at or before the run. */
