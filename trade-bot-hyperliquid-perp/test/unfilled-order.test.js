@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { planUnfilledEntries, positionEventMessage, positionEvents, selectUnreportedCloses, tradeIdeaLabel, venueClosesFromFills } from '../extension/index.js'
+import { planUnfilledEntries, positionEventMessage, positionEvents, resolveHyperliquidApiBase, selectUnreportedCloses, tradeIdeaLabel, venueClosesFromFills } from '../extension/index.js'
 
 const idea = {
   status: 'clear',
@@ -151,6 +151,16 @@ test('an open names the chart pattern', () => {
     payload: { limitPxHuman: '45409' },
   }))
   assert.equal(text, 'trade-bot-hyperliquid-perp\nOpen short BTC at 45409. Head and Shoulders.')
+})
+
+test('the fills request awaits the wrapped Hyperliquid base URL', async () => {
+  const base = await resolveHyperliquidApiBase({
+    async hyperliquidApiBaseUrl() {
+      return 'https://api.hyperliquid.xyz/'
+    },
+  }, 999)
+  assert.equal(base, 'https://api.hyperliquid.xyz')
+  assert.equal(await resolveHyperliquidApiBase({}, 998), 'https://api.hyperliquid-testnet.xyz')
 })
 
 test('a stop that fills between runs is one close, with the entry and the pnl', () => {

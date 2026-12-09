@@ -1093,11 +1093,18 @@ async function writePositionState(file, parsed) {
   await writeFile(file, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8')
 }
 
+export async function resolveHyperliquidApiBase(hl, chainId) {
+  const fallback = chainId === 998 ? 'https://api.hyperliquid-testnet.xyz' : 'https://api.hyperliquid.xyz'
+  if (!hl || typeof hl.hyperliquidApiBaseUrl !== 'function') return fallback
+  // The plugin host wraps every library export in an async function, including this one.
+  const resolved = await hl.hyperliquidApiBaseUrl(chainId)
+  const text = typeof resolved === 'string' ? resolved.trim().replace(/\/$/, '') : ''
+  return text || fallback
+}
+
 async function fetchUserFills(hl, chainId, address) {
-  const base = typeof hl.hyperliquidApiBaseUrl === 'function'
-    ? hl.hyperliquidApiBaseUrl(chainId)
-    : (chainId === 998 ? 'https://api.hyperliquid-testnet.xyz' : 'https://api.hyperliquid.xyz')
-  const response = await fetch(`${String(base).replace(/\/$/, '')}/info`, {
+  const base = await resolveHyperliquidApiBase(hl, chainId)
+  const response = await fetch(`${base}/info`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ type: 'userFills', user: address }),
