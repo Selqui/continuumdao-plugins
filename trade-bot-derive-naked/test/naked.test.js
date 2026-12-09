@@ -16,7 +16,9 @@ import {
   hedgeCoinSize,
   takerFeePerUnit,
   accountBook,
+  insertOpeningPerp,
   netPerpOrder,
+  perpOrderReduces,
   reconcileOpen,
   routeStructure,
 } from '../extension/select.js'
@@ -228,6 +230,18 @@ test('the sell day sells an in-the-money call', () => {
   const onSellDay = opened + 7 * DAY_SECONDS + 3600
   const decision = barDecision(held, { high: 140, low: 120, close: 130 }, onSellDay, true)
   assert.deepEqual(decision, { action: 'close', reason: 'sell-delta' })
+})
+
+test('a new perpetual is placed before an option buy and after an option sell', () => {
+  const sell = { payload: { kind: 'derive-spread', legs: [{ direction: 'sell' }] } }
+  const buy = { payload: { kind: 'derive-spread', legs: [{ direction: 'buy' }] } }
+  const perp = { payload: { kind: 'derive-perp', legs: [{ direction: 'sell' }] } }
+  const ordered = insertOpeningPerp([sell, buy], perp)
+  assert.equal(ordered[0], sell)
+  assert.equal(ordered[1], perp)
+  assert.equal(ordered[2], buy)
+  assert.equal(perpOrderReduces(0, 'sell'), false)
+  assert.equal(perpOrderReduces(-0.4, 'buy'), true)
 })
 
 test('a call hedge and a put hedge net to one perpetual', () => {

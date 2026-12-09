@@ -499,6 +499,7 @@ function perpPayload(order, limitPrice, subaccountId) {
       direction: order.direction,
       amount: String(order.amount),
       limitPrice: String(limitPrice),
+      ...(order.reduceOnly ? { reduceOnly: true } : {}),
       ...(subaccountId != null ? { subaccountId } : {}),
     }],
   }
@@ -901,6 +902,7 @@ async function decideMarket(input) {
           instrumentName: perp.instrumentName,
           direction: hedge.side === 'short' ? 'buy' : 'sell',
           amount: hedge.size,
+          reduceOnly: true,
         }, limit, subaccountId),
         subaccountId,
       })
@@ -1305,6 +1307,26 @@ async function decideMarket(input) {
   const reported = mode === 'live' ? sending : opened.legs
   const bought = optionList(reported.filter((leg) => leg.action === 'buy'), opened.qty, (leg) => leg.ask)
   const sold = optionList(reported.filter((leg) => leg.action === 'sell'), opened.qty, (leg) => leg.bid)
+  const hedgeLimit = hedge && hedge.size > 0
+    ? (hedge.side === 'short' ? perp && perp.bid : perp && perp.ask)
+    : 0
+  const hedgeAction = hedge && hedge.size > 0 ? {
+    market,
+    decision: 'open',
+    reason: 'hedge',
+    structure: 'perpetual',
+    hedge: 'open',
+    qty: hedge.size,
+    ...(mode === 'live' && hedgeLimit > 0 ? {
+      payload: perpPayload({
+        instrumentName: perp.instrumentName,
+        direction: hedge.side === 'short' ? 'sell' : 'buy',
+        amount: hedge.size,
+      }, hedgeLimit, subaccountId),
+      subaccountId,
+    } : {}),
+  } : null
+  if (hedgeAction && hedgeAction.payload) actions.push(hedgeAction)
   actions.push({
     market,
     decision: 'open',
@@ -1328,25 +1350,7 @@ async function decideMarket(input) {
     ...(hedge && hedge.size > 0 ? { hedge: 'open', hedgeQty: hedge.size } : {}),
     ...(mode === 'live' ? { payload: payloadFor('open', { ...opened, legs: sending }, opened.qty, subaccountId), subaccountId } : {}),
   })
-  if (hedge && hedge.size > 0) {
-    const limit = hedge.side === 'short' ? perp && perp.bid : perp && perp.ask
-    actions.push({
-      market,
-      decision: 'open',
-      reason: 'hedge',
-      structure: 'perpetual',
-      hedge: 'open',
-      qty: hedge.size,
-      ...(mode === 'live' && limit > 0 ? {
-        payload: perpPayload({
-          instrumentName: perp.instrumentName,
-          direction: hedge.side === 'short' ? 'sell' : 'buy',
-          amount: hedge.size,
-        }, limit, subaccountId),
-        subaccountId,
-      } : {}),
-    })
-  }
+  if (hedgeAction && !hedgeAction.payload) actions.push(hedgeAction)
   return finish(withLive({ market, actions }, route))
 }
 

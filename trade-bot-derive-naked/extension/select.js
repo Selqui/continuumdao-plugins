@@ -697,6 +697,25 @@ export function perpPosition(book, currency) {
   return book.held.get(`${String(currency || '').trim().toUpperCase()}-PERP`) || 0
 }
 
+/** A sell reduces a long perpetual. A buy reduces a short one. A new hedge does not. */
+export function perpOrderReduces(liveSigned, direction) {
+  const live = Number(liveSigned) || 0
+  if (direction === 'sell') return live > 0
+  if (direction === 'buy') return live < 0
+  return false
+}
+
+/** A new perpetual is signed before an option buy, after any option sell that frees margin. */
+export function insertOpeningPerp(actions, perpAction) {
+  const list = actions || []
+  const index = list.findIndex((action) => {
+    const legs = action && action.payload && action.payload.kind === 'derive-spread' && action.payload.legs
+    return Array.isArray(legs) && legs.some((leg) => leg && leg.direction === 'buy')
+  })
+  if (index < 0) return [...list, perpAction]
+  return [...list.slice(0, index), perpAction, ...list.slice(index)]
+}
+
 /** Desired net is long-put size minus short-call size. The order is the gap to the live perpetual. */
 export function netPerpOrder(currency, callOpen, putOpen, liveSigned) {
   const call = callOpen && callOpen.hedge && callOpen.hedge.side === 'short' ? callOpen.hedge.size : 0

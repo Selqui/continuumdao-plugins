@@ -32,7 +32,9 @@ import {
   hedgeCoinSize,
   intrinsicValue,
   legIsPriced,
+  insertOpeningPerp,
   netPerpOrder,
+  perpOrderReduces,
   reconcileOpen,
   num,
   parseModel,
@@ -184,6 +186,7 @@ function perpPayload(order, limitPrice, subaccountId) {
       direction: order.direction,
       amount: String(order.amount),
       limitPrice: String(limitPrice),
+      ...(order.reduceOnly ? { reduceOnly: true } : {}),
       ...(subaccountId != null ? { subaccountId } : {}),
     }],
   }
@@ -506,7 +509,7 @@ async function decideMarket(input) {
 
   const book = bookEntries(state[market])
   state[market] = book
-  const actions = []
+  let actions = []
   let chain = null
   try {
     const live = await fetchDeriveOptionBook(market)
@@ -982,7 +985,8 @@ async function decideMarket(input) {
   if (net && mode === 'live') {
     const limit = net.direction === 'sell' ? (perp && perp.bid) : (perp && perp.ask)
     if (limit > 0) {
-      actions.push({
+      const reduces = perpOrderReduces(liveSigned, net.direction)
+      const perpAction = {
         market,
         decision: net.desired === 0 ? 'close' : 'open',
         reason: 'net',
@@ -990,9 +994,10 @@ async function decideMarket(input) {
         direction: net.direction,
         amount: net.amount,
         price: limit,
-        payload: perpPayload(net, limit, subaccountId),
+        payload: perpPayload({ ...net, reduceOnly: reduces }, limit, subaccountId),
         subaccountId,
-      })
+      }
+      actions = reduces ? [...actions, perpAction] : insertOpeningPerp(actions, perpAction)
     }
   }
 

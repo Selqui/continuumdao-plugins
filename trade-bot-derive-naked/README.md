@@ -71,7 +71,7 @@ The default. Prices the idea and writes a paper option and a paper perpetual. It
 Walks stored option snapshots only, in `user_folder/data/databases/options.sqlite`. An option buy pays the stored ask and an option sell receives the stored bid. The model price is not a fill. A missing bid or ask skips that fill.
 
 `live`
-Reads Derive collateral and returns unsigned option and perpetual orders. The plugin does not sign them. Option legs are sent first. One net perpetual order follows, at the touch.
+Reads Derive collateral and returns unsigned option and perpetual orders. The plugin does not sign them. A new perpetual is sent before an option buy, at the touch. A perpetual that only reduces the open hedge follows the option and is reduce-only.
 
 `percent`
 The share of free collateral a new package may use. The default is 5. The budget covers the option premium and the perpetual's initial margin. `5` and `5%` are the same. The size can be a fraction of the nearest contract. Live uses that contract's listed amount step and minimum. A backtest uses those fields when the snapshot has them, and otherwise uses 0.01 BTC or 0.1 ETH. A later reopen does not take a second slice. Its margin has to fit in the collateral still free.
