@@ -637,6 +637,14 @@ async function decideMarket(input) {
       perp = null
     }
   }
+  function heldLevelFields(open) {
+    if (!open) return {}
+    return {
+      ...(open.entry != null ? { entry: open.entry } : {}),
+      target: open.optionTarget != null ? open.optionTarget : (open.target ?? null),
+      invalidation: open.invalidation ?? null,
+    }
+  }
   function listedOpen(book, actions) {
     const sending = new Set()
     if (account) {
@@ -659,6 +667,10 @@ async function decideMarket(input) {
       live.push({
         qty: open.qty,
         entry: open.entry ?? null,
+        target: open.optionTarget != null ? open.optionTarget : (open.target ?? null),
+        invalidation: open.invalidation ?? null,
+        rangeLow: open.rangeLow ?? null,
+        rangeHigh: open.rangeHigh ?? null,
         legs: visible.map((leg) => ({
           action: leg.action,
           type: leg.type,
@@ -1179,6 +1191,7 @@ async function decideMarket(input) {
         : (analysisType === 'chart_patterns' ? 'This chart pattern already has an entry.' : 'This analysis already has an entry.'),
       structure: current.open.structure,
       pattern: current.open.pattern || route.pattern,
+      ...(moved ? heldLevelFields(current.open) : {}),
       model,
     })
     return finish(withLive({ market, actions }, route))
@@ -1195,7 +1208,12 @@ async function decideMarket(input) {
   const stillOpen = Object.values(entries).filter((entry) => entry && entry.open)
   const sameSide = stillOpen.filter((entry) => entry.open.side === route.side && (route.side === 'long' || route.side === 'short'))
   if (sameSide.length) {
-    const moved = sameSide.some((entry) => applySameDirection(entry.open, route))
+    let movedOpen = null
+    const moved = sameSide.some((entry) => {
+      const change = applySameDirection(entry.open, route)
+      if (change) movedOpen = entry.open
+      return change
+    })
     if (moved) dirty = true
     if (dirty) await writePositionState(stateFile, state)
     actions.push({
@@ -1205,6 +1223,7 @@ async function decideMarket(input) {
         ? 'The open options stay in this direction. The stop and target move to the new idea.'
         : 'The open options are already in this direction.',
       pattern: route.pattern,
+      ...(movedOpen ? heldLevelFields(movedOpen) : {}),
       model,
     })
     return finish(withLive({ market, actions }, route))

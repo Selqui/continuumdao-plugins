@@ -840,6 +840,21 @@ test('the opening cron note keeps the name and totals, and a change note does no
     'Total 1318.30 USDC',
     'No trade',
   ].join('\n'))
+  const held = startMessage(
+    [{
+      market: 'ETH',
+      spot: 1510.16,
+      optionValue: 85.34,
+      live: [{ slot: 'call', entry: 1424.2, target: 1678.37, invalidation: 1422.78 }],
+      actions: [{ decision: 'nothing', reason: 'The open option stays. The entry and invalidation move to the new idea.', slot: 'call', entry: 1424.2, target: 1678.37, invalidation: 1422.78 }],
+    }],
+    { subaccountId: 124298, balance: 146.6 },
+  )
+  assert.match(held, /ETH 1510\.16\nCall entry 1424\.2 · target 1678\.37 · invalidation 1422\.78/)
+  assert.match(changeMessage([{
+    market: 'ETH',
+    actions: [{ decision: 'nothing', reason: 'The open option stays. The entry and invalidation move to the new idea.', slot: 'call', entry: 1424.2, target: 1678.37, invalidation: 1422.78 }],
+  }]), /Keeping the existing ETH call · entry 1424\.2 · target 1678\.37 · invalidation 1422\.78/)
   assert.equal(changeMessage([{ market: 'ETH', actions: [{ decision: 'nothing', reason: 'The buy is above the fair price.' }] }]), '')
 
   const book = [{
@@ -849,14 +864,14 @@ test('the opening cron note keeps the name and totals, and a change note does no
     actions: [
       { decision: 'open', reason: 'A new analysis candle is clear.', instrumentName: 'ETH-20261211-1600-C', qty: 0.44, price: 12.5, pattern: 'Bear Flag' },
       { decision: 'close', reason: 'strike', instrumentName: 'ETH-PERP', amount: 0.12, direction: 'buy' },
-      { decision: 'nothing', reason: 'The open option stays. The entry and invalidation move to the new idea.' },
+      { decision: 'nothing', reason: 'The open option stays. The entry and invalidation move to the new idea.', slot: 'call' },
     ],
   }]
   assert.doesNotMatch(startMessage(book, { subaccountId: 124298, balance: 950.5 }), /No trade/)
   const changes = changeMessage(book)
   assert.match(changes, /Open ETH-20261211-1600-C qty 0.44 at 12.5 Bear Flag/)
   assert.match(changes, /Close ETH-PERP size 0.12 buy strike/)
-  assert.match(changes, /ETH entry and invalidation moved/)
+  assert.match(changes, /Keeping the existing ETH call/)
   assert.doesNotMatch(changes, /trade-bot-derive-naked/)
   assert.doesNotMatch(changes, /Options/)
   assert.doesNotMatch(changes, /Total/)

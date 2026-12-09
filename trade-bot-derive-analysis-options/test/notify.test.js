@@ -41,8 +41,8 @@ test('a note states the target and invalidation, and the live options when a pos
   assert.equal(notes[0].body, [
     BOT_NAME,
     'Subaccount 42 balance 1000.00 USDC',
-    'Target 1400. Invalidation 1280.5.',
-    'Entry 1346. buy ETH-20261211-1350-C, sell ETH-20261211-1400-C.',
+    'Entry 1346 · target 1400 · invalidation 1280.5',
+    'buy ETH-20261211-1350-C, sell ETH-20261211-1400-C.',
   ].join('\n'))
 })
 
@@ -61,6 +61,26 @@ test('an open pair states its mark value and the unrealised pnl', () => {
     }],
   }], account)
   assert.match(notes[0].body, /Options 106\.20\. Unrealised PnL: -10\.50\./)
+  assert.match(notes[0].body, /Entry 1432\.77 · target 1554\.29 · invalidation 1431\.34/)
+  const moved = tradeNotices([{
+    market: 'ETH',
+    live: [{
+      entry: 1432.77,
+      qty: 3,
+      legs: [
+        { action: 'buy', instrumentName: 'ETH-20261211-1450-C', mark: 56.1, fill: 60.1 },
+        { action: 'sell', instrumentName: 'ETH-20261211-1550-C', mark: 20.7, fill: 21.2 },
+      ],
+    }],
+    actions: [{
+      decision: 'nothing',
+      reason: 'The open options stay in this direction. The stop and target move to the new idea.',
+      entry: 1432.77,
+      target: 1600,
+      invalidation: 1420,
+    }],
+  }], account)
+  assert.match(moved[0].body, /Keeping the existing options · entry 1432\.77 · target 1600 · invalidation 1420/)
   const profit = tradeNotices([{
     market: 'ETH',
     live: [{

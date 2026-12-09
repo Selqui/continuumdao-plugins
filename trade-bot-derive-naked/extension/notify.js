@@ -28,8 +28,19 @@ function formatUsdc(value) {
 
 function formatPrice(value) {
   const n = Number(value)
-  if (!Number.isFinite(n)) return ''
+  if (!Number.isFinite(n) || n <= 0) return ''
   return String(Math.round(n * 100) / 100)
+}
+
+function levelText(row) {
+  const entry = formatPrice(row && row.entry)
+  const target = formatPrice(row && row.target)
+  const invalidation = formatPrice(row && row.invalidation)
+  const parts = []
+  if (entry) parts.push(`entry ${entry}`)
+  if (target) parts.push(`target ${target}`)
+  if (invalidation) parts.push(`invalidation ${invalidation}`)
+  return parts.join(' · ')
 }
 
 function subaccountLabel(subaccountId) {
@@ -46,7 +57,10 @@ export function isShownChange(action) {
 
 export function changeLine(market, action) {
   if (action.reason === 'The open option stays. The entry and invalidation move to the new idea.') {
-    return `${market || 'Market'} entry and invalidation moved`
+    const levels = levelText(action)
+    const side = action.slot === 'put' ? 'put' : action.slot === 'call' ? 'call' : 'option'
+    const kept = `Keeping the existing ${market || 'Market'} ${side}`
+    return levels ? `${kept} · ${levels}` : kept
   }
   if (action.reason === 'The option is not on the account.') {
     const name = action.instrumentName || market || 'Market'
@@ -78,6 +92,12 @@ export function startMessage(results, account) {
   for (const row of results || []) {
     const market = row && row.market ? row.market : 'Market'
     lines.push(`${market} ${Number(row && row.spot) > 0 ? formatPrice(row.spot) : 'unavailable'}`)
+    for (const position of (row && row.live) || []) {
+      const levels = levelText(position)
+      if (!levels) continue
+      const name = position.slot === 'put' ? 'Put' : 'Call'
+      lines.push(`${name} ${levels}`)
+    }
     const value = Number(row && row.optionValue)
     if (Number.isFinite(value)) options += value
   }

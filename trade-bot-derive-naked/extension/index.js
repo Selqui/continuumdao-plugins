@@ -793,7 +793,15 @@ async function decideMarket(input) {
           if (route.entry > 0) entry.open.entry = route.entry
           if (route.invalidation != null) entry.open.invalidation = route.invalidation
           if (route.target != null) entry.open.target = route.target
-          actions.push({ market, decision: 'nothing', reason: 'The open option stays. The entry and invalidation move to the new idea.', slot })
+          actions.push({
+            market,
+            decision: 'nothing',
+            reason: 'The open option stays. The entry and invalidation move to the new idea.',
+            slot,
+            entry: route.entry,
+            target: route.target,
+            invalidation: route.invalidation,
+          })
         } else {
           const key = episodeKey({ analysisType, pattern: route.pattern, side: route.side })
           if (entry.consumedEpisode === key) {
@@ -998,6 +1006,7 @@ async function decideMarket(input) {
       side: book[slot].open.side,
       strike: book[slot].open.strike,
       entry: book[slot].open.entry,
+      target: book[slot].open.target,
       invalidation: book[slot].open.invalidation,
       qty: book[slot].open.qty,
       hedge: book[slot].open.hedge,

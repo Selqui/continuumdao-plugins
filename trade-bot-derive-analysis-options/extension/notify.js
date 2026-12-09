@@ -98,6 +98,43 @@ function formatPrice(value) {
   return n.toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1')
 }
 
+function priceBit(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n) || n <= 0) return ''
+  const text = formatPrice(n)
+  return text === 'none' ? '' : text
+}
+
+function joinedLevels(row) {
+  const entry = priceBit(row && row.entry)
+  const target = priceBit(row && row.target)
+  const invalidation = priceBit(row && row.invalidation)
+  const parts = []
+  if (entry) parts.push(`entry ${entry}`)
+  if (target) parts.push(`target ${target}`)
+  if (invalidation) parts.push(`invalidation ${invalidation}`)
+  const low = priceBit(row && row.rangeLow)
+  const high = priceBit(row && row.rangeHigh)
+  if (low && high) parts.push(`range ${low}-${high}`)
+  return parts.join(' · ')
+}
+
+function heldLevelLines(row) {
+  const lines = []
+  const positions = (row && row.live) || []
+  positions.forEach((position, index) => {
+    const levels = joinedLevels({
+      entry: position && position.entry,
+      target: position && position.target != null ? position.target : (index === 0 ? row.target : null),
+      invalidation: position && position.invalidation != null ? position.invalidation : (index === 0 ? row.invalidation : null),
+      rangeLow: position && position.rangeLow,
+      rangeHigh: position && position.rangeHigh,
+    })
+    if (levels) lines.push(levels.charAt(0).toUpperCase() + levels.slice(1))
+  })
+  return lines
+}
+
 function liveSentence(live) {
   const parts = []
   for (const position of live || []) {
@@ -106,8 +143,7 @@ function liveSentence(live) {
       return [leg.action, name].filter(Boolean).join(' ')
     }).filter(Boolean)
     if (!legs.length) continue
-    const entry = position.entry != null ? `Entry ${formatPrice(position.entry)}. ` : ''
-    parts.push(`${entry}${legs.join(', ')}`)
+    parts.push(legs.join(', '))
   }
   return parts.join('. ')
 }
@@ -147,16 +183,23 @@ export function passDetail(row) {
     const price = row && Number(row.spot) > 0 ? formatPrice(row.spot) : ''
     return name && price ? `No trade. ${name} price ${price}.` : 'No trade.'
   }
-  const levels = []
-  if (row && row.target != null) levels.push(`Target ${formatPrice(row.target)}.`)
-  if (row && row.invalidation != null) levels.push(`Invalidation ${formatPrice(row.invalidation)}.`)
   const worth = optionsResult(row && row.live)
   const valueLine = worth
     ? `Options ${formatUsdc(worth.value)}. Unrealised PnL: ${formatSignedUsdc(worth.pnl)}.`
     : ''
-  const head = [valueLine, levels.join(' ')].filter(Boolean).join('\n')
+  const head = [valueLine, ...heldLevelLines(row)].filter(Boolean).join('\n')
   const body = head ? `${head}\n${live}.` : `${live}.`
-  return [body, closing, hedge].filter(Boolean).join('\n')
+  const moved = movedLevels(row)
+  return [body, moved, closing, hedge].filter(Boolean).join('\n')
+}
+
+function movedLevels(row) {
+  for (const action of (row && row.actions) || []) {
+    if (!action || action.reason !== 'The open options stay in this direction. The stop and target move to the new idea.') continue
+    const levels = joinedLevels(action)
+    return levels ? `Keeping the existing options · ${levels}` : 'Keeping the existing options.'
+  }
+  return ''
 }
 
 function levelText(action) {
