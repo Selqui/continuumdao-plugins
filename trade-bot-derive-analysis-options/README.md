@@ -193,4 +193,4 @@ A shorter hold. The sell day is two days after entry, and the close still waits 
 /trade-bot-derive-analysis-options ETH key_levels analysis-period 4h 200 dry-run buy-delta-days 7 sell-delta-days 2 40
 ```
 
-Version **v1.1.2**.
+Version **v1.1.3**.

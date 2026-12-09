@@ -1,7 +1,7 @@
 {
   "name": "trade-bot-derive-naked",
   "private": true,
-  "version": "v1.0.0",
+  "version": "v1.0.1",
   "type": "module",
   "dependencies": {
     "@continuumdao/quantlib": "file:../lib/quantlib"

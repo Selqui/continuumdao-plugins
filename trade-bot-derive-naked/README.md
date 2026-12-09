@@ -129,4 +129,4 @@ Live. The note is posted. The orders are unsigned.
 
 ETH runs first, then BTC. Each new package uses 10 percent of the collateral still free.
 
-Version **v1.0.0**.
+Version **v1.0.1**.
