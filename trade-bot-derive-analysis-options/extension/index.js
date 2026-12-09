@@ -45,6 +45,7 @@ import {
   entrySlot,
   episodeKey,
   legsOnTheBook,
+  accountExposureBlock,
   legsToClose,
   legsToOpen,
   unexplainedOptions,
@@ -1200,6 +1201,14 @@ async function decideMarket(input) {
       model,
     })
     return finish(withLive({ market, actions }, route))
+  }
+  if (mode === 'live') {
+    const exposure = accountExposureBlock(account, market)
+    if (exposure) {
+      if (dirty) await writePositionState(stateFile, state)
+      actions.push({ market, decision: 'nothing', reason: exposure, pattern: route.pattern, model })
+      return finish(withLive({ market, actions }, route))
+    }
   }
   let opened = tryOpen({
     route,

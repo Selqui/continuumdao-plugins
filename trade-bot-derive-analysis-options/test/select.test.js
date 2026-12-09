@@ -19,6 +19,7 @@ import {
   episodeKey,
   parseUnderlyings,
   accountBook,
+  accountExposureBlock,
   unexplainedOptions,
   legsToClose,
   legsToOpen,
@@ -713,6 +714,33 @@ test('a new pattern in the same direction keeps the open options and moves the s
   assert.equal(still[0].invalidation, 95)
   assert.equal(opened[0].underlying, 'ETH')
   assert.equal(result.skipped.reasons['The open options stay in this direction. The stop and target move to the new idea.'], 1)
+})
+
+test('a new pair waits while this underlying still has an option or a perpetual', () => {
+  const option = accountBook(
+    [{ instrumentName: 'ETH-20261212-1450-P', amount: '2.11' }],
+    [],
+  )
+  assert.equal(accountExposureBlock(option, 'ETH'), 'An option is still on the account.')
+  const perpetual = accountBook(
+    [{ instrumentName: 'ETH-PERP', amount: '1.5' }],
+    [],
+  )
+  assert.equal(accountExposureBlock(perpetual, 'ETH'), 'A perpetual is still on the account.')
+  const both = accountBook(
+    [
+      { instrumentName: 'ETH-20261212-1600-C', amount: '-1' },
+      { instrumentName: 'ETH-PERP', amount: '-0.4' },
+    ],
+    [],
+  )
+  assert.equal(accountExposureBlock(both, 'ETH'), 'An option and a perpetual are still on the account.')
+  const otherMarket = accountBook(
+    [{ instrumentName: 'BTC-PERP', amount: '1' }, { instrumentName: 'ETH-PERP', amount: '0' }],
+    [],
+  )
+  assert.equal(accountExposureBlock(otherMarket, 'ETH'), null)
+  assert.equal(accountExposureBlock(null, 'ETH'), null)
 })
 
 test('a direction change closes the open options and opens the new side', async () => {

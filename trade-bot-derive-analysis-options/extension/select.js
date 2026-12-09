@@ -488,6 +488,27 @@ function planKeepsOption(name, amount, plans, book, opening) {
 }
 
 /**
+ * A new pair waits until this underlying's options and perpetual are off the account.
+ * The book can drop a structure when its close is sent, before that perpetual fill is on the account.
+ */
+export function accountExposureBlock(account, market) {
+  if (!account || !account.held) return null
+  const prefix = `${String(market || '').trim().toUpperCase()}-`
+  if (prefix === '-') return null
+  let option = false
+  let perpetual = false
+  for (const [name, amount] of account.held) {
+    if (!name.startsWith(prefix) || !(Math.abs(amount) > 1e-9)) continue
+    if (name === `${prefix}PERP`) perpetual = true
+    else if (/-\d{8}-\d/.test(name)) option = true
+  }
+  if (option && perpetual) return 'An option and a perpetual are still on the account.'
+  if (option) return 'An option is still on the account.'
+  if (perpetual) return 'A perpetual is still on the account.'
+  return null
+}
+
+/**
  * Held options this decision does not use.
  * A planned long stays. A short stays when a covering long is already on the account,
  * or this run is buying that long. Anything else is closed after the planned actions.
