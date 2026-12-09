@@ -5,7 +5,7 @@ description: Decide a long Derive call or put plus a perpetual hedge for one or 
 
 # trade-bot-derive-naked
 
-The tool is `plugin_trade_bot_derive_naked_derive_naked_decision`. Loading this skill puts that name on the tool list. Call it once, after `options-analysis` has loaded. It is not a Continuum catalog tool, so do not search the catalog and do not activate a tool group. Do not load this plugin as an MCP server. If this skill is already in the turn, do not call `agent_load_skill` again. A second identical load ends the turn before the decision runs. **This plugin never signs and never posts a multi-sign request.** An open or a close returns an unsigned payload. The agent opens the sign request.
+The tool is `plugin_trade_bot_derive_naked_derive_naked_decision`. Loading this skill puts that name on the tool list. Call it once, after `options-analysis` has loaded. It is not a Continuum catalog tool, so do not search the catalog to find this decision. Do not load this plugin as an MCP server. If this skill is already in the turn, do not call `agent_load_skill` again. A second identical load ends the turn before the decision runs. **This plugin never signs and never posts a multi-sign request.** An open or a close returns an unsigned payload. The agent opens the sign request.
 
 The catalog MCP server `options-analysis` must be loaded with `agent_load_mcp_server` before this decision. If that load fails, stop. Do not call the decision tool.
 
@@ -43,7 +43,7 @@ Every call replays each closed 30-minute candle since the last one. A candle sti
 
 A new closed analysis candle is the only time a new idea is read. A clear long idea buys the nearest listed call above the entry. A clear short idea buys the nearest listed put below the entry. The perpetual is sold at the bid for a call and bought at the ask for a put. If price is already through the strike, that hedge is opened at the fill, sized to the invalidation, and kept until the option closes. Each underlying holds at most one long call and one long put. A new idea does not add a second one and does not close the other side.
 
-Report `results` in order. Each result is one underlying. `analysisRan` says whether this call analysed a new candle. Quote `analysisCandleOpen` when it is set. Quote `spanNote` on a backtest. Live signs each option payload before the net perpetual. Pass each leg to `ctm_derive_build_place_order_multisign` with `subaccountId` from that action. Wait until each request is broadcast before the next.
+Report `results` in order. Each result is one underlying. `analysisRan` says whether this call analysed a new candle. Quote `analysisCandleOpen` when it is set. Quote `spanNote` on a backtest. Live signs each option payload before the net perpetual. Call `continuum__ctm_derive_build_place_order_multisign` once per payload, with `subaccountId` from that action. That tool is in `defi:derive:orders`. If it is not on the list, activate that group once and then call it. Do not call `load_defi_protocol`, `get_defi_protocol_skill`, `search_continuum_tools`, `get_multi_sign_gas_options`, `agent_read_file`, or `agent_grep` to place the order. Do not set `useCustomGas`. Wait until each request is broadcast before the next.
 
 ## Messages
 
