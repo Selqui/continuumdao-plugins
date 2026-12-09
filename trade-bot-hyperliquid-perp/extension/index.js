@@ -2022,20 +2022,45 @@ async function restingTriggers(hl, chainId, address, market, isLong, entry) {
   }
 }
 
+function protectiveKind(order, classify, hint) {
+  if (!order || order.trailingStop) return null
+  const type = String(order.orderType || '').toLowerCase()
+  if (type.includes('trailing')) return null
+  if (type.includes('take profit')) return 'tp'
+  if (type.includes('stop')) return 'sl'
+  if (typeof classify !== 'function') return null
+  try {
+    const kind = classify(order, hint)
+    return kind === 'tp' || kind === 'sl' ? kind : null
+  } catch {
+    return null
+  }
+}
+
+// A triggered stop-limit clears triggerPx and rests at limitPx. That limit is the invalidation.
+function protectivePrice(order) {
+  const trigger = num(order && order.triggerPx)
+  if (trigger > 0) return trigger
+  const limit = num(order && order.limitPx)
+  if (!(limit > 0)) return null
+  return String(order.triggerCondition || '').trim().toLowerCase() === 'triggered' ? limit : null
+}
+
 function positionTriggers(hl, orders, coin, isLong, entry) {
   const classify = hl && hl.hyperliquidOpenOrderTpslKind
+  const hint = { isLong, referencePx: entry }
   let stop = null
   let target = null
-  if (typeof classify !== 'function') return { stop, target }
+  const name = String(coin).toLowerCase()
+  const rows = []
   for (const order of orders || []) {
-    if (String(order.coin || '').toLowerCase() !== String(coin).toLowerCase()) continue
-    let kind = null
-    try {
-      kind = classify(order, { isLong, referencePx: entry })
-    } catch {
-      kind = null
-    }
-    const px = num(order.triggerPx)
+    rows.push(order)
+    if (Array.isArray(order && order.children)) rows.push(...order.children)
+  }
+  for (const order of rows) {
+    if (String(order && order.coin || '').toLowerCase() !== name) continue
+    const kind = protectiveKind(order, classify, hint)
+    const px = protectivePrice(order)
     if (!(px > 0)) continue
     if (kind === 'sl') stop = px
     if (kind === 'tp') target = px

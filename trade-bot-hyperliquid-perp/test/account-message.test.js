@@ -55,6 +55,39 @@ test('a flat market names a resting entry, its stop, and its target', () => {
   )
 })
 
+test('an open position names the resting stop without the host classifier', () => {
+  const position = openPositionSnapshot('BTC', [
+    { coin: 'BTC', isLong: true, entryPx: '48732' },
+  ], [
+    { coin: 'BTC', orderType: 'Stop Market', triggerPx: '48683.268', limitPx: '48683', reduceOnly: true },
+    { coin: 'BTC', orderType: 'Take Profit Limit', triggerPx: '51522', limitPx: '51522', reduceOnly: true },
+  ], '48700', {})
+  assert.equal(
+    accountPositionLine(position),
+    'BTC long. Entry 48732. Target 51522. Invalidation 48683.268. Price 48700.',
+  )
+})
+
+test('a triggered stop still names its resting limit as the invalidation', () => {
+  const position = openPositionSnapshot('BTC', [
+    { coin: 'BTC', isLong: true, entryPx: '48732' },
+  ], [
+    {
+      coin: 'BTC',
+      orderType: 'Stop Limit',
+      triggerPx: '0.0',
+      limitPx: '48683',
+      triggerCondition: 'Triggered',
+      reduceOnly: true,
+    },
+    { coin: 'BTC', orderType: 'Take Profit Limit', triggerPx: '51522', limitPx: '51522', reduceOnly: true },
+  ], '48527', {})
+  assert.equal(
+    accountPositionLine(position),
+    'BTC long. Entry 48732. Target 51522. Invalidation 48683. Price 48527.',
+  )
+})
+
 test('a position without a resting target or stop leaves those words off', () => {
   assert.equal(accountPositionLine({
     market: 'BTC',
