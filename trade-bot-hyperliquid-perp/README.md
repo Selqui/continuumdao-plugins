@@ -121,7 +121,7 @@ A backtest replays the idea across the window. This paper-trades BTC on 400 cand
 /trade-bot-hyperliquid-perp BTC 30m 400 donchian_breakout backtest momentum candlestick
 ```
 
-Live reads the KeyGen position and returns an unsigned payload when the idea calls for one. An open is a GTC limit at the trade idea entry. The stop and the target are included when that idea has them. A candlestick idea often has a stop and no target:
+Live reads the KeyGen position and returns an unsigned payload when the idea calls for one. An open is a GTC limit at the trade idea entry. The stop and the target are included when that idea has them. A stop is a market trigger. A candlestick idea often has a stop and no target. An opposite idea cancels the resting stop and target, then closes with an immediate-or-cancel order one percent through the mark. If that close does not fill, the next run sends it again until the position is flat or a new idea is in the same direction:
 
 ```text
 /trade-bot-hyperliquid-perp HYPE 1h 200 z_score live

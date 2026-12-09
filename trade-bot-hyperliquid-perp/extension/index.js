@@ -565,6 +565,72 @@ export function exitReason(levels, exitPrice) {
 // That caps notional at account * leverage / (1 + 0.1 * leverage). `percent` takes that fraction.
 const HYPERLIQUID_COLLATERAL_RESERVE = 0.1
 
+// A close is an IoC through the mark, so a stale candle close cannot rest on the wrong side.
+export const CLOSE_SLIPPAGE = 0.01
+
+export function closeLimitPrice(positionSide, mark, slippage = CLOSE_SLIPPAGE) {
+  const px = num(mark)
+  const band = Number(slippage)
+  if (!(px > 0) || !(band >= 0) || (positionSide !== 'long' && positionSide !== 'short')) return null
+  return positionSide === 'short' ? px * (1 + band) : px * (1 - band)
+}
+
+function orderClosesPosition(order, isLong) {
+  const side = String(order && order.side || '').trim().toUpperCase()
+  if (isLong) return side === 'A' || side === 'SELL'
+  return side === 'B' || side === 'BUY'
+}
+
+function isRestingProtection(order) {
+  if (!order) return false
+  if (order.trailingStop) return true
+  if (order.reduceOnly === true || order.isTrigger === true || order.isPositionTpsl === true) return true
+  const type = String(order.orderType || '').toLowerCase()
+  if (type.includes('stop') || type.includes('take') || type.includes('trailing')) return true
+  return num(order.triggerPx) > 0
+}
+
+// Cancels every resting stop and target that would close this position, then
+// an IoC at the mark plus slippage. A triggered stop-limit is one of those cancels.
+export function planThesisClose(args) {
+  const coin = String(args.coin || '')
+  const positionSide = args.positionSide
+  const isLong = positionSide === 'long'
+  const limit = closeLimitPrice(positionSide, args.mark, args.slippage)
+  const close = {
+    kind: 'hyperliquid-perp',
+    action: 'close',
+    tool: 'ctm_hyperliquid_build_close_multisign',
+    coin,
+    side: positionSide,
+    isLong,
+    limitPxHuman: limit != null ? roundTo(limit, 6) : '',
+    szHuman: roundTo(args.positionSize, args.szDecimals),
+    tif: 'ioc',
+    reduceOnly: true,
+  }
+  const cancels = []
+  const seen = new Set()
+  for (const order of args.orders || []) {
+    if (String(order.coin || '').toLowerCase() !== coin.toLowerCase()) continue
+    if (!orderClosesPosition(order, isLong)) continue
+    if (!isRestingProtection(order)) continue
+    const oid = orderOid(order)
+    if (!oid || seen.has(oid)) continue
+    seen.add(oid)
+    cancels.push(cancelFromTrigger(coin, order))
+  }
+  return { actions: [...cancels, close], close }
+}
+
+// Retry while the position is still open, unless a new idea is that same direction.
+export function shouldRetryUnfilledClose(pending, positionSide, ideaSide) {
+  if (positionSide !== 'long' && positionSide !== 'short') return false
+  if (!pending || pending.side !== positionSide) return false
+  if (ideaSide === positionSide) return false
+  return true
+}
+
 export function tradableNotional(accountValue, percent, leverage) {
   if (!(accountValue > 0) || !(leverage >= 1) || !(percent > 0)) return 0
   const maxNotional = accountValue * leverage / (1 + HYPERLIQUID_COLLATERAL_RESERVE * leverage)
@@ -1065,15 +1131,26 @@ async function readVenueCloseReport(hl, chainId, address, market) {
   }
 }
 
+async function readPendingClose(address, market) {
+  const parsed = await readPositionState(threadStatePath())
+  const saved = parsed.fillState && parsed.fillState[fillStateKey(address, market)]
+  const pending = saved && saved.pendingBotClose
+  if (!pending || (pending.side !== 'long' && pending.side !== 'short')) return null
+  return { side: pending.side, atMs: Number(pending.atMs) || 0 }
+}
+
 async function saveFillMark(address, market, mark, pendingBotClose) {
-  if (!mark) return
   const file = threadStatePath()
   const parsed = await readPositionState(file)
   const fillState = parsed.fillState && typeof parsed.fillState === 'object' ? parsed.fillState : {}
-  fillState[fillStateKey(address, market)] = {
-    throughMs: mark.throughMs,
-    ...(pendingBotClose ? { pendingBotClose } : {}),
-  }
+  const key = fillStateKey(address, market)
+  const prev = fillState[key] && typeof fillState[key] === 'object' ? fillState[key] : {}
+  const throughMs = mark && Number(mark.throughMs) > 0 ? Number(mark.throughMs) : Number(prev.throughMs) || 0
+  if (!(throughMs > 0) && !pendingBotClose && !prev.pendingBotClose) return
+  const next = {}
+  if (throughMs > 0) next.throughMs = throughMs
+  if (pendingBotClose) next.pendingBotClose = pendingBotClose
+  fillState[key] = next
   parsed.fillState = fillState
   try {
     await writePositionState(file, parsed)
@@ -1393,11 +1470,13 @@ function orderPayload(action, coin, side, limitPx, size, szDecimals, levels) {
     const target = levels && levels.target
     if (stop != null) body.stopLossTriggerPxHuman = roundTo(stop, 6)
     if (target != null) body.takeProfitTriggerPxHuman = roundTo(target, 6)
+    attachMarketStop(body)
     extra.tool = body.tool
     extra.isBuy = body.isBuy
     extra.tif = body.tif
     if (body.stopLossTriggerPxHuman) extra.stopLossTriggerPxHuman = body.stopLossTriggerPxHuman
     if (body.takeProfitTriggerPxHuman) extra.takeProfitTriggerPxHuman = body.takeProfitTriggerPxHuman
+    if (body.tpslExecMode) extra.tpslExecMode = body.tpslExecMode
   }
   return {
     payload: body,
@@ -1440,7 +1519,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark. A close that does not fill is returned again while the position stays open and the idea is not the same direction. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -1597,6 +1676,10 @@ export default async function plugin(pi) {
       let restingPlan = null
       let levelChange = null
       let orderUpdate = null
+      const pendingClose = mode === 'live' ? await readPendingClose(keyGen.address, market) : null
+      const retryClose = mode === 'live'
+        && decision.decision !== 'close'
+        && shouldRetryUnfilledClose(pendingClose, book.position, decision.side)
       if (mode === 'live' && !book.position) {
         const openOrders = await restingOpenOrders(hl, chainId, keyGen.address)
         if (!openOrders.known) {
@@ -1612,7 +1695,7 @@ export default async function plugin(pi) {
         const resting = await restingTriggers(hl, chainId, keyGen.address, market, book.position === 'long', book.entry)
         if (resting.known) levelChange = ideaLevelChange(book.position, book.entry, decision.idea, resting)
       }
-      const managed = !levelChange && decision.decision !== 'close' && book.position && managementActive(management)
+      const managed = !retryClose && !levelChange && decision.decision !== 'close' && book.position && managementActive(management)
         ? await liveManagement({
           pi,
           hl,
@@ -1661,29 +1744,37 @@ export default async function plugin(pi) {
           actions: managed.actions,
           ...(managed.actions.length === 1 ? managed.actions[0] : {}),
         }
-      } else if (decision.decision === 'open' || decision.decision === 'close') {
+      } else if (decision.decision === 'open') {
         const collateral = mode === 'live' ? leverageRead.accountValue : book.paperUsdc
         const notional = tradableNotional(collateral, percent, leverageRead.leverage)
-        if (decision.decision === 'open') {
-          if (!(entry > 0)) return finish({ error: 'The trade idea has no entry price.' })
-          if (mode === 'live' && !(collateral > 0)) {
-            return finish({ error: 'The KeyGen perp account has no collateral for this order.' })
-          }
-          if (mode === 'live' && notional / leverageRead.leverage > collateral) {
-            return finish({ error: 'The KeyGen perp collateral is below the sized order.' })
-          }
-          payload = openOrderFromIdea(market, decision.idea, notional / entry, resolved.szDecimals)
-        } else if (lastClose > 0 || entry > 0) {
-          const closePx = lastClose > 0 ? lastClose : entry
-          payload = orderPayload(
-            'close',
-            market,
-            decision.side,
-            closePx,
-            book.positionSize || 0,
-            resolved.szDecimals,
-          )
+        if (!(entry > 0)) return finish({ error: 'The trade idea has no entry price.' })
+        if (mode === 'live' && !(collateral > 0)) {
+          return finish({ error: 'The KeyGen perp account has no collateral for this order.' })
         }
+        if (mode === 'live' && notional / leverageRead.leverage > collateral) {
+          return finish({ error: 'The KeyGen perp collateral is below the sized order.' })
+        }
+        payload = openOrderFromIdea(market, decision.idea, notional / entry, resolved.szDecimals)
+      } else if ((decision.decision === 'close' || retryClose) && book.position) {
+        const openOrders = await restingOpenOrders(hl, chainId, keyGen.address)
+        const mark = leverageRead.markPx > 0 ? leverageRead.markPx : lastClose
+        const planned = planThesisClose({
+          coin: market,
+          positionSide: book.position,
+          positionSize: book.positionSize,
+          mark,
+          orders: openOrders.known ? openOrders.orders : [],
+          szDecimals: resolved.szDecimals,
+        })
+        if (!(num(planned.close.limitPxHuman) > 0) || !(num(planned.close.szHuman) > 0)) {
+          return finish({ error: 'No mark price for the close.' })
+        }
+        const actions = planned.actions
+        liveDecision = 'close'
+        liveReason = retryClose
+          ? 'The previous close did not fill. The position is still open.'
+          : decision.reason
+        payload = { actions, ...(actions.length === 1 ? actions[0] : {}) }
       }
       let venueCloses = []
       let fillMark = null
@@ -1718,11 +1809,13 @@ export default async function plugin(pi) {
           accountNotice = { ...(accountNotice || {}), ...posted.notice }
         }
       }
-      if (fillMark && (venueCloses.length === 0 || messageOn)) {
-        const pendingBotClose = liveDecision === 'close'
-          ? { side: book.position || decision.side, atMs: Date.now() }
+      if (mode === 'live') {
+        const pendingBotClose = book.position && liveDecision === 'close'
+          ? { side: book.position, atMs: Date.now() }
           : null
-        await saveFillMark(keyGen.address, market, fillMark, pendingBotClose)
+        if ((fillMark && (venueCloses.length === 0 || messageOn)) || pendingBotClose || pendingClose) {
+          await saveFillMark(keyGen.address, market, fillMark, pendingBotClose)
+        }
       }
       return finish({
         mode,
@@ -1735,7 +1828,7 @@ export default async function plugin(pi) {
         leverage: leverageRead.leverage,
         balanceRead: book.balanceRead,
         ...(mode === 'live' ? { spotUsdc: String(book.spot), perpAccountValue: String(leverageRead.accountValue) } : {}),
-        side: (managed && managed.actions.length ? book.position : decision.side) || null,
+        side: (liveDecision === 'close' || (managed && managed.actions.length) ? book.position : decision.side) || null,
         confidence: decision.idea ? decision.idea.confidence : null,
         position: book.position,
         ...payload,
@@ -1954,6 +2047,11 @@ function managementAction(body) {
   return { payload: body, ...body }
 }
 
+function attachMarketStop(body) {
+  if (body && body.stopLossTriggerPxHuman) body.tpslExecMode = 'market'
+  return body
+}
+
 function levelUpdateAction(coin, side, change) {
   const body = {
     kind: 'hyperliquid-perp',
@@ -1964,7 +2062,7 @@ function levelUpdateAction(coin, side, change) {
   }
   if (change.stop != null) body.stopLossTriggerPxHuman = roundTo(change.stop, 6)
   if (change.target != null) body.takeProfitTriggerPxHuman = roundTo(change.target, 6)
-  return managementAction(body)
+  return managementAction(attachMarketStop(body))
 }
 
 function managementActions(planned, coin, side, szDecimals) {
@@ -1982,6 +2080,7 @@ function managementActions(planned, coin, side, szDecimals) {
       coin,
       side,
       stopLossTriggerPxHuman,
+      tpslExecMode: 'market',
     }))
     reasons.push(planned.trailChange != null
       ? `Previous close reached trailing-stop. The stop moves to ${stopLossTriggerPxHuman}.`

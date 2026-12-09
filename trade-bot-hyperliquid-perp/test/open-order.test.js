@@ -19,6 +19,8 @@ test('an open limit is the idea entry, with the stop and the target', () => {
   assert.equal(order.payload.reduceOnly, false)
   assert.equal(order.payload.stopLossTriggerPxHuman, '46000.000000')
   assert.equal(order.payload.takeProfitTriggerPxHuman, '40000.000000')
+  assert.equal(order.tpslExecMode, 'market')
+  assert.equal(order.payload.tpslExecMode, 'market')
 })
 
 test('a long keeps a stop below the entry and a target above it', () => {
@@ -42,6 +44,7 @@ test('a candlestick idea can carry a stop and no target', () => {
   }, 0.01, 5)
   assert.equal(order.limitPxHuman, '44232.000000')
   assert.equal(order.stopLossTriggerPxHuman, '44900.000000')
+  assert.equal(order.tpslExecMode, 'market')
   assert.equal(order.takeProfitTriggerPxHuman, undefined)
   assert.equal(order.payload.takeProfitTriggerPxHuman, undefined)
 })
@@ -56,6 +59,7 @@ test('a level on the wrong side of the entry is left off', () => {
   assert.equal(order.limitPxHuman, '44232.000000')
   assert.equal(order.stopLossTriggerPxHuman, undefined)
   assert.equal(order.takeProfitTriggerPxHuman, undefined)
+  assert.equal(order.tpslExecMode, undefined)
 })
 
 test('an idea with no entry does not open', () => {
