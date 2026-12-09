@@ -8,6 +8,7 @@ import {
   DAY_SECONDS,
   analysisDue,
   barDecision,
+  chooseLongLeg,
   optionExit,
   smoothedClose,
   stampNoSale,
@@ -273,6 +274,28 @@ test('a short series does not invent a smoothed price', () => {
   assert.ok(Math.abs(last - 100) < 5)
 })
 
+function quoted(strike, ask, modelPrice, side) {
+  return {
+    type: strike > 100 ? 'call' : 'put',
+    strike,
+    expiry: 1,
+    bid: ask - 0.2,
+    ask,
+    modelPrice,
+    side,
+  }
+}
+
+test('an unfair nearest strike gives way to the next fair strike still beyond the smoothed index', () => {
+  const chain = [quoted(110, 2, 1.5), quoted(120, 1, 1.4), quoted(130, 1, 1.4)]
+  const route = { side: 'long', entry: 100, expiry: 1 }
+  assert.equal(chooseLongLeg({ route, chain, smoothed: 125 }).leg.strike, 120)
+  assert.equal(chooseLongLeg({ route, chain, smoothed: 115 }).error, 'The buy is above the fair price.')
+  assert.equal(chooseLongLeg({ route, chain, smoothed: null }).error, 'The buy is above the fair price.')
+  const fair = [quoted(110, 1, 1.4), quoted(120, 0.4, 1)]
+  assert.equal(chooseLongLeg({ route, chain: fair, smoothed: 125 }).leg.strike, 110)
+})
+
 test('a short stop above the entry is kept and one below the entry is refused', () => {
   assert.equal(perpStop('sell', 1410, 1425), 1425)
   assert.equal(perpStop('sell', 1496, 1425), null)
@@ -380,6 +403,56 @@ function chain(ts, bid, ask) {
     }],
   }
 }
+
+test('a changed target is written on the ledger', async () => {
+  const start = 1_700_000_000
+  const expiry = start + 20 * DAY_SECONDS
+  const snap = (ts) => ({
+    ...chain(ts, 1, 1.2),
+    tickers: [{ ...chain(ts, 1, 1.2).tickers[0], expiry }],
+  })
+  const bars = []
+  for (let ts = start; ts <= start + 4 * HOUR; ts += 1800) {
+    bars.push({ timestampMs: ts * 1000, open: 100, high: 101, low: 99, close: 100 })
+  }
+  let calls = 0
+  const walked = await walkBacktest({
+    snapshots: [snap(start), snap(start + 4 * HOUR)],
+    bars,
+    analysisCandles: [
+      { timestampMs: (start - 4 * HOUR) * 1000, close: 100 },
+      { timestampMs: start * 1000, close: 100 },
+    ],
+    analysisPeriodSec: 4 * HOUR,
+    candleCount: 2,
+    buyDeltaDays: 14,
+    sellDeltaDays: 7,
+    percent: 100,
+    underlying: 'ETH',
+    analysisType: 'supertrend',
+    nowSec: start + 4 * HOUR,
+    initialBalanceUsdc: 1000,
+    analysisAt: async () => {
+      calls += 1
+      return {
+        route: {
+          structure: 'long-call',
+          side: 'long',
+          slot: 'call',
+          entry: 100,
+          target: calls === 1 ? 130 : 150,
+          pattern: 'trend',
+        },
+      }
+    },
+  })
+  const moves = walked.ledger.filter((row) => row.status === 'target')
+  assert.equal(moves.length, 1)
+  assert.equal(moves[0].previousTarget, 130)
+  assert.equal(moves[0].target, 150)
+  assert.equal(moves[0].strike, 110)
+  assert.equal(moves[0].slot, 'call')
+})
 
 test('backtest option fills use the stored ask and bid, not the model', async () => {
   const start = 1_700_000_000

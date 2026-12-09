@@ -268,14 +268,28 @@ function contractAt(chain, expiry, type, strike) {
   return chain.find((row) => row.type === type && num(row.expiry) === expiry && num(row.strike) === strike) || null
 }
 
-/** Nearest listed call above the entry, or put below it. */
-export function selectLongLeg(route, chain) {
+/** Listed calls above the entry, nearest first. Puts below the entry, nearest first. */
+function strikesPastEntry(route, chain) {
+  const type = route.side === 'long' ? 'call' : 'put'
+  const strikes = strikesOf(chain, route.expiry, type)
+  return route.side === 'long'
+    ? strikes.filter((row) => row > route.entry)
+    : strikes.filter((row) => row < route.entry).reverse()
+}
+
+/** A call is still safe while the smoothed index is at or above its strike. A put, at or below. */
+export function smoothedAllowsStrike(side, strike, smoothed) {
+  const level = Number(strike)
+  const price = Number(smoothed)
+  if (!(level > 0) || !(price > 0)) return false
+  return side === 'long' ? price >= level : price <= level
+}
+
+/** Nearest listed call above the entry, or put below it. `offset` 1 is the next strike further out. */
+export function selectLongLeg(route, chain, offset = 0) {
   const expiry = route.expiry
   const type = route.side === 'long' ? 'call' : 'put'
-  const strikes = strikesOf(chain, expiry, type)
-  const strike = route.side === 'long'
-    ? strikes.find((row) => row > route.entry) ?? null
-    : [...strikes].reverse().find((row) => row < route.entry) ?? null
+  const strike = strikesPastEntry(route, chain)[offset] ?? null
   if (strike == null) return { error: route.side === 'long' ? 'No call above the entry.' : 'No put below the entry.' }
   const row = contractAt(chain, expiry, type, strike)
   if (!row) return { error: 'The long option is not listed.' }
@@ -310,6 +324,22 @@ export function legIsPriced(leg) {
   if (leg.type === 'call' && leg.side === 'rich') return { ok: false, reason: 'The call is rich.' }
   if (leg.side === 'rich' || !(leg.ask <= leg.modelPrice)) return { ok: false, reason: 'The buy is above the fair price.' }
   return { ok: true }
+}
+
+/**
+ * The nearest strike when its ask is fair.
+ * Otherwise the next strike further out, when that ask is fair and the smoothed index is still on the safe side of it.
+ */
+export function chooseLongLeg({ route, chain, smoothed }) {
+  const nearest = selectLongLeg(route, chain, 0)
+  if (nearest.error) return nearest
+  const priced = legIsPriced(nearest.leg)
+  if (priced.ok) return nearest
+  const further = selectLongLeg(route, chain, 1)
+  if (further.error || !smoothedAllowsStrike(route.side, further.leg.strike, smoothed)) return { error: priced.reason }
+  const nextPriced = legIsPriced(further.leg)
+  if (!nextPriced.ok) return { error: nextPriced.reason }
+  return further
 }
 
 export function deltaAllowed(leg, competition) {

@@ -14,11 +14,10 @@ import {
   episodeKey,
   fitPackage,
   intrinsicValue,
-  legIsPriced,
+  chooseLongLeg,
   num,
   optionExit,
   selectExpiry,
-  selectLongLeg,
   smoothedClose,
   stampNoSale,
   snapshotAt,
@@ -265,8 +264,22 @@ export async function walkBacktest(input) {
     }
     const slot = route.slot
     if (book[slot].open) {
-      if (route.target != null) book[slot].open.target = route.target
       const held = book[slot].open
+      const nextTarget = num(route.target)
+      const previousTarget = num(held.target)
+      if (nextTarget > 0 && money(nextTarget) !== money(previousTarget)) {
+        ledger.push({
+          status: 'target',
+          slot,
+          structure: held.structure,
+          side: held.side,
+          strike: held.strike,
+          previousTarget: previousTarget > 0 ? money(previousTarget) : null,
+          target: money(nextTarget),
+          ts,
+        })
+        held.target = nextTarget
+      }
       const rows = pricedExpiry(snapshot, held.expiry, model, pricedCache).rows
       const leg = quoteLeg(held.leg, rows)
       const closes = (input.bars || []).filter((row) => row.timestampMs != null && row.timestampMs / 1000 <= ts).map((row) => row.close)
@@ -297,14 +310,14 @@ export async function walkBacktest(input) {
       note(pricedBook.error)
       continue
     }
-    const picked = selectLongLeg({ ...route, expiry: expiryPick.expiry }, pricedBook.rows || [])
+    const closes = (input.bars || []).filter((row) => row.timestampMs != null && row.timestampMs / 1000 <= ts).map((row) => row.close)
+    const picked = chooseLongLeg({
+      route: { ...route, expiry: expiryPick.expiry },
+      chain: pricedBook.rows || [],
+      smoothed: smoothedClose(closes, input.noSaleCandles),
+    })
     if (picked.error) {
       note(picked.error)
-      continue
-    }
-    const priced = legIsPriced(picked.leg)
-    if (!priced.ok) {
-      note(priced.reason)
       continue
     }
     if (!deltaAllowed(picked.leg, input.competition)) {

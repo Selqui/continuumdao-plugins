@@ -29,7 +29,7 @@ import {
   formingBar,
   intrinsicValue,
   latestClosedBar,
-  legIsPriced,
+  chooseLongLeg,
   optionExit,
   reconcileOpen,
   num,
@@ -40,7 +40,6 @@ import {
   smoothedClose,
   stampNoSale,
   selectExpiry,
-  selectLongLeg,
   snapshotAt,
 } from './select.js'
 import {
@@ -712,12 +711,14 @@ async function decideMarket(input) {
             const expiryPick = selectExpiry(chain.snapshot.tickers || [], nowSec, buyDeltaDays)
             const pricedRows = expiryPick ? rowsFor(expiryPick.expiry) : []
             const pricedBook = chain.priced
-            const picked = expiryPick && !pricedBook.error && selectLongLeg({ ...route, expiry: expiryPick.expiry }, pricedRows)
-            const priced = picked && picked.leg && legIsPriced(picked.leg)
+            const picked = expiryPick && !pricedBook.error && chooseLongLeg({
+              route: { ...route, expiry: expiryPick.expiry },
+              chain: pricedRows,
+              smoothed,
+            })
             if (!expiryPick) actions.push({ market, decision: 'nothing', reason: 'No listed expiry on or after the buy date.' })
             else if (pricedBook && pricedBook.error) actions.push({ market, decision: 'nothing', reason: pricedBook.error })
             else if (picked.error) actions.push({ market, decision: 'nothing', reason: picked.error })
-            else if (!priced.ok) actions.push({ market, decision: 'nothing', reason: priced.reason })
             else if (!deltaAllowed(picked.leg, competition)) actions.push({ market, decision: 'nothing', reason: 'The option is outside the competition delta band.' })
             else {
               const iv = picked.leg.iv > 0 ? picked.leg.iv : vol
