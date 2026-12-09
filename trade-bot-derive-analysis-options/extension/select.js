@@ -1316,6 +1316,16 @@ export function barsAfter(bars, lastManagedAt) {
 }
 
 /**
+ * Closed candles newer than the cursor.
+ * A candle still inside its period is left out, so the next run reads it once it has closed.
+ */
+export function managementBars(bars, lastManagedAt, periodSec, nowSec) {
+  const closed = closedCandles(bars, periodSec, nowSec)
+  if (lastManagedAt == null) return closed.length ? [closed[closed.length - 1]] : []
+  return closed.filter((bar) => bar.timestampMs / 1000 > lastManagedAt)
+}
+
+/**
  * The next Derive signature when this KeyGen is not registered.
  * Login is one signature. Register is the next, and only after that login is saved.
  * A registered key lasts about 7 days, so a null result means the decision can run.

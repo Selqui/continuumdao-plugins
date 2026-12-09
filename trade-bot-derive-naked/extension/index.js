@@ -17,10 +17,11 @@ import {
   ANALYSIS_PERIODS,
   ANALYSIS_TYPES,
   DAY_SECONDS,
+  MANAGE_SECONDS,
   PAPER_COLLATERAL,
   accountBook,
   analysisDue,
-  barsAfter,
+  managementBars,
   bookEntries,
   closeIsFavourable,
   competitionAllows,
@@ -524,7 +525,7 @@ async function decideMarket(input) {
     perpNote = err instanceof Error ? err.message : String(err)
   }
   const spot = manageBars.length ? manageBars[manageBars.length - 1].close : 0
-  const fresh = barsAfter(manageBars, book.lastManagedAt)
+  const fresh = managementBars(manageBars, book.lastManagedAt, MANAGE_SECONDS, Date.now() / 1000)
   const vol = realizedVol(analysisCandles.map((bar) => bar.close), (365.25 * 24) / (PERIOD_HOURS[analysisPeriod] || 4))
 
   function rowsFor(expiry) {

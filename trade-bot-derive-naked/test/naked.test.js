@@ -8,6 +8,7 @@ import {
   DAY_SECONDS,
   analysisDue,
   barDecision,
+  managementBars,
   clampBacktest,
   coverageFees,
   fitPackage,
@@ -151,6 +152,19 @@ test('percent budget refuses a package whose premium plus perp margin does not f
   })
   assert.equal(small.qty >= 1, true)
   assert.ok(small.used <= 50)
+})
+
+test('a forming 30-minute candle is read again after it closes', () => {
+  const period = 30 * 60
+  const closed = { timestampMs: 1_000 * 1000, high: 10, low: 9, close: 9.5 }
+  const forming = { timestampMs: 2_800 * 1000, high: 1461.82, low: 1435, close: 1446.53 }
+  const during = 2_800 + 600
+  const first = managementBars([closed, forming], null, period, during)
+  assert.deepEqual(first.map((bar) => bar.timestampMs), [closed.timestampMs])
+  const cursor = closed.timestampMs / 1000
+  assert.deepEqual(managementBars([closed, forming], cursor, period, during), [])
+  const after = managementBars([closed, forming], cursor, period, 2_800 + period)
+  assert.deepEqual(after.map((bar) => bar.timestampMs), [forming.timestampMs])
 })
 
 test('a bullish stop closes the option and the short', () => {

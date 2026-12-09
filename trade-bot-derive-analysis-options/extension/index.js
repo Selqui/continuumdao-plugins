@@ -32,7 +32,7 @@ import {
   bookEntries,
   snapshotAt,
   analysisDue,
-  barsAfter,
+  managementBars,
   calendarExit,
   exitPrice,
   hedgeBar,
@@ -975,7 +975,7 @@ async function decideMarket(input) {
       } : {}),
     })
   }
-  const fresh = barsAfter(manageBars.length ? manageBars : [last], state[market].lastManagedAt)
+  const fresh = managementBars(manageBars.length ? manageBars : [last], state[market].lastManagedAt, 30 * 60, Date.now() / 1000)
   for (const bar of fresh) {
     const barTs = bar.timestampMs != null ? bar.timestampMs / 1000 : nowSec
     for (const [slot, entry] of Object.entries(entries)) {

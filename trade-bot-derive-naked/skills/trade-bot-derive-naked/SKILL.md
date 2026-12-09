@@ -39,7 +39,7 @@ When the result `decision` is `register`, the owner login is saved. Call `tool` 
 
 ## Decision
 
-Every call replays the 30-minute index path since the last check. An invalidation sells the option at the bid and flattens its hedge. The sell day does the same when the bid is favourable, and the next UTC day sells at the market. A close through the strike flattens only the hedge. A later close back through the entry opens a new hedge, sized again. The target does not sell the option.
+Every call replays each closed 30-minute candle since the last one. A candle still forming is read on a later call, after it has closed. An invalidation sells the option at the bid and flattens its hedge. The sell day does the same when the bid is favourable, and the next UTC day sells at the market. A close through the strike flattens only the hedge. A later close back through the entry opens a new hedge, sized again. The target does not sell the option.
 
 A new closed analysis candle is the only time a new idea is read. A clear long idea buys the nearest listed call above the entry. A clear short idea buys the nearest listed put below the entry. The perpetual is sold at the bid for a call and bought at the ask for a put, unless price is already through the strike. Then the option is bought and the hedge stays flat. Each underlying holds at most one long call and one long put. A new idea does not add a second one and does not close the other side.
 

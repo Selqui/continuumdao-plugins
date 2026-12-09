@@ -9,6 +9,7 @@ import {
   exitPrice,
   hedgeAttach,
   hedgeBar,
+  managementBars,
   hedgeCoinSize,
   hedgeFromQty,
   takerFeePerUnit,
@@ -389,6 +390,19 @@ test('the directional hedge flattens through the long strike and reopens through
   open.hedge.size = 0
   assert.equal(hedgeBar(open, { close: 106 }), null)
   assert.equal(hedgeBar(open, { close: 99 }).action, 'reopen')
+})
+
+test('a forming 30-minute candle is read again after it closes', () => {
+  const period = 30 * 60
+  const closed = { timestampMs: 1_000 * 1000, high: 10, low: 9, close: 9.5 }
+  const forming = { timestampMs: 2_800 * 1000, high: 12, low: 9, close: 11 }
+  const during = 2_800 + 600
+  const first = managementBars([closed, forming], null, period, during)
+  assert.deepEqual(first.map((bar) => bar.timestampMs), [closed.timestampMs])
+  const cursor = closed.timestampMs / 1000
+  assert.deepEqual(managementBars([closed, forming], cursor, period, during), [])
+  const after = managementBars([closed, forming], cursor, period, 2_800 + period)
+  assert.deepEqual(after.map((bar) => bar.timestampMs), [forming.timestampMs])
 })
 
 test('a long leg with no bid is held when the last bid is below intrinsic', () => {

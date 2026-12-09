@@ -614,6 +614,16 @@ export function barsAfter(bars, lastManagedAt) {
   })
 }
 
+/**
+ * Closed candles newer than the cursor.
+ * A candle still inside its period is left out, so the next run reads it once it has closed.
+ */
+export function managementBars(bars, lastManagedAt, periodSec, nowSec) {
+  const closed = closedCandles(bars, periodSec, nowSec)
+  if (lastManagedAt == null) return closed.length ? [closed[closed.length - 1]] : []
+  return closed.filter((bar) => bar.timestampMs / 1000 > lastManagedAt)
+}
+
 export const REGISTRATION_WAIT_SECONDS = 60
 
 export function registrationStep(status) {
