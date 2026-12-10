@@ -4,7 +4,7 @@ Decides a Hyperliquid perpetual from a market name, a candle window, and one tec
 
 The word `message` posts an account note before that decision on dry-run and live. The note is the spot USDC still available, the perp account value, the unrealised profit or loss of its open perpetuals, and the open position on the market being traded. Omit `keygen` and that KeyGen is the preferred one for this chat. The same text goes to the KeyGen and, when a Telegram webhook is configured, to that operator chat. Backtest does not send it.
 
-The market name does not have to be saved on the node. A contract address is rejected. Periods and entry settings come from `trade-desk.yaml`. Candlestick analysis runs inside the plugin. A separate request for a chart still uses the chart tools.
+The market name does not have to be saved on the node. A contract address is rejected. Periods and entry settings come from `trade-desk.yaml`. Candlestick analysis and MACD crossover run inside the plugin. A separate request for a chart still uses the chart tools.
 
 ## Setup
 
@@ -17,10 +17,11 @@ Each run checks only this node, the one where the command is entered. The check 
 - `asset` — Hyperliquid market name, such as `BTC`. A `0x` contract address is rejected.
 - `interval` — `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `1d`, `3d`, `1w`, `1M`.
 - `candleCount` — number of candles. An integer of at least 2.
-- `analysisType` — `trend_structure`, `elliott_waves`, `key_levels`, `key_level_fibonacci`, `divergence`, `range_volatility`, `bollinger_bands`, `donchian_breakout`, `supertrend`, `ichimoku`, `z_score`, `moving_averages`, `chart_patterns`, `momentum`, `candlestick_patterns`.
+- `analysisType` — `trend_structure`, `elliott_waves`, `key_levels`, `key_level_fibonacci`, `divergence`, `range_volatility`, `bollinger_bands`, `donchian_breakout`, `supertrend`, `ichimoku`, `z_score`, `moving_averages`, `chart_patterns`, `momentum`, `candlestick_patterns`, `macd_crossover`.
 - `mode` — `dry-run` (default), `backtest`, or `live`.
 - `momentum` — omit it (default) or `on`. When on, an open must match the momentum idea. A close does not use it.
 - `candlestick` — omit it (default) or `on`. When on, an open must match the candlestick idea. A close does not use it.
+- `macd` — omit it (default) or `on`. When on, an open must match the MACD crossover idea: a bullish cross below zero after the pullback for a long, or the mirror above zero for a short. A close does not use it.
 - `percent` — a positive number, default `50`. The fraction of the notional Hyperliquid will allow.
 - `no-sale-candles` — a whole number, default `1`. An opposite idea does not close the position until this many candles have passed since it opened. The candle that contains the fill counts as none passed, so `1` keeps the position through that candle and the next candle can change direction. `0` allows a change on the opening candle. A stop, target, or liquidation still closes. A same-direction idea can still move the stop and target.
 - `stop-to-entry` — optional `XX YY`, such as `50 5`. `XX` is above 0 and at most 100. `YY` is 0 or more and below `XX`. Moves the stop once.
@@ -116,10 +117,10 @@ A backtest replays the idea across the window. This paper-trades BTC on 400 cand
 /trade-bot-hyperliquid-perp BTC 4h 400 chart_patterns backtest 50
 ```
 
-`momentum` and `candlestick` gate opens only. This requires both confirmations before a donchian open, and still closes on an opposite idea:
+`momentum`, `candlestick`, and `macd` gate opens only. This requires all three confirmations before a donchian open, and still closes on an opposite idea:
 
 ```text
-/trade-bot-hyperliquid-perp BTC 30m 400 donchian_breakout backtest momentum candlestick
+/trade-bot-hyperliquid-perp BTC 30m 400 donchian_breakout backtest momentum candlestick macd
 ```
 
 Live reads the KeyGen position and returns an unsigned payload when the idea calls for one. An open is a GTC limit at the trade idea entry. The stop and the target are included when that idea has them. A stop is a market trigger. A candlestick idea often has a stop and no target. An opposite idea cancels the resting stop and target, then closes with an immediate-or-cancel order one percent through the mark. If that close does not fill, the next run sends it again until the position is flat or a new idea is in the same direction:
@@ -162,4 +163,4 @@ A backtest ledger row records `candle`, the 1-based number of that event in the 
 
 ![Decision matrix](./decision-matrix.svg)
 
-Version **v1.3.2**.
+Version **v1.3.3**.

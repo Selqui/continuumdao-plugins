@@ -32,6 +32,7 @@ const ANALYSIS_TYPES = [
   'chart_patterns',
   'momentum',
   'candlestick_patterns',
+  'macd_crossover',
 ]
 
 const ANALYSIS_LOAD = {
@@ -50,7 +51,10 @@ const ANALYSIS_LOAD = {
   chart_patterns: ['chart/analysis/chart-patterns-tools.js', 'analyzeChartPatterns', 'analyze_chart_patterns'],
   momentum: ['chart/analysis/analyze-tools.js', 'analyzeMomentum', 'analyze_momentum'],
   candlestick_patterns: ['chart/analysis/candlestick-patterns-tools.js', 'analyzeCandlestickPatterns', 'analyze_candlestick_patterns'],
+  macd_crossover: ['chart/analysis/macd-crossover-analyze-tools.js', 'analyzeMacdCrossover', 'analyze_macd_crossover'],
 }
+
+const MACD_CROSSOVER_SETTING_KEYS = ['fastPeriod', 'slowPeriod', 'signalPeriod', 'pullbackBars', 'crossLookback']
 
 const INTERVAL_HOURS = {
   '1m': 1 / 60,
@@ -98,12 +102,24 @@ export function resolveMinConfidenceCandles(settings) {
   return DEFAULT_MIN_CONFIDENCE_CANDLES
 }
 
-function settingsForAnalysis(analysisType, settings, minConfidenceCandles) {
+// fastPeriod and slowPeriod are also moving-average names. Those five keys
+// are the macdCrossover desk lines, so only that analysis receives them.
+export function settingsForAnalysis(analysisType, settings, minConfidenceCandles) {
   const next = settings && typeof settings === 'object' ? { ...settings } : {}
+  const macdBlock = next.macdCrossover && typeof next.macdCrossover === 'object' ? next.macdCrossover : null
+  delete next.macdCrossover
+  const macdSettings = {}
+  for (const key of MACD_CROSSOVER_SETTING_KEYS) {
+    const fromBlock = macdBlock && macdBlock[key] != null ? macdBlock[key] : null
+    const value = fromBlock != null ? fromBlock : next[key]
+    if (value != null) macdSettings[key] = value
+    delete next[key]
+  }
   delete next.minConfidenceCandles
   if (analysisType === 'candlestick_patterns') {
     next.minConfidence = minConfidenceCandles
   }
+  if (analysisType === 'macd_crossover') Object.assign(next, macdSettings)
   return next
 }
 
@@ -1624,7 +1640,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -1633,7 +1649,8 @@ export default async function plugin(pi) {
       mode: { type: 'string', description: 'dry-run, backtest, or live.' },
       momentum: { type: 'boolean', description: 'When true, an open requires a clear momentum idea on the same side. A close does not.' },
       candlestick: { type: 'boolean', description: 'When true, an open requires a clear candlestick idea on the same side. A close does not.' },
-      analysisSettings: { type: 'object', description: 'Periods and entry settings for the named type. Passed in by the caller. minConfidenceCandles from the candlestick desk block is the hit gate for candlestick_patterns and for the candlestick switch. Default 0.8 when that line is absent.' },
+      macd: { type: 'boolean', description: 'When true, an open requires a clear MACD crossover idea on the same side. A close does not.' },
+      analysisSettings: { type: 'object', description: 'Periods and entry settings for the named type. Passed in by the caller. minConfidenceCandles from the candlestick desk block is the hit gate for candlestick_patterns and for the candlestick switch. Default 0.8 when that line is absent. fastPeriod, slowPeriod, signalPeriod, pullbackBars, and crossLookback are applied only to macd_crossover. When those lines are absent the library uses 12, 26, 9, pullbackBars 2, and crossLookback 0.' },
       stopToEntry: { type: 'string', description: 'Two percents, such as "50 5" or "50% 5%". When the previous candle closes at least the first percent of the way from entry to target, move the stop once to entry plus the second percent of that distance.' },
       addToPosition: { type: 'string', description: 'Two percents, such as "50 25". When the previous candle closes at least the first percent of the way from entry to target, add the second percent of the remaining free collateral once.' },
       removeFromPosition: { type: 'string', description: 'Two percents, such as "75 50". When the previous candle closes at least the first percent of the way from entry to target, close the second percent of the current position once.' },
@@ -1683,6 +1700,7 @@ export default async function plugin(pi) {
       const percent = Number(args.percent) > 0 ? Number(args.percent) : 50
       const momentumOn = asBool(args.momentum)
       const candlestickOn = asBool(args.candlestick)
+      const macdOn = asBool(args.macd)
       const messageOn = messageRequested(args.message)
       const chosenKeyGen = keyGenArgument(args.keygen)
       if (chosenKeyGen.error) return finish({ error: chosenKeyGen.error })
@@ -1746,6 +1764,7 @@ export default async function plugin(pi) {
           minConfidenceCandles,
           momentumOn,
           candlestickOn,
+          macdOn,
           market,
           interval,
           candleCount,
@@ -1773,6 +1792,7 @@ export default async function plugin(pi) {
         minConfidenceCandles,
         momentumOn,
         candlestickOn,
+        macdOn,
         position: book.position,
       })
       if (decision.error) return finish({ error: decision.error })
@@ -2321,7 +2341,7 @@ async function confirmationIdea(input, analysisType) {
   )
 }
 
-async function decide(input) {
+export async function decide(input) {
   const idea = input.primary
   if (!isClearSide(idea)) {
     return { decision: 'nothing', reason: 'No clear trade idea.', idea, side: null }
@@ -2342,6 +2362,13 @@ async function decide(input) {
       return { decision: 'nothing', reason: 'Candlestick is on and does not confirm the open.', idea, side }
     }
     confirmingPattern = candles.idea && candles.idea.candlestickPattern
+  }
+  if (!input.position && input.macdOn) {
+    const macd = await confirmationIdea(input, 'macd_crossover')
+    if (macd.error) return { error: macd.error }
+    if (!confirms(macd.idea, side)) {
+      return { decision: 'nothing', reason: 'MACD is on and does not confirm the open.', idea, side }
+    }
   }
   const candlestickPattern = confirmingPattern || idea.candlestickPattern || null
   if (!input.position) {
