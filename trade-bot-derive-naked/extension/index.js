@@ -30,6 +30,7 @@ import {
   intrinsicValue,
   latestClosedBar,
   chooseLongLeg,
+  applyExit,
   optionExit,
   reconcileOpen,
   num,
@@ -77,6 +78,14 @@ function isAddress(value) {
 
 function asBool(value) {
   return value === true || value === 'true' || value === 1 || value === '1'
+}
+
+/** A percent such as 1 or `1%` becomes a fraction. An empty value uses `fallback`. */
+function readPercent(value, fallback) {
+  const given = value != null && value !== ''
+  const n = given ? Number(String(value).trim().replace(/%$/, '')) : fallback
+  if (!Number.isFinite(n) || n < 0) return { error: true }
+  return { value: n / 100 }
 }
 
 function candleRows(candles) {
@@ -294,9 +303,11 @@ export default async function plugin(pi) {
       competition: { type: 'boolean', description: 'When true, only RWA underlyings and absolute delta 0.10 to 0.60.' },
       buyDeltaDays: { type: 'number', description: 'Expiry is the listed date this many UTC days from today.' },
       sellDeltaDays: { type: 'number', description: 'Sell this many UTC days after entry. Must be below buyDeltaDays.' },
-      noSaleCandles: { type: 'number', description: '30-minute candles. Fourier cutoff and the no-sale window after the fill. At least 2.' },
+      noSaleCandles: { type: 'number', description: '30-minute candles. Default 0 sells immediately and uses the last close. Below 4 uses the last close. 4 or more is the Fourier cutoff and the wait after the fill.' },
       model: { type: 'string', description: 'Black-Scholes, Binomial, or Heston. Default Black-Scholes. Not the backtest fill.' },
       percent: { type: 'number', description: 'Percent of free collateral for a new option premium. Default 5.' },
+      mmProfitTarget: { type: 'number', description: 'Percent. The new mark is the average of the bid and the ask. A buy is fair when the model is within this far below that mark. A target sale accepts a bid this far below the model. Default 1.' },
+      mmProfitStop: { type: 'number', description: 'Percent. An invalidation sale accepts a bid this far below the model. Default 2.' },
       startDays: { type: 'number', description: 'Backtest only. Start this many days before the run. Clamped to the first snapshot.' },
       analysisSettings: { type: 'object', description: 'Desk settings passed in by the caller. This plugin does not read trade-desk.yaml.' },
       message: { type: 'boolean', description: 'When true, and mode is not backtest, post the note to Telegram and to one KeyGen thread.' },
@@ -336,13 +347,18 @@ export default async function plugin(pi) {
       if (!Number.isInteger(buyDeltaDays) || buyDeltaDays < 1) return { error: 'buyDeltaDays must be a whole number of at least 1.' }
       if (!Number.isInteger(sellDeltaDays) || sellDeltaDays < 0) return { error: 'sellDeltaDays must be a whole number of at least 0.' }
       if (!(sellDeltaDays < buyDeltaDays)) return { error: 'sellDeltaDays must be below buyDeltaDays.' }
-      const noSaleCandles = Math.floor(Number(args.noSaleCandles))
-      if (!Number.isInteger(noSaleCandles) || noSaleCandles < 2) return { error: 'noSaleCandles must be a whole number of at least 2.' }
+      const noSaleGiven = args.noSaleCandles != null && args.noSaleCandles !== ''
+      const noSaleCandles = noSaleGiven ? Math.floor(Number(args.noSaleCandles)) : 0
+      if (!Number.isInteger(noSaleCandles) || noSaleCandles < 0) return { error: 'noSaleCandles must be a whole number of at least 0.' }
       const parsedModel = parseModel(args.model)
       if (parsedModel.error) return { error: parsedModel.error }
       const competition = asBool(args.competition)
       const messageOn = messageRequested(args.message) && mode !== 'backtest'
       const percent = Number(args.percent) > 0 ? Number(args.percent) : 5
+      const mmProfitTarget = readPercent(args.mmProfitTarget, 1)
+      if (mmProfitTarget.error) return { error: 'mmProfitTarget must be a percentage of at least 0.' }
+      const mmProfitStop = readPercent(args.mmProfitStop, 2)
+      if (mmProfitStop.error) return { error: 'mmProfitStop must be a percentage of at least 0.' }
       const tradingAccount = args.tradingAccount == null || args.tradingAccount === '' ? null : Number(args.tradingAccount)
       const settings = args.analysisSettings && typeof args.analysisSettings === 'object' ? { ...args.analysisSettings } : {}
       const state = mode === 'backtest' ? {} : await readPositionState(stateFile)
@@ -394,6 +410,8 @@ export default async function plugin(pi) {
           model: parsedModel.model,
           competition,
           percent,
+          mmProfitTarget: mmProfitTarget.value,
+          mmProfitStop: mmProfitStop.value,
           startDays,
           settings,
           state,
@@ -437,7 +455,7 @@ export default async function plugin(pi) {
 async function decideMarket(input) {
   const {
     market, analysisPeriod, candleCount, analysisType, mode, buyDeltaDays, sellDeltaDays, noSaleCandles, model,
-    competition, percent, startDays, settings, state, userFolder, budget, subaccountId, liveBook,
+    competition, percent, mmProfitTarget, mmProfitStop, startDays, settings, state, userFolder, budget, subaccountId, liveBook,
     pi, ideas, ohlcv, derive,
   } = input
   if (competition && !competitionAllows(market)) {
@@ -472,6 +490,8 @@ async function decideMarket(input) {
       sellDeltaDays,
       noSaleCandles,
       percent,
+      mmProfitTarget,
+      mmProfitStop,
       model,
       competition,
       underlying: market,
@@ -518,6 +538,44 @@ async function decideMarket(input) {
       chain.priced = { expiry, ...priced }
     }
     return chain.priced.rows || []
+  }
+
+  const refreshed = new Set()
+  async function pauseForFairPrice(key) {
+    if (key && refreshed.has(key)) return false
+    if (key) refreshed.add(key)
+    if (chain.bookNote) return false
+    await new Promise((resolve) => setTimeout(resolve, 60_000))
+    try {
+      chain.snapshot = await fetchDeriveOptionBook(market)
+      chain.priced = null
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async function resolveExit(open) {
+    const decide = (retried) => {
+      const leg = quoteOpen(open, rowsFor(open.expiry))
+      return optionExit({
+        open,
+        nowSec: runSec,
+        targetFavourable: closeIsFavourable(leg, mmProfitTarget),
+        stopFavourable: closeIsFavourable(leg, mmProfitStop),
+        smoothed,
+        previousBar: closedManage,
+        forming: openManage,
+        noSaleCandles,
+        retried,
+      })
+    }
+    let exit = decide(false)
+    if (exit && exit.action === 'retry') {
+      await pauseForFairPrice(open.slot)
+      exit = decide(true)
+    }
+    return applyExit(open, exit)
   }
 
   function sellOpen(slot, reason) {
@@ -583,7 +641,6 @@ async function decideMarket(input) {
     const entry = book[slot]
     const open = entry && entry.open
     if (!open) continue
-    delete open.invalidation
     const rows = rowsFor(open.expiry)
     const leg = quoteOpen(open, rows)
     const intrinsic = intrinsicValue(open.leg.type, open.strike, spot)
@@ -643,15 +700,7 @@ async function decideMarket(input) {
       open.awaitingSettlement = true
     }
     stampNoSale(open, runSec)
-    const exit = optionExit({
-      open,
-      nowSec: runSec,
-      favourable: closeIsFavourable(leg),
-      smoothed,
-      previousBar: closedManage,
-      forming: openManage,
-      noSaleCandles,
-    })
+    const exit = await resolveExit(open)
     if (exit) sellOpen(slot, exit.reason)
   }
   if (closedManage) book.lastManagedAt = closedManage.timestampMs / 1000
@@ -677,11 +726,27 @@ async function decideMarket(input) {
         actions.push({ market, decision: 'nothing', reason: route.reason, pattern: route.pattern })
       } else {
         const slot = route.slot
+        const otherSlot = slot === 'call' ? 'put' : 'call'
+        const other = book[otherSlot]
+        if (other && other.open && !waiting.has(otherSlot)) {
+          let otherLeg = quoteOpen(other.open, rowsFor(other.open.expiry))
+          if (!closeIsFavourable(otherLeg, mmProfitStop)) {
+            if (await pauseForFairPrice(otherSlot)) otherLeg = quoteOpen(other.open, rowsFor(other.open.expiry))
+          }
+          if (closeIsFavourable(otherLeg, mmProfitStop)) sellOpen(otherSlot, 'reversal')
+        }
+        const heldOpposite = Boolean(book[otherSlot] && book[otherSlot].open)
         const entry = book[slot]
         if (entry.open) {
           const nextTarget = route.target != null ? route.target : entry.open.target
-          const moved = route.target != null && route.target !== entry.open.target
+          const nextInvalidation = num(route.invalidation) > 0 ? num(route.invalidation) : entry.open.invalidation
+          const nextEntry = num(route.entry) > 0 ? num(route.entry) : entry.open.entry
+          const moved = (route.target != null && route.target !== entry.open.target)
+            || (num(route.invalidation) > 0 && num(route.invalidation) !== num(entry.open.invalidation))
+            || (num(route.entry) > 0 && num(route.entry) !== num(entry.open.entry))
           if (route.target != null) entry.open.target = route.target
+          if (num(route.invalidation) > 0) entry.open.invalidation = num(route.invalidation)
+          if (num(route.entry) > 0) entry.open.entry = num(route.entry)
           if (moved) {
             actions.push({
               market,
@@ -689,20 +754,20 @@ async function decideMarket(input) {
               reason: 'The open option stays. The target moves to the new idea.',
               slot,
               strike: entry.open.strike,
+              entry: nextEntry,
+              invalidation: nextInvalidation,
               target: nextTarget,
             })
           }
-          const leg = quoteOpen(entry.open, rowsFor(entry.open.expiry))
-          const exit = optionExit({
-            open: entry.open,
-            nowSec: runSec,
-            favourable: closeIsFavourable(leg),
-            smoothed,
-            previousBar: closedManage,
-            forming: openManage,
-            noSaleCandles,
-          })
+          const exit = await resolveExit(entry.open)
           if (exit) sellOpen(slot, exit.reason)
+        } else if (heldOpposite) {
+          actions.push({
+            market,
+            decision: 'nothing',
+            reason: 'The open option stays. Its bid is outside the stop allowance.',
+            slot: otherSlot,
+          })
         } else {
           const key = episodeKey({ analysisType, pattern: route.pattern, side: route.side })
           if (entry.consumedEpisode === key) {
@@ -711,11 +776,19 @@ async function decideMarket(input) {
             const expiryPick = selectExpiry(chain.snapshot.tickers || [], nowSec, buyDeltaDays)
             const pricedRows = expiryPick ? rowsFor(expiryPick.expiry) : []
             const pricedBook = chain.priced
-            const picked = expiryPick && !pricedBook.error && chooseLongLeg({
+            let picked = expiryPick && !pricedBook.error && chooseLongLeg({
               route: { ...route, expiry: expiryPick.expiry },
               chain: pricedRows,
-              smoothed,
+              mmProfit: mmProfitTarget,
             })
+            const fairMiss = picked && (picked.error === 'The buy is above the fair price.' || picked.error === 'The option has no fair price or quote.')
+            if (fairMiss && await pauseForFairPrice(`buy-${slot}`)) {
+              picked = chooseLongLeg({
+                route: { ...route, expiry: expiryPick.expiry },
+                chain: rowsFor(expiryPick.expiry),
+                mmProfit: mmProfitTarget,
+              })
+            }
             if (!expiryPick) actions.push({ market, decision: 'nothing', reason: 'No listed expiry on or after the buy date.' })
             else if (pricedBook && pricedBook.error) actions.push({ market, decision: 'nothing', reason: pricedBook.error })
             else if (picked.error) actions.push({ market, decision: 'nothing', reason: picked.error })
@@ -741,6 +814,7 @@ async function decideMarket(input) {
                   pattern: route.pattern,
                   entry: route.entry,
                   target: route.target,
+                  invalidation: route.invalidation,
                   analysisType,
                   leg: { ...picked.leg, iv, fill: picked.leg.ask },
                   strike: picked.leg.strike,
@@ -766,6 +840,7 @@ async function decideMarket(input) {
                   structure: route.structure,
                   side: route.side,
                   target: route.target,
+                  invalidation: route.invalidation,
                   strike: picked.leg.strike,
                   qty: fitted.qty,
                   price: picked.leg.ask,
@@ -807,6 +882,8 @@ async function decideMarket(input) {
       structure: book[slot].open.structure,
       side: book[slot].open.side,
       strike: book[slot].open.strike,
+      entry: book[slot].open.entry,
+      invalidation: book[slot].open.invalidation,
       target: book[slot].open.target,
       qty: book[slot].open.qty,
     })),

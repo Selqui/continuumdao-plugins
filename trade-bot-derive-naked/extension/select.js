@@ -317,29 +317,42 @@ export function selectLongLeg(route, chain, offset = 0) {
   }
 }
 
-export function legIsPriced(leg) {
-  if (!leg || leg.modelPrice == null || leg.bid == null || leg.ask == null) {
-    return { ok: false, reason: 'The option has no fair price or quote.' }
-  }
-  if (leg.type === 'call' && leg.side === 'rich') return { ok: false, reason: 'The call is rich.' }
-  if (leg.side === 'rich' || !(leg.ask <= leg.modelPrice)) return { ok: false, reason: 'The buy is above the fair price.' }
-  return { ok: true }
+/** Fraction. 0.01 is one percent. An omitted value is the one percent default. */
+export function mmAllowance(mmProfit) {
+  const n = Number(mmProfit)
+  return Number.isFinite(n) && n >= 0 ? n : 0.01
+}
+
+/** The new mark is the average of the bid and the ask. */
+export function quoteMid(leg) {
+  const bid = num(leg && leg.bid)
+  const ask = num(leg && leg.ask)
+  if (!(bid > 0) || !(ask > 0)) return null
+  return (bid + ask) / 2
 }
 
 /**
- * The nearest strike when its ask is fair.
- * Otherwise the next strike further out, when that ask is fair and the smoothed index is still on the safe side of it.
+ * A buy is fair when the model is within `mmProfit` below the new mark.
+ * The ask can sit above the model. A quote whose mark is further above the model is refused.
  */
-export function chooseLongLeg({ route, chain, smoothed }) {
+export function legIsPriced(leg, mmProfit) {
+  if (!leg || leg.modelPrice == null || leg.bid == null || leg.ask == null) {
+    return { ok: false, reason: 'The option has no fair price or quote.' }
+  }
+  const mid = quoteMid(leg)
+  const model = num(leg.modelPrice)
+  if (mid == null || !(model > 0)) return { ok: false, reason: 'The option has no fair price or quote.' }
+  if (model >= mid * (1 - mmAllowance(mmProfit))) return { ok: true }
+  return { ok: false, reason: 'The buy is above the fair price.' }
+}
+
+/** The nearest listed call above the entry, or put below it, when its ask is fair. */
+export function chooseLongLeg({ route, chain, mmProfit }) {
   const nearest = selectLongLeg(route, chain, 0)
   if (nearest.error) return nearest
-  const priced = legIsPriced(nearest.leg)
+  const priced = legIsPriced(nearest.leg, mmProfit)
   if (priced.ok) return nearest
-  const further = selectLongLeg(route, chain, 1)
-  if (further.error || !smoothedAllowsStrike(route.side, further.leg.strike, smoothed)) return { error: priced.reason }
-  const nextPriced = legIsPriced(further.leg)
-  if (!nextPriced.ok) return { error: nextPriced.reason }
-  return further
+  return { error: priced.reason }
 }
 
 export function deltaAllowed(leg, competition) {
@@ -522,19 +535,33 @@ export function intrinsicValue(type, strike, spot) {
   return Math.max(0, type === 'call' ? s - k : k - s)
 }
 
-export function closeIsFavourable(leg) {
+/** A target sale accepts a bid as low as `mmProfit` below the model. */
+export function closeIsFavourable(leg, mmProfit) {
   if (!leg || leg.modelPrice == null || leg.bid == null) return false
-  return leg.bid >= leg.modelPrice
+  const model = num(leg.modelPrice)
+  const bid = num(leg.bid)
+  if (!(model > 0) || !(bid > 0)) return false
+  return bid >= model * (1 - mmAllowance(mmProfit))
 }
 
-export function calendarExit(position, nowSec, favourable) {
+function saleWindow(position, nowSec) {
   const opened = utcDayStart(position.openedAtSec)
   const sellDay = opened + position.sellDeltaDays * DAY_SECONDS
   const forceDay = sellDay + DAY_SECONDS
   const today = utcDayStart(nowSec)
+  return { today, sellDay, forceDay }
+}
+
+export function calendarExit(position, nowSec, favourable) {
+  const { today, sellDay, forceDay } = saleWindow(position, nowSec)
   if (today >= forceDay) return 'force-exit'
   if (today >= sellDay && favourable) return 'sell-delta'
   return null
+}
+
+function sellDayWaiting(position, nowSec) {
+  const { today, sellDay, forceDay } = saleWindow(position, nowSec)
+  return today >= sellDay && today < forceDay
 }
 
 function hitInvalidation(open, bar) {
@@ -599,10 +626,15 @@ export function lowpass(values, periodCandles) {
   return out
 }
 
-/** Last close of a mirror-padded low-pass, so the endpoint is not an edge spike. */
+/**
+ * Index used for the invalidation and the target.
+ * A cutoff below 4 is the last close. Four or more is the last close of a mirror-padded low-pass.
+ */
 export function smoothedClose(closes, periodCandles) {
   const values = (closes || []).map((value) => Number(value)).filter((value) => Number.isFinite(value) && value > 0)
-  if (values.length <= Math.floor(Number(periodCandles))) return null
+  const period = Math.floor(Number(periodCandles))
+  if (!(period >= 4)) return values.length ? values[values.length - 1] : null
+  if (values.length <= period) return null
   const mirror = values.length > 2 ? values.slice(1, -1).reverse() : []
   const filtered = lowpass([...mirror, ...values, ...mirror], periodCandles)
   if (!filtered) return null
@@ -632,7 +664,7 @@ export function stampNoSale(open, nowSec) {
 export function insideNoSale(open, nowSec, noSaleCandles) {
   const start = num(open && open.noSaleFromSec)
   const candles = Math.floor(Number(noSaleCandles))
-  if (!(start > 0) || !(candles >= 2) || !(nowSec > 0)) return false
+  if (!(start > 0) || !(candles >= 1) || !(nowSec > 0)) return false
   return nowSec < start + candles * MANAGE_SECONDS
 }
 
@@ -656,19 +688,56 @@ export function smoothedThroughStrike(side, strike, smoothed) {
 
 /**
  * Sell day and expiry first, including inside the no-sale window.
- * Then a fair target, then the smoothed index through the strike.
- * A target touch with a poor bid falls through to the strike stop.
+ * Then a fair target, then the smoothed index through the invalidation.
+ * The target uses mm-profit-target. The invalidation uses mm-profit-stop.
+ * An invalidation with an unfair bid is flagged and sold on a later run once the bid is inside that allowance.
+ * The first unfair quote asks for one more read. A wick through the invalidation does not sell.
  */
-export function optionExit({ open, nowSec, favourable, smoothed, previousBar, forming, noSaleCandles }) {
+export function optionExit({
+  open,
+  nowSec,
+  favourable,
+  targetFavourable,
+  stopFavourable,
+  smoothed,
+  previousBar,
+  forming,
+  noSaleCandles,
+  retried,
+}) {
   if (!open) return null
-  const timed = calendarExit(open, nowSec, favourable)
+  const targetOk = targetFavourable != null ? targetFavourable : favourable
+  const stopOk = stopFavourable != null ? stopFavourable : favourable
+  const again = retried === true
+  const timed = calendarExit(open, nowSec, targetOk)
   if (timed) return { action: 'close', reason: timed }
-  if (smoothed == null || insideNoSale(open, nowSec, noSaleCandles)) return null
-  if (targetReached(open.side, open.target, smoothed, previousBar, forming) && favourable) {
-    return { action: 'close', reason: 'target' }
+  if (!again && sellDayWaiting(open, nowSec) && !targetOk) return { action: 'retry', reason: 'sell-delta' }
+  if (insideNoSale(open, nowSec, noSaleCandles)) return null
+  if (open.pendingSale === 'invalidation') {
+    if (stopOk) return { action: 'close', reason: 'invalidation' }
+    if (!again) return { action: 'retry', reason: 'invalidation' }
   }
-  if (smoothedThroughStrike(open.side, open.strike, smoothed)) return { action: 'close', reason: 'strike' }
+  if (smoothed == null) return null
+  if (targetReached(open.side, open.target, smoothed, previousBar, forming)) {
+    if (targetOk) return { action: 'close', reason: 'target' }
+    if (!again) return { action: 'retry', reason: 'target' }
+  }
+  if (smoothedThroughStrike(open.side, open.invalidation, smoothed)) {
+    if (stopOk) return { action: 'close', reason: 'invalidation' }
+    if (!again) return { action: 'retry', reason: 'invalidation' }
+    return { action: 'flag', reason: 'invalidation' }
+  }
   return null
+}
+
+/** Remember an invalidation that could not be sold. A close is left for the caller. */
+export function applyExit(open, exit) {
+  if (!open || !exit) return null
+  if (exit.action === 'flag') {
+    open.pendingSale = exit.reason
+    return null
+  }
+  return exit
 }
 
 /** Calendar exit only. The target and the strike are decided by optionExit. */

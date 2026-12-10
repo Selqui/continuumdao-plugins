@@ -1,6 +1,6 @@
 ---
 description: Long Derive option from one or more markets and one analysis type
-argument-hint: <market[,market...]> <analysisType> [analysis-period <period> <candles>] [dry-run|backtest|live] [percent] [start <Nd>] [buy-delta-days <n>] [sell-delta-days <n>] [no-sale-candles <n>] [model <name>] [competition] [message] [keygen <id>] [tradingAccount <id>]
+argument-hint: <market[,market...]> <analysisType> [analysis-period <period> <candles>] [dry-run|backtest|live] [percent] [mm-profit-target <n>] [mm-profit-stop <n>] [start <Nd>] [buy-delta-days <n>] [sell-delta-days <n>] [no-sale-candles <n>] [model <name>] [competition] [message] [keygen <id>] [tradingAccount <id>]
 ---
 
 Load the `trade-bot-derive-naked` skill once, then follow it. Do not load that skill a second time.
@@ -26,10 +26,12 @@ Read the remainder from the left.
 - `analysis-period` takes the next token, `1h`, `4h`, `1d`, or `1w`. Pass it as `analysisPeriod`. The next whole number is the candle count. Pass it as `candleCount`. Both are required.
 - `buy-delta-days` takes the next whole number. Pass it as `buyDeltaDays`. It is required.
 - `sell-delta-days` takes the next whole number. Pass it as `sellDeltaDays`. It is required and must be below `buyDeltaDays`.
-- `no-sale-candles` takes the next whole number, at least 2. Pass it as `noSaleCandles`. It is required. It is not `percent`.
+- `no-sale-candles` takes the next whole number, at least 0. Pass it as `noSaleCandles`. When the word is absent, pass 0. It is not `percent`.
+- `mm-profit-target` takes the next number. `1` and `1%` are one percent. Pass it as `mmProfitTarget`. When the word is absent, pass 1. It is not `percent`.
+- `mm-profit-stop` takes the next number. Pass it as `mmProfitStop`. When the word is absent, pass 2. It is not `percent`.
 - `model` takes the next token: `Black-Scholes`, `Binomial`, or `Heston`. Pass it as `model`. When the word is absent, the plugin uses Black-Scholes.
 - `start` takes the next token, a whole number of days with a `d` suffix, such as `30d`. Pass the number as `startDays`. It is only for `backtest`. When the word is absent, omit it.
-- A remaining number, or a number with `%`, is `percent`. Otherwise `percent` is 5. The day counts, the candle count after `analysis-period`, and the number after `no-sale-candles` are not `percent`.
+- A remaining number, or a number with `%`, is `percent`. Otherwise `percent` is 5. The day counts, the candle count after `analysis-period`, the number after `no-sale-candles`, and the numbers after `mm-profit-target` and `mm-profit-stop` are not `percent`.
 - `backtest`, `dry-run`, and `live` choose `mode`. If none is present, use `dry-run`.
 - The word `competition` turns that switch on. Leave it off when the word is absent.
 - When the word `message` is present, pass `message` true. Otherwise leave it off. On dry-run and live the plugin then posts the notes. Backtest does not post, even when the word is present.

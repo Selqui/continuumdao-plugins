@@ -2,7 +2,7 @@
   "name": "trade-bot-derive-naked",
   "version": "v1.0.1",
   "versionDate": "2026-12-09",
-  "description": "Buys a long Derive call or put from one analysis: a call above the entry when the idea is bullish, and a put below it when the idea is bearish. The option is sold on a fair target, or when the smoothed index passes the strike.",
+  "description": "Buys a long Derive call or put from one analysis: a call above the entry when the idea is bullish, and a put below it when the idea is bearish. The option is sold on a fair target, or when the smoothed index passes the invalidation.",
   "skills": [
     "skills/trade-bot-derive-naked"
   ],

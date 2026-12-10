@@ -2,7 +2,7 @@
 
 Decides a long Derive option from one or more market names and one technical analysis. A bullish idea buys a call above the entry. A bearish idea buys a put below the entry. The book holds at most one long call and one long put on each underlying. There is no perpetual.
 
-The operator sets a node cron every 30 minutes. That message loads the skill once and calls the decision once. The plugin does not run a loop and does not take a management-period argument. Each run checks the sell day, a target touch, and the smoothed index against the strike. The analysis runs only when a new `analysis-period` candle has closed.
+The operator sets a node cron every 30 minutes. That message loads the skill once and calls the decision once. The plugin does not run a loop and does not take a management-period argument. Each run checks the sell day, a target touch, and the smoothed index against the invalidation. The analysis runs only when a new `analysis-period` candle has closed.
 
 Dry-run and backtest use a paper balance of 1000 USDC. Live reads Derive collateral and returns unsigned option orders. The plugin does not sign them.
 
@@ -20,26 +20,28 @@ flowchart TD
   quiet -->|yes| hold[Leave the option]
   quiet -->|no| target{Smoothed price or the latest wick reached the target}
   target -->|yes and bid is fair| sell
-  target -->|no, or the bid is not fair| strike{Smoothed price through the strike}
-  strike -->|yes| sell
-  strike -->|no| hold
+  target -->|no, or the bid is not fair| invalidation{Smoothed price through the invalidation}
+  invalidation -->|yes| sell
+  invalidation -->|no| hold
   sell --> candle{New analysis-period candle closed}
   hold --> candle
   candle -->|no| doneNode[Done]
   candle -->|yes| analysis[Analyse the closed candles once]
   analysis --> idea{Clear idea}
-  idea -->|open option in this direction| move[Update the target only]
+  idea -->|same direction| move[Update the target and the invalidation]
+  idea -->|other direction and the bid is within mm-profit-stop| flip[Sell that option, then buy the new one]
   idea -->|empty slot| buy[Buy the call or the put at the ask]
   move --> doneNode
+  flip --> doneNode
   buy --> doneNode
 ```
 
-The smoothed price is a Fourier low-pass of 30-minute index closes, including the candle still forming. Cycles shorter than `no-sale-candles` are removed. A call sells at the strike when that price is below the strike. A put sells when it is above the strike. A raw wick through the strike does not sell. A target sale also accepts the high of the latest closed 30-minute candle or the forming candle for a call, and the low for a put. That sale waits for a bid at or above the model. The sell day and expiry still run inside the no-sale window. A backtest buy pays the stored ask. A backtest sell receives the stored bid.
+When `no-sale-candles` is 4 or more, the smoothed price is a Fourier low-pass of 30-minute index closes, including the candle still forming. Cycles shorter than that many candles are removed. Below 4, the price is the last of those closes. A call sells when that price is below the idea's invalidation. A put sells when it is above the invalidation. A raw wick through the invalidation does not sell. The option strike is not a sale. A target sale also accepts the high of the latest closed 30-minute candle or the forming candle for a call, and the low for a put. A target sale accepts a bid down to `mm-profit-target` below the model. An invalidation sale accepts a bid down to `mm-profit-stop` below the model. When that bid is outside the allowance, the option is flagged and a later run sells it once the bid is inside the allowance, even if the index has moved back. On a dry-run or a live call, a buy or a sale that misses a fair price waits 60 seconds, reads the book again, and tries that same option once. The buy is only the nearest strike. A backtest does not wait. A new idea in the other direction uses that same stop allowance: the open option is sold, then the new direction is bought. A bid outside the allowance keeps the open option and does not buy the new one. That reversal sale also runs inside the no-sale window. The sell day and expiry still run inside the no-sale window. A backtest buy pays the stored ask. A backtest sell receives the stored bid.
 
 Chat command:
 
 ```text
-/trade-bot-derive-naked <market[,market...]> <analysisType> analysis-period <period> <candles> [dry-run|backtest|live] [percent] [start <Nd>] buy-delta-days <n> sell-delta-days <n> no-sale-candles <n> [model <Black-Scholes|Binomial|Heston>] [competition] [message] [keygen <id>] [tradingAccount <id>]
+/trade-bot-derive-naked <market[,market...]> <analysisType> analysis-period <period> <candles> [dry-run|backtest|live] [percent] [mm-profit-target <n>] [mm-profit-stop <n>] [start <Nd>] buy-delta-days <n> sell-delta-days <n> [no-sale-candles <n>] [model <Black-Scholes|Binomial|Heston>] [competition] [message] [keygen <id>] [tradingAccount <id>]
 ```
 
 The words after the analysis may follow in any order. `analysis-period` takes the next interval, and the candle count is the next whole number.
@@ -70,6 +72,12 @@ Reads Derive collateral and returns unsigned option orders. The plugin does not 
 `percent`
 The share of free collateral a new option premium may use. The default is 5. `5` and `5%` are the same. The size can be a fraction of the nearest contract. Live uses that contract's listed amount step and minimum. A backtest uses those fields when the snapshot has them, and otherwise uses 0.01 BTC or 0.1 ETH.
 
+`mm-profit-target`
+Optional. The default is 1. `1` and `1%` are one percent. The new mark is the average of the bid and the ask. A buy is fair when the model price is within this percentage below that mark, so the ask may sit above the model. A target sale accepts a bid this percentage below the model. The sell day uses the same allowance. The sell still receives the bid. The model is not the fill.
+
+`mm-profit-stop`
+Optional. The default is 2. An invalidation sale accepts a bid this percentage below the model. A sale that closes an option because the analysis reversed uses the same allowance. The sell still receives the bid. When the bid is outside it, the option stays and the new direction is not bought.
+
 `start`
 Backtest only. `start 30d` begins 30 days before the run. If that time is before the first snapshot, the walk starts at the first snapshot and says so in `spanNote`. Omit it and the walk starts at the first snapshot. A start after the last snapshot does not walk. `start` on a dry-run or a live call is an error.
 
@@ -80,7 +88,7 @@ Required. The listed expiry is UTC today plus this many days. A whole number of 
 Required, and lower than `buy-delta-days`. The option is sold on that UTC day after entry when the bid is favourable, and at the market on the next UTC day. That sale runs inside the no-sale window. A missing or zero bid sells at the last real bid when that bid is at least the intrinsic value. The closed row marks `optionFill` as `last-bid`, and live sends that price as the limit. An in-the-money option whose last bid is below intrinsic is held through expiry. After expiry, the next run books the intrinsic value of Derive's published settlement index, with `optionFill` `settlement` and `settlementPrice`. Live sends no option order. Until that price is published, the option stays open. A backtest uses a stored `settlementPrice` after expiry, or the first index printed after expiry.
 
 `no-sale-candles`
-Required. A whole number of at least 2. It is both the Fourier cutoff, in 30-minute candles, and the no-sale window after the option starts. During that window the target sale and the strike stop are skipped. The sell day and expiry still run. An option this version finds already open starts the window on the first run. A later restart does not extend it.
+Optional. A whole number of at least 0. The default is 0. Zero does not wait: the target sale and the invalidation stop can run on the fill. Any larger number waits that many 30-minute candles after the option starts, and during the wait those two sales are skipped. The sell day and expiry still run. Below 4, the index compared with the invalidation and the target is the last 30-minute close. At 4 or more, that index is the Fourier low-pass with this cutoff. An option this version finds already open starts the window on the first run. A later restart does not extend it.
 
 `model`
 `Black-Scholes`, `Binomial`, or `Heston`. The default is Black-Scholes. This prices the decision. It is not the backtest fill.
@@ -89,7 +97,7 @@ Required. A whole number of at least 2. It is both the Fourier cutoff, in 30-min
 Optional. Limits the book to `NVDA`, `US100`, `US500`, `WTI`, `ANT`, `GOLD`, and `XAU`, and the long option to absolute delta 0.10 to 0.60.
 
 `message`
-Optional. On dry-run and live, posts to the KeyGen thread and to Telegram. The first note of the run names the plugin, the subaccount collateral, each underlying's price at the start, the smoothed index, and each open option's strike stop and target, the marked value of the options still held, and the sum of that value and the collateral. It ends with `No trade` when nothing opens or closes. A later note lists an open or a close, and does not repeat those figures. When the open option stays, that note says the existing option is being kept and gives the strike stop and the new target. A chart-pattern open names the pattern. Backtest posts nothing.
+Optional. On dry-run and live, posts to the KeyGen thread and to Telegram. The first note of the run names the plugin, the subaccount collateral, each underlying's price at the start, the smoothed index, and each open option's entry, invalidation, and target, the marked value of the options still held, and the sum of that value and the collateral. It ends with `No trade` when nothing opens or closes. A later note lists an open or a close, and does not repeat those figures. When the open option stays, that note says the existing option is being kept and gives the entry, the invalidation, and the new target. A chart-pattern open names the pattern. Backtest posts nothing.
 
 `keygen`
 Optional KeyGen id. Omit it for the preferred KeyGen. An Ethereum address is rejected.

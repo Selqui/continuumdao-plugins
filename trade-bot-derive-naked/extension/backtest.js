@@ -16,6 +16,7 @@ import {
   intrinsicValue,
   chooseLongLeg,
   num,
+  applyExit,
   optionExit,
   selectExpiry,
   smoothedClose,
@@ -234,15 +235,17 @@ export async function walkBacktest(input) {
       }
       stampNoSale(held, ts)
       const closes = (input.bars || []).filter((row) => row.timestampMs != null && row.timestampMs / 1000 <= ts).map((row) => row.close)
-      const exit = optionExit({
+      const exit = applyExit(held, optionExit({
         open: held,
         nowSec: ts,
-        favourable: closeIsFavourable(leg),
+        targetFavourable: closeIsFavourable(leg, input.mmProfitTarget ?? 0.01),
+        stopFavourable: closeIsFavourable(leg, input.mmProfitStop ?? 0.02),
         smoothed: smoothedClose(closes, input.noSaleCandles),
         previousBar: bar,
         forming: null,
         noSaleCandles: input.noSaleCandles,
-      })
+        retried: true,
+      }))
       if (exit && !(held.awaitingSettlement && !(leg.bid > 0))) closePackage(slot, exit.reason, spot, snapshot, ts)
     }
 
@@ -263,6 +266,16 @@ export async function walkBacktest(input) {
       continue
     }
     const slot = route.slot
+    const otherSlot = slot === 'call' ? 'put' : 'call'
+    if (book[otherSlot].open) {
+      const other = book[otherSlot].open
+      const otherRows = pricedExpiry(snapshot, other.expiry, model, pricedCache).rows
+      const otherLeg = quoteLeg(other.leg, otherRows)
+      const stopAllowance = input.mmProfitStop ?? 0.02
+      if (closeIsFavourable(otherLeg, stopAllowance) && !(other.awaitingSettlement && !(otherLeg.bid > 0))) {
+        closePackage(otherSlot, 'reversal', spot, snapshot, ts)
+      }
+    }
     if (book[slot].open) {
       const held = book[slot].open
       const nextTarget = num(route.target)
@@ -280,19 +293,29 @@ export async function walkBacktest(input) {
         })
         held.target = nextTarget
       }
+      const nextInvalidation = num(route.invalidation)
+      if (nextInvalidation > 0) held.invalidation = nextInvalidation
+      const nextEntry = num(route.entry)
+      if (nextEntry > 0) held.entry = nextEntry
       const rows = pricedExpiry(snapshot, held.expiry, model, pricedCache).rows
       const leg = quoteLeg(held.leg, rows)
       const closes = (input.bars || []).filter((row) => row.timestampMs != null && row.timestampMs / 1000 <= ts).map((row) => row.close)
-      const exit = optionExit({
+      const exit = applyExit(held, optionExit({
         open: held,
         nowSec: ts,
-        favourable: closeIsFavourable(leg),
+        targetFavourable: closeIsFavourable(leg, input.mmProfitTarget ?? 0.01),
+        stopFavourable: closeIsFavourable(leg, input.mmProfitStop ?? 0.02),
         smoothed: smoothedClose(closes, input.noSaleCandles),
         previousBar: bar,
         forming: null,
         noSaleCandles: input.noSaleCandles,
-      })
+        retried: true,
+      }))
       if (exit && !(held.awaitingSettlement && !(leg.bid > 0))) closePackage(slot, exit.reason, spot, snapshot, ts)
+      continue
+    }
+    if (book[otherSlot].open) {
+      note('The open option stays. Its bid is outside the stop allowance.')
       continue
     }
     const key = episodeKey({ analysisType: input.analysisType, pattern: route.pattern, side: route.side })
@@ -315,6 +338,7 @@ export async function walkBacktest(input) {
       route: { ...route, expiry: expiryPick.expiry },
       chain: pricedBook.rows || [],
       smoothed: smoothedClose(closes, input.noSaleCandles),
+      mmProfit: input.mmProfitTarget,
     })
     if (picked.error) {
       note(picked.error)
@@ -347,6 +371,7 @@ export async function walkBacktest(input) {
         pattern: route.pattern,
         entry: route.entry,
         target: route.target,
+        invalidation: num(route.invalidation) > 0 ? num(route.invalidation) : null,
         leg: { ...picked.leg, fill: picked.leg.ask },
         strike: picked.leg.strike,
         expiry: picked.leg.expiry,

@@ -33,10 +33,12 @@ function formatPrice(value) {
 }
 
 function levelText(row) {
-  const stop = formatPrice(row && row.strike)
+  const entry = formatPrice(row && row.entry)
+  const invalidation = formatPrice(row && row.invalidation)
   const target = formatPrice(row && row.target)
   const parts = []
-  if (stop) parts.push(`stop ${stop}`)
+  if (entry) parts.push(`entry ${entry}`)
+  if (invalidation) parts.push(`invalidation ${invalidation}`)
   if (target) parts.push(`target ${target}`)
   return parts.join(' · ')
 }
@@ -50,6 +52,7 @@ export function isShownChange(action) {
   if (!action) return false
   if (action.decision === 'open' || action.decision === 'close') return true
   if (action.reason === 'The option is not on the account.') return true
+  if (action.reason === 'The open option stays. Its bid is outside the stop allowance.') return true
   return action.reason === 'The open option stays. The target moves to the new idea.'
 }
 
@@ -59,6 +62,10 @@ export function changeLine(market, action) {
     const side = action.slot === 'put' ? 'put' : action.slot === 'call' ? 'call' : 'option'
     const kept = `Keeping the existing ${market || 'Market'} ${side}`
     return levels ? `${kept} · ${levels}` : kept
+  }
+  if (action.reason === 'The open option stays. Its bid is outside the stop allowance.') {
+    const side = action.slot === 'put' ? 'put' : action.slot === 'call' ? 'call' : 'option'
+    return `Keeping the existing ${market || 'Market'} ${side}. Its bid is outside the stop allowance.`
   }
   if (action.reason === 'The option is not on the account.') {
     const name = action.instrumentName || market || 'Market'
