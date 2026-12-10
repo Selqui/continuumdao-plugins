@@ -1,6 +1,6 @@
 ---
 description: Hyperliquid perpetual decision from a market name and one analysis type
-argument-hint: <market> <interval> <candles> <analysisType> [dry-run|backtest|live] [momentum] [candlestick] [message] [keygen <KeyGen id>] [stop-to-entry XX YY] [trailing-stop XX YY] [add-to-position XX YY] [remove-from-position XX YY] [percent]
+argument-hint: <market> <interval> <candles> <analysisType> [dry-run|backtest|live] [momentum] [candlestick] [message] [keygen <KeyGen id>] [stop-to-entry XX YY] [trailing-stop XX YY] [add-to-position XX YY] [remove-from-position XX YY] [no-sale-candles N] [percent]
 ---
 
 Load the `trade-bot-hyperliquid-perp` skill, then call `perp_trade_decision` once.
@@ -22,6 +22,7 @@ Before the call, read `/app/agent_llm_config/trade-desk.yaml` with the one grep 
 Read the remainder from the left.
 
 - `stop-to-entry`, `trailing-stop`, `add-to-position`, and `remove-from-position` can all be present together. They are not alternatives. Each takes the next two numbers. Percents may include `%`. Pass every one that appears, on dry-run, backtest, and live, as `stopToEntry`, `trailingStop`, `addToPosition`, and `removeFromPosition`, for example `50 5`. Those numbers are not `percent`. Leave a rule off only when its words are absent. A backtest applies each passed rule to the paper position. For `trailing-stop`, the second percent must be below the first, so the trigger price stays ahead of the stop.
+- `no-sale-candles` takes the next whole number. Pass it as `noSaleCandles`. That number is not `percent`. Omit it to use 1. The opening candle counts as none passed, so 1 keeps an open position through that candle when the new idea is the other direction. 0 allows that change on the opening candle. A stop, target, or liquidation still closes.
 - A remaining number, or a number with `%`, is `percent`. Otherwise `percent` is 50.
 - `backtest`, `dry-run`, and `live` choose `mode`. If none is present, use `dry-run`.
 - The words `momentum`, `candlestick`, and `message` turn those switches on. Leave a switch off when its word is absent.

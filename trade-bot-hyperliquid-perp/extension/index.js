@@ -631,6 +631,95 @@ export function shouldRetryUnfilledClose(pending, positionSide, ideaSide) {
   return true
 }
 
+// The opening candle counts as none passed. 1 keeps the position through that
+// candle. The next candle can change direction. 0 allows a change on the opening candle.
+export const DEFAULT_NO_SALE_CANDLES = 1
+
+export function parseNoSaleCandles(value) {
+  if (value == null || value === '') return { candles: DEFAULT_NO_SALE_CANDLES }
+  const text = String(value).trim()
+  if (!/^(0|[1-9]\d*)$/.test(text)) {
+    return { error: 'no-sale-candles must be a whole number of candles.' }
+  }
+  return { candles: Number(text) }
+}
+
+// Candles from the one that contains the fill to the latest candle. A fill
+// before this window has already passed every candle in it.
+export function candlesSinceOpen(openMs, candles) {
+  const opened = Number(openMs) || 0
+  if (!(opened > 0)) return null
+  const times = []
+  for (const bar of candles || []) {
+    const stamp = num(bar && (bar.timestampMs ?? bar.t ?? bar.time))
+    if (stamp > 0) times.push(stamp)
+  }
+  if (times.length === 0) return null
+  let openAt = -1
+  for (let i = 0; i < times.length; i += 1) {
+    if (times[i] <= opened) openAt = i
+  }
+  if (openAt < 0) return times.length
+  return times.length - 1 - openAt
+}
+
+function fillPositionDelta(row) {
+  const size = num(row && row.sz)
+  if (!(size > 0)) return null
+  const side = String(row && row.side || '').trim().toUpperCase()
+  if (side === 'B' || side === 'BUY') return size
+  if (side === 'A' || side === 'SELL') return -size
+  const dir = String(row && row.dir || '').trim().toLowerCase()
+  if (dir === 'open long' || dir === 'close short') return size
+  if (dir === 'open short' || dir === 'close long') return -size
+  return null
+}
+
+// The fill that took the book from flat to this side. A later add stays on that open.
+export function positionOpenTimeMs(fills, coin, side) {
+  if (side !== 'long' && side !== 'short') return 0
+  const name = String(coin || '').toLowerCase()
+  const rows = (fills || [])
+    .filter((row) => String(row && row.coin || '').toLowerCase() === name)
+    .filter((row) => (Number(row && row.time) || 0) > 0)
+    .sort((a, b) => (Number(a.time) || 0) - (Number(b.time) || 0) || (Number(a.tid) || 0) - (Number(b.tid) || 0))
+  let openMs = 0
+  let size = 0
+  for (const row of rows) {
+    const delta = fillPositionDelta(row)
+    if (delta == null) continue
+    const start = num(row.startPosition)
+    const before = start != null ? start : size
+    const after = before + delta
+    const flat = (value) => Math.abs(value) < 1e-9
+    if (flat(before) && !flat(after)) openMs = Number(row.time)
+    size = flat(after) ? 0 : after
+    if (size === 0) openMs = 0
+  }
+  if (side === 'long' && size > 0) return openMs
+  if (side === 'short' && size < 0) return openMs
+  return 0
+}
+
+// An opposite idea stays a nothing decision until enough candles have passed.
+// A missing open time stays as well, so a close is not sent without the count.
+export function applyNoSaleCandles(decision, candlesSince, noSaleCandles) {
+  const guard = Number.isInteger(noSaleCandles) && noSaleCandles >= 0 ? noSaleCandles : DEFAULT_NO_SALE_CANDLES
+  if (!decision || decision.error || decision.decision !== 'close') return { decision, held: false }
+  if (!(guard > 0)) return { decision, held: false }
+  const since = Number.isInteger(candlesSince) && candlesSince >= 0 ? candlesSince : null
+  if (since != null && since >= guard) return { decision, held: false }
+  const passed = since == null ? 0 : since
+  return {
+    held: true,
+    decision: {
+      ...decision,
+      decision: 'nothing',
+      reason: `The open perpetual stays. ${passed} of ${guard} no-sale candles have passed.`,
+    },
+  }
+}
+
 export function tradableNotional(accountValue, percent, leverage) {
   if (!(accountValue > 0) || !(leverage >= 1) || !(percent > 0)) return 0
   const maxNotional = accountValue * leverage / (1 + HYPERLIQUID_COLLATERAL_RESERVE * leverage)
@@ -1138,6 +1227,15 @@ async function readVenueCloseReport(hl, chainId, address, market) {
   }
 }
 
+async function liveCandlesSinceOpen(hl, chainId, address, market, side, candles) {
+  try {
+    const fills = await fetchUserFills(hl, chainId, address)
+    return candlesSinceOpen(positionOpenTimeMs(fills, market, side), candles)
+  } catch {
+    return null
+  }
+}
+
 async function readPendingClose(address, market) {
   const parsed = await readPositionState(threadStatePath())
   const saved = parsed.fillState && parsed.fillState[fillStateKey(address, market)]
@@ -1526,7 +1624,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark. A close that does not fill is returned again while the position stays open and the idea is not the same direction. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick and the other types run inside this tool, including the candlestick switch. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -1540,6 +1638,7 @@ export default async function plugin(pi) {
       addToPosition: { type: 'string', description: 'Two percents, such as "50 25". When the previous candle closes at least the first percent of the way from entry to target, add the second percent of the remaining free collateral once.' },
       removeFromPosition: { type: 'string', description: 'Two percents, such as "75 50". When the previous candle closes at least the first percent of the way from entry to target, close the second percent of the current position once.' },
       trailingStop: { type: 'string', description: 'Two percents, such as "50 5". When the previous candle closes at least the first percent of the way from entry to target, set the stop back from that close by the second percent of the entry-to-target range. Later closes tighten it again.' },
+      noSaleCandles: { type: 'number', description: 'Whole number of candles after the position opens during which an opposite idea does not close it. The opening candle counts as 0. Default 1. 0 allows a direction change on the opening candle.' },
       message: { type: 'boolean', description: 'When true, and mode is not backtest, at the start post spot USDC available, the perp account value, the unrealised PnL of open perpetuals, and the open position on this market: long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. The first post opens one KeyGen thread. Later posts reply on that thread. The same account text is sent to Telegram when that webhook is configured. An open, a close, or a rule update on that run is a second reply on the same thread, with the action and the price, and that reply is sent to Telegram. A level update names the entry, the new invalidation, and the new target, and that same text is sent to Telegram. A resting order in the same direction with new prices is replaced on that run. The note says the order is updated and names the new entry, invalidation, and target, and that same text is sent to Telegram. Backtest does not post.' },
       keygen: { type: 'string', description: 'KeyGen id to read and message. Omit it to use the preferred KeyGen for this chat. An Ethereum address is rejected.' },
       lookbackDays: { type: 'number' },
@@ -1595,6 +1694,9 @@ export default async function plugin(pi) {
       const parsedRules = parseManagementRules(args)
       if (parsedRules.error) return finish({ error: parsedRules.error })
       const management = parsedRules.rules
+      const noSale = parseNoSaleCandles(ruleField(args, ['noSaleCandles', 'no-sale-candles', 'no_sale_candles']))
+      if (noSale.error) return finish({ error: noSale.error })
+      const noSaleCandles = noSale.candles
 
       let resolved
       try {
@@ -1651,6 +1753,7 @@ export default async function plugin(pi) {
           management,
           leverage: leverageRead.leverage,
           szDecimals: resolved.szDecimals,
+          noSaleCandles,
           initialBalanceUsdc: args.initialBalanceUsdc || '1000',
           maxSeriesPoints: Number(args.maxSeriesPoints) > 0 ? Math.floor(Number(args.maxSeriesPoints)) : 400,
         }))
@@ -1660,7 +1763,7 @@ export default async function plugin(pi) {
       if (primary.error) return finish({ error: primary.error })
       const book = await readBook(hl, chainId, market, mode, keyGen.address)
       if (book.error) return finish({ error: book.error })
-      const decision = await decide({
+      let decision = await decide({
         pi,
         ideas,
         primary: primary.idea,
@@ -1684,7 +1787,18 @@ export default async function plugin(pi) {
       let levelChange = null
       let orderUpdate = null
       const pendingClose = mode === 'live' ? await readPendingClose(keyGen.address, market) : null
+      let switchHeld = false
+      if (mode === 'live' && noSaleCandles > 0 && book.position && (decision.decision === 'close' || pendingClose)) {
+        const since = await liveCandlesSinceOpen(hl, chainId, keyGen.address, market, book.position, rows)
+        if (since == null || since < noSaleCandles) {
+          switchHeld = true
+          if (decision.decision === 'close') {
+            decision = applyNoSaleCandles(decision, since, noSaleCandles).decision
+          }
+        }
+      }
       const retryClose = mode === 'live'
+        && !switchHeld
         && decision.decision !== 'close'
         && shouldRetryUnfilledClose(pendingClose, book.position, decision.side)
       if (mode === 'live' && !book.position) {
@@ -1702,7 +1816,7 @@ export default async function plugin(pi) {
         const resting = await restingTriggers(hl, chainId, keyGen.address, market, book.position === 'long', book.entry)
         if (resting.known) levelChange = ideaLevelChange(book.position, book.entry, decision.idea, resting)
       }
-      const managed = !retryClose && !levelChange && decision.decision !== 'close' && book.position && managementActive(management)
+      const managed = !switchHeld && !retryClose && !levelChange && decision.decision !== 'close' && book.position && managementActive(management)
         ? await liveManagement({
           pi,
           hl,
@@ -2472,7 +2586,12 @@ export async function backtest(input) {
           noteSkip(CLEAR_ENTRY_MISSED)
         }
       } else if (decision.decision === 'close' && position && qty > 0) {
-        closeBook(price, bar && bar.timestampMs, 'signal', decision.candlestickPattern, i)
+        const guard = Number.isInteger(input.noSaleCandles) && input.noSaleCandles >= 0
+          ? input.noSaleCandles
+          : DEFAULT_NO_SALE_CANDLES
+        if (i - openedAt >= guard) {
+          closeBook(price, bar && bar.timestampMs, 'signal', decision.candlestickPattern, i)
+        }
       } else if (flatAtStart && !position) {
         noteSkip((decision.idea && decision.idea.unclearReason) || decision.reason)
       }
