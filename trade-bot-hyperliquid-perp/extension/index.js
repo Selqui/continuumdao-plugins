@@ -773,6 +773,166 @@ export function projectRetestHold(hold, latestBar, intervalSec, atr, bars) {
   return { action: 'update', entry: nextPrice, stop }
 }
 
+const BOUNCE_PATTERNS = new Set([
+  'symmetrical_triangle',
+  'ascending_triangle',
+  'descending_triangle',
+  'rising_wedge',
+  'falling_wedge',
+  'channel_up',
+  'channel_down',
+  'pennant_bullish',
+  'pennant_bearish',
+  'flag_bullish',
+  'flag_bearish',
+])
+
+function swingLookbackFromSettings(settings) {
+  const raw = num(settings && settings.swingLookback)
+  if (raw != null && raw >= 2 && raw <= 20) return Math.round(raw)
+  return 3
+}
+
+function limitProximitySettings(settings) {
+  const source = settings && typeof settings === 'object' ? settings : {}
+  const mode = String(source.limitProximityMode || 'price').toLowerCase() === 'atr' ? 'atr' : 'price'
+  const given = num(source.limitProximityPct)
+  const pct = given != null ? given : (mode === 'atr' ? 25 : 0.1)
+  return { mode, pct }
+}
+
+export function buildBounceWatch(analysis, idea, settings, latestBar) {
+  const { id, phase, pattern } = patternRecord(analysis, idea)
+  if (!id || phase !== 'inside_pattern' || !pattern || !BOUNCE_PATTERNS.has(id)) return null
+  const side = idea && idea.side
+  if (side !== 'long' && side !== 'short') return null
+  const pair = boundaryPair(pattern.lines, side)
+  if (!pair) return null
+  const now = barTimeSec(latestBar)
+  if (!(now > 0)) return null
+  const proximity = limitProximitySettings(settings)
+  const early = pattern.variant === 'early'
+  const stop = retestStopSettings(settings)
+  const fixedStop = num(idea && idea.invalidation && idea.invalidation.price)
+  return {
+    side,
+    patternId: id,
+    patternName: typeof pattern.name === 'string' ? pattern.name : id,
+    entryLine: pair.other,
+    farLine: pair.broken,
+    startedAtSec: now,
+    lookback: swingLookbackFromSettings(settings),
+    proximityMode: proximity.mode,
+    proximityPct: proximity.pct,
+    ...(early && pair.other.pointA
+      ? {
+        early: true,
+        nearSwing: { timeSec: pair.other.pointA.timeSec, price: pair.other.pointA.price },
+        fixedStop,
+        stopMode: stop.mode,
+        stopPct: stop.pct,
+      }
+      : {}),
+  }
+}
+
+function swingConfirmed(bars, index, lookback, extreme) {
+  const useHigh = extreme === 'high' || extreme === 'long'
+  const useLow = extreme === 'low' || extreme === 'short'
+  if ((!useHigh && !useLow) || index < lookback || index + lookback >= bars.length) return false
+  const bar = bars[index]
+  for (let j = index - lookback; j <= index + lookback; j += 1) {
+    if (j === index) continue
+    const other = bars[j]
+    if (!other) return false
+    if (useHigh && other.high > bar.high) return false
+    if (useLow && other.low < bar.low) return false
+  }
+  return true
+}
+
+// A candle that reaches the far line and the entry line covers the whole gap.
+// That is one bar across both slopes, not a turn on the far side.
+function candleSpansBothLines(bar, side, entryPrice, entryBand, farPrice, farBand) {
+  if (side === 'long') {
+    return bar.high >= farPrice - farBand && bar.low <= entryPrice + entryBand
+  }
+  return bar.low <= farPrice + farBand && bar.high >= entryPrice - entryBand
+}
+
+export function bounceFarTurn(watch, bars, atr, openTimeSec) {
+  if (!watch || (watch.side !== 'long' && watch.side !== 'short') || !(openTimeSec > 0)) return null
+  const lookback = watch.lookback >= 2 ? watch.lookback : 3
+  const rows = (bars || []).filter((bar) => barTimeSec(bar) > 0 && bar.high != null && bar.low != null)
+  for (let i = lookback; i < rows.length - lookback; i += 1) {
+    const bar = rows[i]
+    const time = barTimeSec(bar)
+    if (!(time > openTimeSec)) continue
+    if (!swingConfirmed(rows, i, lookback, watch.side)) continue
+    const far = segmentPriceAt(watch.farLine, time)
+    const entry = segmentPriceAt(watch.entryLine, time)
+    if (far == null || entry == null) continue
+    if (watch.side === 'long' && !(far > entry)) continue
+    if (watch.side === 'short' && !(far < entry)) continue
+    const farBand = retestStopDistance(far, watch.proximityMode, watch.proximityPct, atr)
+    const entryBand = retestStopDistance(entry, watch.proximityMode, watch.proximityPct, atr)
+    if (farBand == null || entryBand == null) return null
+    const extreme = watch.side === 'long' ? bar.high : bar.low
+    if (Math.abs(extreme - far) > farBand + 1e-8) continue
+    if (candleSpansBothLines(bar, watch.side, entry, entryBand, far, farBand)) continue
+    return { timeSec: time, price: extreme }
+  }
+  return null
+}
+
+export function earlyBounceStop(watch, bars, latestBar, intervalSec, atr) {
+  if (!watch || watch.early !== true || (watch.side !== 'long' && watch.side !== 'short')) return null
+  const swing = watch.nearSwing
+  if (!swing || !(swing.timeSec > 0) || !(swing.price > 0)) return null
+  const interval = num(intervalSec)
+  const now = barTimeSec(latestBar)
+  if (!(interval > 0) || !(now > 0)) return null
+  const lookback = watch.lookback >= 2 ? watch.lookback : 3
+  const rows = (bars || []).filter((bar) => barTimeSec(bar) > 0 && bar.high != null && bar.low != null)
+  const extreme = watch.side === 'long' ? 'low' : 'high'
+  let second = null
+  for (let i = lookback; i < rows.length - lookback; i += 1) {
+    const time = barTimeSec(rows[i])
+    if (!(time > swing.timeSec) || !swingConfirmed(rows, i, lookback, extreme)) continue
+    second = { timeSec: time, price: rows[i][extreme] }
+  }
+  if (!second || second.timeSec === swing.timeSec) return null
+  const entryLine = {
+    pointA: { timeSec: swing.timeSec, price: swing.price },
+    pointB: { timeSec: second.timeSec, price: second.price },
+  }
+  const line = segmentPriceAt(entryLine, now + interval)
+  const distance = retestStopDistance(line, watch.stopMode, watch.stopPct, atr)
+  if (line == null || !(distance > 0)) return null
+  const stop = watch.side === 'long' ? line - distance : line + distance
+  if (!(stop > 0)) return null
+  return { stop, entryLine }
+}
+
+export function earlyBounceStopHit(watch, bars) {
+  if (!watch || watch.early !== true || !(watch.fixedStop > 0)) return false
+  if (watch.side !== 'long' && watch.side !== 'short') return false
+  const rows = (bars || []).filter((bar) => barTimeSec(bar) > 0 && bar.high != null && bar.low != null)
+  for (const bar of rows) {
+    const time = barTimeSec(bar)
+    if (!(time >= watch.startedAtSec)) continue
+    if (watch.side === 'long' && bar.low <= watch.fixedStop + 1e-8) return true
+    if (watch.side === 'short' && bar.high >= watch.fixedStop - 1e-8) return true
+  }
+  return false
+}
+
+export function ideaWithoutBounceTarget(idea) {
+  const phase = idea && idea.analysisSetup && idea.analysisSetup.setup && idea.analysisSetup.setup.entryPhase
+  if (phase !== 'inside_pattern') return idea
+  return { ...idea, target: null }
+}
+
 function retestHoldKey(address, market) {
   const who = threadKey(address)
   const name = String(market || '').trim().toUpperCase()
@@ -786,6 +946,30 @@ export async function readRetestHold(file, address, market) {
   const parsed = await readPositionState(file)
   const hold = parsed.retestHolds && parsed.retestHolds[key]
   return hold && typeof hold === 'object' ? hold : null
+}
+
+export async function readBounceWatch(file, address, market) {
+  const key = retestHoldKey(address, market)
+  if (!key) return null
+  const parsed = await readPositionState(file)
+  const watch = parsed.bounceWatches && parsed.bounceWatches[key]
+  return watch && typeof watch === 'object' ? watch : null
+}
+
+export async function writeBounceWatch(file, address, market, watch) {
+  const key = retestHoldKey(address, market)
+  if (!key) return { ok: false, error: 'A bounce watch needs an address and a market.' }
+  const parsed = await readPositionState(file)
+  const watches = parsed.bounceWatches && typeof parsed.bounceWatches === 'object' ? parsed.bounceWatches : {}
+  if (watch) watches[key] = watch
+  else delete watches[key]
+  parsed.bounceWatches = watches
+  try {
+    await writePositionState(file, parsed)
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
 }
 
 export async function writeRetestHold(file, address, market, hold) {
@@ -2091,7 +2275,79 @@ export default async function plugin(pi) {
       let orderUpdate = null
       const pendingClose = mode === 'live' ? await readPendingClose(keyGen.address, market) : null
       let switchHeld = false
-      if (mode === 'live' && noSaleCandles > 0 && book.position && (decision.decision === 'close' || pendingClose)) {
+      const stateFile = threadStatePath()
+      let bounceWatch = mode === 'live' && analysisType === 'chart_patterns'
+        ? await readBounceWatch(stateFile, keyGen.address, market)
+        : null
+      let bounceTurnClose = false
+      let earlyStop = null
+      let earlySpent = false
+      if (bounceWatch && book.position && book.position !== bounceWatch.side) {
+        await writeBounceWatch(stateFile, keyGen.address, market, null)
+        bounceWatch = null
+      }
+      if (bounceWatch && book.position === bounceWatch.side) {
+        let openSec = 0
+        try {
+          const fills = await fetchUserFills(hl, chainId, keyGen.address)
+          const openMs = positionOpenTimeMs(fills, market, book.position)
+          openSec = openMs > 1e12 ? openMs / 1000 : openMs
+        } catch {
+          openSec = 0
+        }
+        const turn = bounceFarTurn(
+          bounceWatch,
+          rows,
+          averageTrueRange(rows, atrPeriodFromSettings(settings)),
+          openSec,
+        )
+        if (turn) {
+          decision = {
+            decision: 'close',
+            reason: 'Price turned on the far side of the bounce.',
+            idea: decision.idea,
+            side: null,
+          }
+          bounceTurnClose = true
+          await writeBounceWatch(stateFile, keyGen.address, market, null)
+          bounceWatch = null
+        }
+      }
+      if (bounceWatch && bounceWatch.early && !bounceTurnClose) {
+        const atr = averageTrueRange(rows, atrPeriodFromSettings(settings))
+        if (book.position === bounceWatch.side) {
+          const projected = earlyBounceStop(bounceWatch, rows, last, intervalSecFromRows(rows), atr)
+          const protective = projected && book.entry > 0 && (
+            book.position === 'long' ? projected.stop < book.entry : projected.stop > book.entry
+          )
+          if (protective) {
+            earlyStop = projected
+            bounceWatch = { ...bounceWatch, entryLine: projected.entryLine }
+            await writeBounceWatch(stateFile, keyGen.address, market, bounceWatch)
+          } else if (!projected && earlyBounceStopHit(bounceWatch, rows)) {
+            decision = {
+              decision: 'close',
+              reason: 'Price traded through the early bounce stop.',
+              idea: decision.idea,
+              side: null,
+            }
+            bounceTurnClose = true
+            await writeBounceWatch(stateFile, keyGen.address, market, null)
+            bounceWatch = null
+          }
+        } else if (!book.position && earlyBounceStopHit(bounceWatch, rows)) {
+          earlySpent = true
+          decision = {
+            decision: 'nothing',
+            reason: 'Price traded through the early bounce stop.',
+            idea: decision.idea,
+            side: null,
+          }
+          await writeBounceWatch(stateFile, keyGen.address, market, null)
+          bounceWatch = null
+        }
+      }
+      if (mode === 'live' && !bounceTurnClose && noSaleCandles > 0 && book.position && (decision.decision === 'close' || pendingClose)) {
         const since = await liveCandlesSinceOpen(hl, chainId, keyGen.address, market, book.position, rows)
         if (since == null || since < noSaleCandles) {
           switchHeld = true
@@ -2104,7 +2360,6 @@ export default async function plugin(pi) {
         && !switchHeld
         && decision.decision !== 'close'
         && shouldRetryUnfilledClose(pendingClose, book.position, decision.side)
-      const stateFile = threadStatePath()
       let retestHold = mode === 'live' && analysisType === 'chart_patterns'
         ? await readRetestHold(stateFile, keyGen.address, market)
         : null
@@ -2123,7 +2378,15 @@ export default async function plugin(pi) {
           await writeRetestHold(stateFile, keyGen.address, market, null)
           retestHold = null
         }
-        if (openOrders.known && retestHold) {
+        if (openOrders.known && earlySpent) {
+          restingPlan = {
+            hold: null,
+            cancel: cancelUnfilledEntries(openOrders.orders, market),
+            replace: null,
+            reason: 'Price traded through the early bounce stop.',
+          }
+          decision = { decision: 'nothing', reason: restingPlan.reason, idea: decision.idea, side: null }
+        } else if (openOrders.known && retestHold) {
           const projected = projectRetestHold(retestHold, last, intervalSecFromRows(rows), averageTrueRange(rows, atrPeriodFromSettings(settings)), rows)
           heldPatternName = retestHold.patternName || retestHold.patternId || ''
           if (projected.action === 'end') {
@@ -2163,15 +2426,37 @@ export default async function plugin(pi) {
             entry = built.entry
             await writeRetestHold(stateFile, keyGen.address, market, built.hold)
           }
+          const orderIdea = ideaWithoutBounceTarget(decision.idea)
+          const bounceBuilt = analysisType === 'chart_patterns' && decision.decision === 'open'
+            ? buildBounceWatch(primary.analysis, orderIdea, settings, last)
+            : null
+          if (bounceBuilt) {
+            await writeBounceWatch(stateFile, keyGen.address, market, bounceBuilt)
+          } else if (bounceWatch && cancelUnfilledEntries(openOrders.orders, market).length === 0) {
+            await writeBounceWatch(stateFile, keyGen.address, market, null)
+            bounceWatch = null
+          }
           if (!built || !built.blocked) {
-            const ideaForBook = isClearSide(decision.idea) ? decision.idea : null
+            const ideaForBook = isClearSide(orderIdea) ? orderIdea : null
             restingPlan = planUnfilledEntries(openOrders.orders, market, ideaForBook, resolved.szDecimals)
           }
         }
       }
-      if (mode === 'live' && decision.decision === 'nothing' && book.position && decision.side === book.position) {
+      if (mode === 'live' && book.position && earlyStop && decision.decision !== 'close') {
         const resting = await restingTriggers(hl, chainId, keyGen.address, market, book.position === 'long', book.entry)
-        if (resting.known) levelChange = ideaLevelChange(book.position, book.entry, decision.idea, resting)
+        if (resting.known && !pricesMatch(earlyStop.stop, resting.stop)) {
+          levelChange = { stop: earlyStop.stop, target: null }
+        }
+      } else if (
+        mode === 'live'
+        && decision.decision === 'nothing'
+        && book.position
+        && decision.side === book.position
+        && !(bounceWatch && bounceWatch.early)
+      ) {
+        const resting = await restingTriggers(hl, chainId, keyGen.address, market, book.position === 'long', book.entry)
+        const levelIdea = bounceWatch ? { ...decision.idea, target: null } : decision.idea
+        if (resting.known) levelChange = ideaLevelChange(book.position, book.entry, levelIdea, resting)
       }
       const managed = !switchHeld && !retryClose && !levelChange && decision.decision !== 'close' && book.position && managementActive(management)
         ? await liveManagement({
@@ -2232,7 +2517,7 @@ export default async function plugin(pi) {
         if (mode === 'live' && notional / leverageRead.leverage > collateral) {
           return finish({ error: 'The KeyGen perp collateral is below the sized order.' })
         }
-        payload = openOrderFromIdea(market, decision.idea, notional / entry, resolved.szDecimals)
+        payload = openOrderFromIdea(market, ideaWithoutBounceTarget(decision.idea), notional / entry, resolved.szDecimals)
       } else if ((decision.decision === 'close' || retryClose) && book.position) {
         const openOrders = await restingOpenOrders(hl, chainId, keyGen.address)
         const mark = leverageRead.markPx > 0 ? leverageRead.markPx : lastClose
@@ -2796,6 +3081,7 @@ export async function backtest(input) {
     const text = String(reason || 'No clear trade idea.')
     reasonCounts.set(text, (reasonCounts.get(text) || 0) + 1)
   }
+  let bounceWatch = null
   function closeBook(exitPrice, exitTimeMs, reason, exitPattern, exitIndex) {
     const cash = usdc
     const posted = margin
@@ -2826,6 +3112,7 @@ export async function backtest(input) {
     levels = closed.levels
     openedAt = closed.openedAt
     openFill = null
+    bounceWatch = null
     managed = { stop: false, add: false, remove: false }
   }
   for (let i = minBars; i < input.candles.length; i += 1) {
@@ -2846,7 +3133,8 @@ export async function backtest(input) {
     walked += 1
     let adoptedLevels = false
     if (position && qty > 0 && i > openedAt && primary && isClearSide(primary.idea) && primary.idea.side === position) {
-      const change = ideaLevelChange(position, entry, primary.idea, {
+      const levelIdea = bounceWatch ? { ...primary.idea, target: null } : primary.idea
+      const change = ideaLevelChange(position, entry, levelIdea, {
         stop: levels && levels.invalidation,
         target: levels && levels.target,
       })
@@ -2918,6 +3206,32 @@ export async function backtest(input) {
       const exitPrice = levelExitPrice(position, levels, bar)
       if (exitPrice != null) closeBook(exitPrice, bar && bar.timestampMs, exitReason(levels, exitPrice) || 'invalidation', null, i)
     }
+    if (position && qty > 0 && bounceWatch && bounceWatch.side === position && i > openedAt) {
+      const turn = bounceFarTurn(
+        bounceWatch,
+        rows.slice(0, i + 1),
+        averageTrueRange(rows.slice(0, i + 1), atrPeriodFromSettings(input.settings)),
+        barTimeSec(rows[openedAt]),
+      )
+      if (turn) closeBook(price, bar && bar.timestampMs, 'far-turn', null, i)
+    }
+    if (position && qty > 0 && bounceWatch && bounceWatch.early && bounceWatch.side === position) {
+      const slice = rows.slice(0, i + 1)
+      const projected = earlyBounceStop(
+        bounceWatch,
+        slice,
+        bar,
+        intervalSecFromRows(slice),
+        averageTrueRange(slice, atrPeriodFromSettings(input.settings)),
+      )
+      const protective = projected && (position === 'long' ? projected.stop < entry : projected.stop > entry)
+      if (protective && levels) {
+        levels.invalidation = projected.stop
+        bounceWatch = { ...bounceWatch, entryLine: projected.entryLine }
+      } else if (!projected && earlyBounceStopHit(bounceWatch, slice)) {
+        closeBook(bounceWatch.fixedStop, bar && bar.timestampMs, 'invalidation', null, i)
+      }
+    }
     if (primary.error) {
       if (flatAtStart) noteAnalysisError(primary.error)
     } else if (price) {
@@ -2938,8 +3252,11 @@ export async function backtest(input) {
           usdc -= margin
           entry = fill
           position = decision.side
-          levels = protectiveLevels(decision.side, fill, decision.idea)
+          levels = protectiveLevels(decision.side, fill, ideaWithoutBounceTarget(decision.idea))
           levels.liquidation = liquidationPrice(decision.side, fill, leverage)
+          bounceWatch = input.analysisType === 'chart_patterns'
+            ? buildBounceWatch(primary.analysis, decision.idea, input.settings, bar)
+            : null
           openedAt = i
           openFill = {
             entryTimeMs: bar.timestampMs ?? null,
