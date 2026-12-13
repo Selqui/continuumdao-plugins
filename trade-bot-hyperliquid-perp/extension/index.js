@@ -864,11 +864,11 @@ export function bounceFarTurn(watch, bars, atr, openTimeSec) {
   if (!watch || (watch.side !== 'long' && watch.side !== 'short') || !(openTimeSec > 0)) return null
   const lookback = watch.lookback >= 2 ? watch.lookback : 3
   const rows = (bars || []).filter((bar) => barTimeSec(bar) > 0 && bar.high != null && bar.low != null)
-  for (let i = lookback; i < rows.length - lookback; i += 1) {
+  let brokeFar = false
+  for (let i = 0; i < rows.length; i += 1) {
     const bar = rows[i]
     const time = barTimeSec(bar)
     if (!(time > openTimeSec)) continue
-    if (!swingConfirmed(rows, i, lookback, watch.side)) continue
     const far = segmentPriceAt(watch.farLine, time)
     const entry = segmentPriceAt(watch.entryLine, time)
     if (far == null || entry == null) continue
@@ -877,10 +877,22 @@ export function bounceFarTurn(watch, bars, atr, openTimeSec) {
     const farBand = retestStopDistance(far, watch.proximityMode, watch.proximityPct, atr)
     const entryBand = retestStopDistance(entry, watch.proximityMode, watch.proximityPct, atr)
     if (farBand == null || entryBand == null) return null
-    const extreme = watch.side === 'long' ? bar.high : bar.low
-    if (Math.abs(extreme - far) > farBand + 1e-8) continue
-    if (candleSpansBothLines(bar, watch.side, entry, entryBand, far, farBand)) continue
-    return { timeSec: time, price: extreme }
+    const swingReady = i >= lookback && i + lookback < rows.length && swingConfirmed(rows, i, lookback, watch.side)
+    if (swingReady && !brokeFar) {
+      const extreme = watch.side === 'long' ? bar.high : bar.low
+      const onLine = watch.side === 'long'
+        ? extreme >= far - farBand - 1e-8 && extreme <= far + farBand + 1e-8
+        : extreme <= far + farBand + 1e-8 && extreme >= far - farBand - 1e-8
+      const through = watch.side === 'long'
+        ? extreme > far + farBand + 1e-8
+        : extreme < far - farBand - 1e-8
+      const spans = candleSpansBothLines(bar, watch.side, entry, entryBand, far, farBand)
+      if (onLine && !spans) return { timeSec: time, price: extreme }
+      if (through && !spans) brokeFar = true
+    }
+    if (!brokeFar || bar.close == null) continue
+    const backInside = watch.side === 'long' ? bar.close < far : bar.close > far
+    if (backInside) return { timeSec: time, price: bar.close }
   }
   return null
 }
