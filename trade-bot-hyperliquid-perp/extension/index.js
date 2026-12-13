@@ -531,6 +531,265 @@ export function planUnfilledEntries(orders, coin, idea, szDecimals) {
   }
 }
 
+export function cancelUnfilledEntries(orders, coin) {
+  const name = String(coin || '')
+  const coinOrders = (orders || []).filter((order) => String(order.coin || '').toLowerCase() === name.toLowerCase())
+  const entries = coinOrders.filter(isRestingEntry).map((order) => describeEntry(order, coinOrders))
+  return entries.map((entry) => cancelAction(name, entry))
+}
+
+const APEX_RETEST_PATTERNS = new Set([
+  'symmetrical_triangle',
+  'ascending_triangle',
+  'descending_triangle',
+  'pennant_bullish',
+  'pennant_bearish',
+  'rising_wedge',
+  'falling_wedge',
+])
+
+const SPAN_RETEST_PATTERNS = new Set([
+  'flag_bullish',
+  'flag_bearish',
+  'channel_up',
+  'channel_down',
+])
+
+function barTimeSec(bar) {
+  const raw = num(bar && (bar.timestampMs ?? bar.timeSec ?? bar.time))
+  if (!(raw > 0)) return null
+  return raw > 1e12 ? raw / 1000 : raw
+}
+
+export function intervalSecFromRows(rows) {
+  const times = (rows || []).map(barTimeSec).filter((time) => time > 0)
+  if (times.length < 2) return null
+  const gap = times[times.length - 1] - times[times.length - 2]
+  return gap > 0 ? gap : null
+}
+
+function atrPeriodFromSettings(settings) {
+  const period = num(settings && settings.entryProximityAtrPeriod)
+  return period != null && period >= 2 ? Math.round(period) : 14
+}
+
+export function averageTrueRange(rows, period = 14) {
+  const bars = rows || []
+  if (bars.length < period + 1) return null
+  const ranges = []
+  for (let i = 1; i < bars.length; i += 1) {
+    const prev = bars[i - 1] && bars[i - 1].close
+    const bar = bars[i]
+    if (!(prev > 0) || !bar || !(bar.high > 0) || !(bar.low > 0)) continue
+    ranges.push(Math.max(bar.high - bar.low, Math.abs(bar.high - prev), Math.abs(bar.low - prev)))
+  }
+  const window = ranges.slice(-period)
+  if (window.length < period) return null
+  return window.reduce((sum, value) => sum + value, 0) / window.length
+}
+
+function retestStopSettings(settings) {
+  const source = settings && typeof settings === 'object' ? settings : {}
+  const mode = String(source.breakStopMode || source.breakToleranceMode || 'price').toLowerCase() === 'atr'
+    ? 'atr'
+    : 'price'
+  const stop = num(source.breakStopPct)
+  const gate = num(source.breakTolerancePct)
+  const pct = stop != null ? stop : (gate != null ? gate : 0.1)
+  return { mode, pct }
+}
+
+function retestStopDistance(price, mode, pct, atr) {
+  if (!(pct >= 0)) return null
+  if (mode === 'atr') {
+    if (!(atr > 0)) return null
+    return Math.abs(atr) * (pct / 100)
+  }
+  if (!(price > 0)) return null
+  return Math.abs(price) * (pct / 100)
+}
+
+function lineText(line) {
+  return `${line && line.kind ? line.kind : ''} ${line && line.label ? line.label : ''}`.toLowerCase()
+}
+
+function usableLine(line) {
+  const a = line && line.pointA
+  const b = line && line.pointB
+  const dt = num(b && b.timeSec) - num(a && a.timeSec)
+  return num(a && a.timeSec) > 0 && num(b && b.timeSec) > 0 && num(a && a.price) > 0 && num(b && b.price) > 0 && dt !== 0
+}
+
+function toSegment(line) {
+  return {
+    pointA: { timeSec: num(line.pointA.timeSec), price: num(line.pointA.price) },
+    pointB: { timeSec: num(line.pointB.timeSec), price: num(line.pointB.price) },
+  }
+}
+
+export function segmentPriceAt(segment, timeSec) {
+  if (!segment) return null
+  const dt = segment.pointB.timeSec - segment.pointA.timeSec
+  if (!Number.isFinite(dt) || dt === 0 || !Number.isFinite(timeSec)) return null
+  const slope = (segment.pointB.price - segment.pointA.price) / dt
+  const price = segment.pointA.price + slope * (timeSec - segment.pointA.timeSec)
+  return price > 0 ? price : null
+}
+
+export function apexTimeSec(broken, other) {
+  if (!broken || !other) return null
+  const dtA = broken.pointB.timeSec - broken.pointA.timeSec
+  const dtB = other.pointB.timeSec - other.pointA.timeSec
+  if (!dtA || !dtB) return null
+  const slopeA = (broken.pointB.price - broken.pointA.price) / dtA
+  const slopeB = (other.pointB.price - other.pointA.price) / dtB
+  const denom = slopeA - slopeB
+  if (!Number.isFinite(denom) || Math.abs(denom) < 1e-12) return null
+  const time = (
+    other.pointA.price
+    - broken.pointA.price
+    + slopeA * broken.pointA.timeSec
+    - slopeB * other.pointA.timeSec
+  ) / denom
+  return Number.isFinite(time) ? time : null
+}
+
+function boundaryPair(lines, side) {
+  const usable = (lines || []).filter(usableLine).filter((line) => !lineText(line).includes('pole'))
+  const upper = usable.filter((line) => line.kind === 'resistance' || /resistance|upper|rim/.test(lineText(line)))
+  const lower = usable.filter((line) => line.kind === 'support' || /support|lower/.test(lineText(line)))
+  const broken = side === 'long' ? upper[0] : lower[0]
+  const other = side === 'long' ? lower[0] : upper[0]
+  if (!broken || !other) return null
+  return { broken: toSegment(broken), other: toSegment(other) }
+}
+
+function patternRecord(analysis, idea) {
+  const setup = idea && idea.analysisSetup && idea.analysisSetup.setup
+  const id = setup && setup.patternId
+  const phase = setup && setup.entryPhase
+  const found = []
+  if (analysis && analysis.pattern) found.push(analysis.pattern)
+  if (analysis && Array.isArray(analysis.patterns)) found.push(...analysis.patterns)
+  const pattern = (id && found.find((item) => item && item.id === id)) || null
+  return { id, phase, pattern }
+}
+
+export function buildRetestHold(analysis, idea, settings, latestBar, intervalSec, atr) {
+  const { id, phase, pattern } = patternRecord(analysis, idea)
+  if (!id || phase !== 'post_breakout_retest' || !pattern) return null
+  const kind = APEX_RETEST_PATTERNS.has(id) ? 'apex' : (SPAN_RETEST_PATTERNS.has(id) ? 'flag' : null)
+  if (!kind) return null
+  const side = idea && idea.side
+  if (side !== 'long' && side !== 'short') return null
+  const pair = boundaryPair(pattern.lines, side)
+  if (!pair) return null
+  const now = barTimeSec(latestBar)
+  if (!(now > 0) || !(intervalSec > 0)) return null
+  const stop = retestStopSettings(settings)
+  const span = Math.abs(pair.broken.pointB.timeSec - pair.broken.pointA.timeSec)
+  const hold = {
+    side,
+    patternId: id,
+    patternName: typeof pattern.name === 'string' ? pattern.name : id,
+    kind,
+    broken: pair.broken,
+    other: pair.other,
+    apexTimeSec: kind === 'apex' ? apexTimeSec(pair.broken, pair.other) : null,
+    flagBars: kind === 'flag' ? Math.max(1, Math.round(span / intervalSec) + 1) : null,
+    startedAtSec: now,
+    intervalSec,
+    stopMode: stop.mode,
+    stopPct: stop.pct,
+    target: levelPrice(idea && idea.target),
+  }
+  const projected = projectRetestHold(hold, latestBar, intervalSec, atr)
+  if (projected.action === 'end') return { blocked: true, reason: projected.reason }
+  if (projected.action !== 'update') return null
+  return { hold, entry: projected.entry, stop: projected.stop }
+}
+
+export function projectRetestHold(hold, latestBar, intervalSec, atr) {
+  const now = barTimeSec(latestBar)
+  if (!hold || (hold.side !== 'long' && hold.side !== 'short') || !(now > 0) || !(intervalSec > 0)) {
+    return { action: 'keep', reason: 'The retest line could not be timed.' }
+  }
+  const next = now + intervalSec
+  if (hold.kind === 'apex' && hold.apexTimeSec != null && next >= hold.apexTimeSec) {
+    return { action: 'end', reason: 'The next candle is past the apex, so the retest stop is not moved.' }
+  }
+  if (hold.kind === 'flag' && hold.flagBars > 0 && hold.startedAtSec > 0 && next - hold.startedAtSec > hold.flagBars * intervalSec) {
+    return { action: 'end', reason: 'The retest has lasted longer than the pattern.' }
+  }
+  const nowPrice = segmentPriceAt(hold.broken, now)
+  const nextPrice = segmentPriceAt(hold.broken, next)
+  if (nowPrice == null || nextPrice == null) {
+    return { action: 'keep', reason: 'The broken line could not be priced.' }
+  }
+  const nowDistance = retestStopDistance(nowPrice, hold.stopMode, hold.stopPct, atr)
+  const nextDistance = retestStopDistance(nextPrice, hold.stopMode, hold.stopPct, atr)
+  if (nowDistance == null || nextDistance == null) {
+    return { action: 'keep', reason: 'The retest stop needs an ATR, and none is available.' }
+  }
+  const stopNow = hold.side === 'long' ? nowPrice - nowDistance : nowPrice + nowDistance
+  const throughStop = hold.side === 'long' ? latestBar.low <= stopNow : latestBar.high >= stopNow
+  if (throughStop) return { action: 'end', reason: 'Price traded through the retest stop.' }
+  if (hold.kind === 'flag' && hold.other) {
+    const far = segmentPriceAt(hold.other, now)
+    const throughFar = far != null && (hold.side === 'long' ? latestBar.low <= far : latestBar.high >= far)
+    if (throughFar) return { action: 'end', reason: 'Price traded through the far side of the pattern.' }
+  }
+  const stop = hold.side === 'long' ? nextPrice - nextDistance : nextPrice + nextDistance
+  if (hold.side === 'long' && !(stop < nextPrice)) {
+    return { action: 'end', reason: 'The next-candle stop is not below the line.' }
+  }
+  if (hold.side === 'short' && !(stop > nextPrice)) {
+    return { action: 'end', reason: 'The next-candle stop is not above the line.' }
+  }
+  return { action: 'update', entry: nextPrice, stop }
+}
+
+function retestHoldKey(address, market) {
+  const who = threadKey(address)
+  const name = String(market || '').trim().toUpperCase()
+  if (!who || !name) return ''
+  return `${who}|${name}`
+}
+
+export async function readRetestHold(file, address, market) {
+  const key = retestHoldKey(address, market)
+  if (!key) return null
+  const parsed = await readPositionState(file)
+  const hold = parsed.retestHolds && parsed.retestHolds[key]
+  return hold && typeof hold === 'object' ? hold : null
+}
+
+export async function writeRetestHold(file, address, market, hold) {
+  const key = retestHoldKey(address, market)
+  if (!key) return { ok: false, error: 'A retest hold needs an address and a market.' }
+  const parsed = await readPositionState(file)
+  const holds = parsed.retestHolds && typeof parsed.retestHolds === 'object' ? parsed.retestHolds : {}
+  if (hold) holds[key] = hold
+  else delete holds[key]
+  parsed.retestHolds = holds
+  try {
+    await writePositionState(file, parsed)
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+function retestIdea(hold, entry, stop) {
+  return {
+    status: 'clear',
+    side: hold.side,
+    entry: { price: entry, label: 'next candle retest' },
+    invalidation: { price: stop, label: 'next candle slope' },
+    ...(hold.target > 0 ? { target: { price: hold.target } } : {}),
+  }
+}
+
 // A bar that trades through the open idea's invalidation, target, or liquidation
 // fills at that level, including when the print goes past it. If more than one
 // is inside the bar, the level closer to the open is first. An equal distance
@@ -1640,7 +1899,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. A triangle, wedge, or pennant retest keeps its order and moves the entry and stop onto the broken line at the next candle until that candle would pass the apex or price trades through the stop. A flag or channel retest does the same until price trades through the far side or the wait lasts longer than the pattern. While that hold is active, a different idea is ignored. When the hold ends, the resting order is cancelled and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -1798,7 +2057,7 @@ export default async function plugin(pi) {
       if (decision.error) return finish({ error: decision.error })
       const rows = candleRows(candles)
       const last = rows.at(-1)
-      const entry = ideaEntryPrice(decision.idea)
+      let entry = ideaEntryPrice(decision.idea)
       const lastClose = last && last.close
       let liveDecision = decision.decision
       let liveReason = decision.reason
@@ -1821,15 +2080,69 @@ export default async function plugin(pi) {
         && !switchHeld
         && decision.decision !== 'close'
         && shouldRetryUnfilledClose(pendingClose, book.position, decision.side)
+      const stateFile = threadStatePath()
+      let retestHold = mode === 'live' && analysisType === 'chart_patterns'
+        ? await readRetestHold(stateFile, keyGen.address, market)
+        : null
+      let heldPatternName = ''
+      if (retestHold && book.position) {
+        await writeRetestHold(stateFile, keyGen.address, market, null)
+        retestHold = null
+      }
       if (mode === 'live' && !book.position) {
         const openOrders = await restingOpenOrders(hl, chainId, keyGen.address)
         if (!openOrders.known) {
-          if (decision.decision === 'open') {
+          if (retestHold || decision.decision === 'open') {
             return finish({ error: 'Open orders could not be read, so no new order was sent.' })
           }
-        } else {
-          const ideaForBook = isClearSide(decision.idea) ? decision.idea : null
-          restingPlan = planUnfilledEntries(openOrders.orders, market, ideaForBook, resolved.szDecimals)
+        } else if (retestHold && cancelUnfilledEntries(openOrders.orders, market).length === 0) {
+          await writeRetestHold(stateFile, keyGen.address, market, null)
+          retestHold = null
+        }
+        if (openOrders.known && retestHold) {
+          const projected = projectRetestHold(retestHold, last, intervalSecFromRows(rows), averageTrueRange(rows, atrPeriodFromSettings(settings)))
+          heldPatternName = retestHold.patternName || retestHold.patternId || ''
+          if (projected.action === 'end') {
+            restingPlan = {
+              hold: null,
+              cancel: cancelUnfilledEntries(openOrders.orders, market),
+              replace: null,
+              reason: projected.reason,
+            }
+            decision = { decision: 'nothing', reason: projected.reason, idea: decision.idea, side: null }
+            await writeRetestHold(stateFile, keyGen.address, market, null)
+          } else if (projected.action === 'update') {
+            restingPlan = planUnfilledEntries(
+              openOrders.orders,
+              market,
+              retestIdea(retestHold, projected.entry, projected.stop),
+              resolved.szDecimals,
+            )
+            restingPlan.reason = restingPlan.replace
+              ? 'The retest is still working. The entry and stop are the broken line on the next candle.'
+              : restingPlan.reason
+            decision = { decision: 'nothing', reason: restingPlan.reason, idea: decision.idea, side: null }
+          } else {
+            restingPlan = planUnfilledEntries(openOrders.orders, market, null, resolved.szDecimals)
+            restingPlan.reason = projected.reason
+            decision = { decision: 'nothing', reason: projected.reason, idea: decision.idea, side: null }
+          }
+        } else if (openOrders.known) {
+          const built = analysisType === 'chart_patterns' && decision.decision === 'open'
+            ? buildRetestHold(primary.analysis, decision.idea, settings, last, intervalSecFromRows(rows), averageTrueRange(rows, atrPeriodFromSettings(settings)))
+            : null
+          if (built && built.blocked) {
+            decision = { decision: 'nothing', reason: built.reason, idea: decision.idea, side: null }
+          } else if (built) {
+            decision.idea.entry = { ...(decision.idea.entry || {}), price: built.entry }
+            decision.idea.invalidation = { ...(decision.idea.invalidation || {}), price: built.stop, label: 'next candle slope' }
+            entry = built.entry
+            await writeRetestHold(stateFile, keyGen.address, market, built.hold)
+          }
+          if (!built || !built.blocked) {
+            const ideaForBook = isClearSide(decision.idea) ? decision.idea : null
+            restingPlan = planUnfilledEntries(openOrders.orders, market, ideaForBook, resolved.szDecimals)
+          }
         }
       }
       if (mode === 'live' && decision.decision === 'nothing' && book.position && decision.side === book.position) {
@@ -1862,7 +2175,7 @@ export default async function plugin(pi) {
           entry: restingPlan.replace.limitPxHuman,
           stop: restingPlan.replace.stopLossTriggerPxHuman,
           target: restingPlan.replace.takeProfitTriggerPxHuman,
-          idea: tradeIdeaLabel(decision.idea),
+          idea: heldPatternName || tradeIdeaLabel(decision.idea),
         }
       } else if (restingPlan && restingPlan.cancel.length) {
         const actions = restingPlan.cancel
