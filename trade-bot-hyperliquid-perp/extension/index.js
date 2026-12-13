@@ -709,7 +709,21 @@ export function buildRetestHold(analysis, idea, settings, latestBar, intervalSec
   return { hold, entry: projected.entry, stop: projected.stop }
 }
 
-export function projectRetestHold(hold, latestBar, intervalSec, atr) {
+function holdBarsSinceStart(hold, latestBar, bars) {
+  const now = barTimeSec(latestBar)
+  const source = Array.isArray(bars) && bars.length ? bars : [latestBar]
+  const history = []
+  for (const bar of source) {
+    const time = barTimeSec(bar)
+    if (!(time > 0) || !(now > 0) || time > now) continue
+    if (hold.startedAtSec > 0 && time < hold.startedAtSec) continue
+    history.push(bar)
+  }
+  if (now > 0 && !history.some((bar) => barTimeSec(bar) === now)) history.push(latestBar)
+  return history
+}
+
+export function projectRetestHold(hold, latestBar, intervalSec, atr, bars) {
   const now = barTimeSec(latestBar)
   if (!hold || (hold.side !== 'long' && hold.side !== 'short') || !(now > 0) || !(intervalSec > 0)) {
     return { action: 'keep', reason: 'The retest line could not be timed.' }
@@ -721,23 +735,33 @@ export function projectRetestHold(hold, latestBar, intervalSec, atr) {
   if (hold.kind === 'flag' && hold.flagBars > 0 && hold.startedAtSec > 0 && next - hold.startedAtSec > hold.flagBars * intervalSec) {
     return { action: 'end', reason: 'The retest has lasted longer than the pattern.' }
   }
-  const nowPrice = segmentPriceAt(hold.broken, now)
+  for (const bar of holdBarsSinceStart(hold, latestBar, bars)) {
+    const time = barTimeSec(bar)
+    const price = segmentPriceAt(hold.broken, time)
+    if (price == null) {
+      if (time === now) return { action: 'keep', reason: 'The broken line could not be priced.' }
+      continue
+    }
+    const distance = retestStopDistance(price, hold.stopMode, hold.stopPct, atr)
+    if (distance == null) {
+      return { action: 'keep', reason: 'The retest stop needs an ATR, and none is available.' }
+    }
+    const stopAtBar = hold.side === 'long' ? price - distance : price + distance
+    const throughStop = hold.side === 'long' ? bar.low <= stopAtBar : bar.high >= stopAtBar
+    if (throughStop) return { action: 'end', reason: 'Price traded through the retest stop.' }
+    if (hold.kind === 'flag' && hold.other) {
+      const far = segmentPriceAt(hold.other, time)
+      const throughFar = far != null && (hold.side === 'long' ? bar.low <= far : bar.high >= far)
+      if (throughFar) return { action: 'end', reason: 'Price traded through the far side of the pattern.' }
+    }
+  }
   const nextPrice = segmentPriceAt(hold.broken, next)
-  if (nowPrice == null || nextPrice == null) {
+  if (nextPrice == null) {
     return { action: 'keep', reason: 'The broken line could not be priced.' }
   }
-  const nowDistance = retestStopDistance(nowPrice, hold.stopMode, hold.stopPct, atr)
   const nextDistance = retestStopDistance(nextPrice, hold.stopMode, hold.stopPct, atr)
-  if (nowDistance == null || nextDistance == null) {
+  if (nextDistance == null) {
     return { action: 'keep', reason: 'The retest stop needs an ATR, and none is available.' }
-  }
-  const stopNow = hold.side === 'long' ? nowPrice - nowDistance : nowPrice + nowDistance
-  const throughStop = hold.side === 'long' ? latestBar.low <= stopNow : latestBar.high >= stopNow
-  if (throughStop) return { action: 'end', reason: 'Price traded through the retest stop.' }
-  if (hold.kind === 'flag' && hold.other) {
-    const far = segmentPriceAt(hold.other, now)
-    const throughFar = far != null && (hold.side === 'long' ? latestBar.low <= far : latestBar.high >= far)
-    if (throughFar) return { action: 'end', reason: 'Price traded through the far side of the pattern.' }
   }
   const stop = hold.side === 'long' ? nextPrice - nextDistance : nextPrice + nextDistance
   if (hold.side === 'long' && !(stop < nextPrice)) {
@@ -2100,7 +2124,7 @@ export default async function plugin(pi) {
           retestHold = null
         }
         if (openOrders.known && retestHold) {
-          const projected = projectRetestHold(retestHold, last, intervalSecFromRows(rows), averageTrueRange(rows, atrPeriodFromSettings(settings)))
+          const projected = projectRetestHold(retestHold, last, intervalSecFromRows(rows), averageTrueRange(rows, atrPeriodFromSettings(settings)), rows)
           heldPatternName = retestHold.patternName || retestHold.patternId || ''
           if (projected.action === 'end') {
             restingPlan = {

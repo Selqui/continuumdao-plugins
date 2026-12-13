@@ -74,6 +74,43 @@ test('the next candle past the apex does not set a new stop', () => {
   assert.match(built.reason, /past the apex/)
 })
 
+test('a restart keeps a retest that stayed valid and drops one that broke while it was down', () => {
+  const built = buildRetestHold(
+    { pattern: { id: 'symmetrical_triangle', name: 'Symmetrical Triangle', lines: lines() } },
+    idea(),
+    { breakStopPct: 1 },
+    { timeSec: 1040, high: 118, low: 115, close: 117 },
+    10,
+    null,
+  )
+  const kept = projectRetestHold(
+    built.hold,
+    { timeSec: 1060, high: 116, low: 114, close: 115 },
+    10,
+    null,
+    [
+      { timeSec: 1040, high: 118, low: 115, close: 117 },
+      { timeSec: 1050, high: 117, low: 114.5, close: 116 },
+      { timeSec: 1060, high: 116, low: 114, close: 115 },
+    ],
+  )
+  assert.equal(kept.action, 'update')
+  assert.equal(kept.entry, 113)
+  const broken = projectRetestHold(
+    built.hold,
+    { timeSec: 1060, high: 116, low: 114, close: 115 },
+    10,
+    null,
+    [
+      { timeSec: 1040, high: 118, low: 115, close: 117 },
+      { timeSec: 1050, high: 117, low: 100, close: 116 },
+      { timeSec: 1060, high: 116, low: 114, close: 115 },
+    ],
+  )
+  assert.equal(broken.action, 'end')
+  assert.match(broken.reason, /retest stop/)
+})
+
 test('a later run ends the hold when the next candle passes the apex', () => {
   const built = buildRetestHold(
     { pattern: { id: 'falling_wedge', name: 'Falling Wedge', lines: lines() } },
