@@ -134,6 +134,82 @@ function lookbackDays(interval, candleCount) {
   return Math.max(1, Math.ceil((candleCount * hours) / 24) + 1)
 }
 
+// The first bars of the loaded series. A pattern that starts here is about to
+// lose its left side. Fifteen bars matches the recency focus.
+export const PATTERN_WINDOW_EDGE_BARS = 15
+
+export function patternTouchesWindowEdge(analysis, edgeBars = PATTERN_WINDOW_EDGE_BARS) {
+  const patterns = analysis && Array.isArray(analysis.patterns) ? analysis.patterns : []
+  return patterns.some((hit) => {
+    const from = hit && hit.barSpan && Number(hit.barSpan.fromIndex)
+    return Number.isFinite(from) && from <= edgeBars
+  })
+}
+
+// A stored span longer than half the configured window is loaded at twice
+// that window. The longer series stops at twice.
+export function widerCandleCount(candleCount, storedBarCount) {
+  const n = Math.floor(Number(candleCount))
+  if (!(n > 1)) return n
+  const stored = Number(storedBarCount)
+  return stored > n / 2 ? n * 2 : n
+}
+
+function spansOverlap(left, right) {
+  if (!(left && left.fromTimeSec > 0) || !(right && right.fromTimeSec > 0)) return true
+  return left.fromTimeSec <= right.toTimeSec && right.fromTimeSec <= left.toTimeSec
+}
+
+export function governingContextFromIdea(idea) {
+  const setup = idea && idea.analysisSetup && idea.analysisSetup.setup
+  if (!setup || !setup.pairedPatternName || setup.rewardDistance == null) return null
+  return {
+    patternName: setup.pairedPatternName,
+    side: setup.side,
+    target: setup.targetPrice,
+    rewardDistance: Number(setup.rewardDistance) || 0,
+    fromTimeSec: setup.pairedFromTimeSec,
+    toTimeSec: setup.pairedToTimeSec,
+  }
+}
+
+export function ideaIsLargeContext(idea) {
+  const setup = idea && idea.analysisSetup && idea.analysisSetup.setup
+  return !!(setup && setup.contextOnly && !setup.pairedPatternNumber)
+}
+
+// The open trade stays until the large pattern is gone, another large pattern
+// has a greater target distance, or price reaches the target.
+export function largePatternPositionExit(positionSide, lastClose, stored, picture) {
+  if (!stored || !picture || !Array.isArray(picture.patterns)) return null
+  if (positionSide !== 'long' && positionSide !== 'short') return null
+  const same = picture.patterns.filter((pattern) => (
+    pattern.name === stored.patternName
+    && pattern.side === stored.side
+    && spansOverlap(pattern, stored)
+  ))
+  if (same.length === 0) return { reason: 'The large pattern is no longer there.' }
+  const bigger = picture.patterns.find((pattern) => (
+    pattern.rewardDistance > stored.rewardDistance
+    && !(pattern.name === stored.patternName && pattern.side === stored.side && spansOverlap(pattern, stored))
+  ))
+  if (bigger) return { reason: 'A larger target distance replaced the large pattern.' }
+  const target = Number(stored.target)
+  if (target > 0 && lastClose > 0) {
+    if (positionSide === 'long' && lastClose >= target) return { reason: 'The target is reached.' }
+    if (positionSide === 'short' && lastClose <= target) return { reason: 'The target is reached.' }
+  }
+  return null
+}
+
+export function analysisCandleSlice(candles, earlierCandles, endIndex, windowBars, widen) {
+  const prefix = candles.slice(0, endIndex + 1)
+  if (!widen) return prefix
+  const configured = windowBars > 1 ? Math.floor(windowBars) : candles.length
+  const widened = (Array.isArray(earlierCandles) ? earlierCandles : []).concat(prefix).slice(-configured * 2)
+  return widened.length > prefix.length ? widened : prefix
+}
+
 function candleRows(candles) {
   return candles.map((bar) => ({
     timestampMs: num(bar.timestampMs ?? bar.t ?? bar.time),
@@ -297,20 +373,43 @@ function pricesMatch(left, right) {
   return roundTo(left, 6) === roundTo(right, 6)
 }
 
-// A same-direction idea replaces the position stop and target when its own
-// levels differ. A level the idea does not have is left as it is. The caller
-// skips stop-to-entry, add, and remove on that run.
-export function ideaLevelChange(side, positionEntry, idea, current) {
+function ideaBarCount(idea) {
+  const n = idea && idea.analysisSetup && idea.analysisSetup.setup && idea.analysisSetup.setup.barCount
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+// A same-direction idea may tighten the stop. It may move the target further
+// only when its governing span is longer than the span that set the current
+// target. A level the idea does not have is left as it is. The caller skips
+// stop-to-entry, add, and remove on that run.
+export function ideaLevelChange(side, positionEntry, idea, current, openedBarCount) {
   if (side !== 'long' && side !== 'short') return null
   const reference = ideaEntryPrice(idea) || (positionEntry > 0 ? positionEntry : 0)
   if (!(reference > 0)) return null
   const next = protectiveLevels(side, reference, idea)
-  const stop = next.invalidation != null && !pricesMatch(next.invalidation, current && current.stop)
-    ? next.invalidation
-    : null
-  const target = next.target != null && !pricesMatch(next.target, current && current.target)
-    ? next.target
-    : null
+  let stop = null
+  if (next.invalidation != null && !pricesMatch(next.invalidation, current && current.stop)) {
+    const currentStop = current && current.stop
+    const tighter = !(currentStop > 0)
+      || (side === 'long' && next.invalidation > currentStop)
+      || (side === 'short' && next.invalidation < currentStop)
+    if (tighter) stop = next.invalidation
+  }
+  let target = null
+  if (next.target != null && !pricesMatch(next.target, current && current.target)) {
+    const chartPattern = idea && idea.analysisSetup && idea.analysisSetup.kind === 'chart_pattern'
+    if (!chartPattern) {
+      target = next.target
+    } else {
+      const currentTarget = current && current.target
+      const further = !(currentTarget > 0)
+        || (side === 'long' ? next.target > currentTarget : next.target < currentTarget)
+      const bars = ideaBarCount(idea)
+      const opened = Number(openedBarCount)
+      const mayExtend = !(currentTarget > 0) || (bars != null && opened > 0 && bars > opened)
+      if (further && mayExtend) target = next.target
+    }
+  }
   if (stop == null && target == null) return null
   return { stop, target }
 }
@@ -1739,6 +1838,50 @@ async function readPendingClose(address, market) {
   return { side: pending.side, atMs: Number(pending.atMs) || 0 }
 }
 
+async function readPatternBarCount(address, market) {
+  const parsed = await readPositionState(threadStatePath())
+  const scale = parsed.patternScale && typeof parsed.patternScale === 'object' ? parsed.patternScale : {}
+  const n = Number(scale[fillStateKey(address, market)])
+  return n > 0 ? n : null
+}
+
+async function readPatternContext(address, market) {
+  const parsed = await readPositionState(threadStatePath())
+  const row = parsed.patternContext && parsed.patternContext[fillStateKey(address, market)]
+  if (!row || typeof row !== 'object' || !row.patternName) return null
+  return row
+}
+
+async function writePatternContext(address, market, context) {
+  const file = threadStatePath()
+  const parsed = await readPositionState(file)
+  const saved = parsed.patternContext && typeof parsed.patternContext === 'object' ? { ...parsed.patternContext } : {}
+  const key = fillStateKey(address, market)
+  if (context) saved[key] = context
+  else delete saved[key]
+  parsed.patternContext = saved
+  try {
+    await writePositionState(file, parsed)
+  } catch {
+    // The next run reads the open position again when the picture was not saved.
+  }
+}
+
+async function writePatternBarCount(address, market, barCount) {
+  const file = threadStatePath()
+  const parsed = await readPositionState(file)
+  const scale = parsed.patternScale && typeof parsed.patternScale === 'object' ? { ...parsed.patternScale } : {}
+  const key = fillStateKey(address, market)
+  if (barCount > 0) scale[key] = barCount
+  else delete scale[key]
+  parsed.patternScale = scale
+  try {
+    await writePositionState(file, parsed)
+  } catch {
+    // The next run reads the open position again when the span was not saved.
+  }
+}
+
 async function saveFillMark(address, market, mark, pendingBotClose) {
   const file = threadStatePath()
   const parsed = await readPositionState(file)
@@ -2220,25 +2363,43 @@ export default async function plugin(pi) {
         accountNotice = posted.notice
       }
 
-      const days = Number(args.lookbackDays) > 0 ? Number(args.lookbackDays) : lookbackDays(interval, candleCount)
-      const fetched = await hl.hyperliquidFetchOhlcvSummary({
-        chainId,
-        coin: market,
-        interval,
-        dex: resolved.dex,
-        lookbackDays: days,
-      })
-      const candles = (fetched.ohlcv && fetched.ohlcv.candles ? fetched.ohlcv.candles : []).slice(-candleCount)
-      if (candles.length < candleCount) {
-        return finish({ error: `Hyperliquid returned ${candles.length} candles; candleCount is ${candleCount}.` })
+      const book = await readBook(hl, chainId, market, mode, keyGen.address)
+      if (book.error) return finish({ error: book.error })
+      let storedBars = null
+      if (mode === 'live' && book.position) {
+        storedBars = await readPatternBarCount(keyGen.address, market)
+      } else if (mode === 'live') {
+        const leftover = await readPatternBarCount(keyGen.address, market)
+        if (leftover) await writePatternBarCount(keyGen.address, market, 0)
+        const leftoverContext = await readPatternContext(keyGen.address, market)
+        if (leftoverContext) await writePatternContext(keyGen.address, market, null)
+      }
+      const fetchCandles = async (requested) => {
+        const needed = lookbackDays(interval, requested)
+        const days = Math.max(Number(args.lookbackDays) > 0 ? Number(args.lookbackDays) : 0, needed)
+        const fetched = await hl.hyperliquidFetchOhlcvSummary({
+          chainId,
+          coin: market,
+          interval,
+          dex: resolved.dex,
+          lookbackDays: days,
+        })
+        return (fetched.ohlcv && fetched.ohlcv.candles ? fetched.ohlcv.candles : []).slice(-requested)
       }
 
       if (mode === 'backtest') {
+        const history = await fetchCandles(candleCount * 2)
+        if (history.length < candleCount) {
+          return finish({ error: `Hyperliquid returned ${history.length} candles; candleCount is ${candleCount}.` })
+        }
+        const candles = history.slice(-candleCount)
+        const earlierCandles = history.slice(0, history.length - candles.length)
         return finish(await backtest({
           pi,
           ideas,
           analysisType,
           candles,
+          earlierCandles,
           settings,
           minConfidenceCandles,
           momentumOn,
@@ -2257,10 +2418,24 @@ export default async function plugin(pi) {
         }))
       }
 
-      const primary = await runAnalysis(pi, ideas, analysisType, candles, settings, minConfidenceCandles)
+      let candles = await fetchCandles(widerCandleCount(candleCount, storedBars))
+      if (candles.length < candleCount) {
+        return finish({ error: `Hyperliquid returned ${candles.length} candles; candleCount is ${candleCount}.` })
+      }
+      let primary = await runAnalysis(pi, ideas, analysisType, candles, settings, minConfidenceCandles)
       if (primary.error) return finish({ error: primary.error })
-      const book = await readBook(hl, chainId, market, mode, keyGen.address)
-      if (book.error) return finish({ error: book.error })
+      if (
+        analysisType === 'chart_patterns'
+        && candles.length <= candleCount
+        && patternTouchesWindowEdge(primary.analysis)
+      ) {
+        const wide = await fetchCandles(candleCount * 2)
+        if (wide.length > candles.length) {
+          candles = wide
+          primary = await runAnalysis(pi, ideas, analysisType, candles, settings, minConfidenceCandles)
+          if (primary.error) return finish({ error: primary.error })
+        }
+      }
       let decision = await decide({
         pi,
         ideas,
@@ -2279,6 +2454,23 @@ export default async function plugin(pi) {
       const last = rows.at(-1)
       let entry = ideaEntryPrice(decision.idea)
       const lastClose = last && last.close
+      if (book.position && analysisType === 'chart_patterns') {
+        const storedContext = await readPatternContext(keyGen.address, market)
+        const exit = largePatternPositionExit(
+          book.position,
+          lastClose,
+          storedContext,
+          primary.analysis && primary.analysis.largePatternPicture,
+        )
+        if (exit) {
+          decision = {
+            decision: 'close',
+            reason: exit.reason,
+            idea: decision.idea,
+            side: book.position,
+          }
+        }
+      }
       let liveDecision = decision.decision
       let liveReason = decision.reason
       let payload = {}
@@ -2468,7 +2660,15 @@ export default async function plugin(pi) {
       ) {
         const resting = await restingTriggers(hl, chainId, keyGen.address, market, book.position === 'long', book.entry)
         const levelIdea = bounceWatch ? { ...decision.idea, target: null } : decision.idea
-        if (resting.known) levelChange = ideaLevelChange(book.position, book.entry, levelIdea, resting)
+        const ideaBars = ideaBarCount(levelIdea)
+        const storedBars = await readPatternBarCount(keyGen.address, market)
+        const openedBars = storedBars || ideaBars
+        if (resting.known) levelChange = ideaLevelChange(book.position, book.entry, levelIdea, resting, openedBars)
+        if (levelChange && levelChange.target != null && ideaBars) {
+          await writePatternBarCount(keyGen.address, market, ideaBars)
+        } else if (!storedBars && ideaBars) {
+          await writePatternBarCount(keyGen.address, market, ideaBars)
+        }
       }
       const managed = !switchHeld && !retryClose && !levelChange && decision.decision !== 'close' && book.position && managementActive(management)
         ? await liveManagement({
@@ -2510,7 +2710,11 @@ export default async function plugin(pi) {
       } else if (levelChange) {
         const action = levelUpdateAction(market, book.position, levelChange)
         liveDecision = 'update-levels'
-        liveReason = 'The open perpetual stays in this direction. The stop and target move to the new idea.'
+        liveReason = levelChange.target != null && levelChange.stop != null
+          ? 'The open perpetual stays in this direction. The stop tightens and the target moves out with a larger pattern.'
+          : levelChange.target != null
+            ? 'The open perpetual stays in this direction. The target moves out with a larger pattern.'
+            : 'The open perpetual stays in this direction. The stop tightens.'
         payload = { actions: [action], ...action }
       } else if (managed && managed.actions.length) {
         liveDecision = managed.actions.length === 1 ? managed.actions[0].action : 'manage'
@@ -2590,6 +2794,14 @@ export default async function plugin(pi) {
           : null
         if ((fillMark && (venueCloses.length === 0 || messageOn)) || pendingBotClose || pendingClose) {
           await saveFillMark(keyGen.address, market, fillMark, pendingBotClose)
+        }
+        if (liveDecision === 'open') {
+          const bars = ideaBarCount(decision.idea)
+          if (bars) await writePatternBarCount(keyGen.address, market, bars)
+          await writePatternContext(keyGen.address, market, governingContextFromIdea(decision.idea))
+        } else if (liveDecision === 'close') {
+          await writePatternBarCount(keyGen.address, market, 0)
+          await writePatternContext(keyGen.address, market, null)
         }
       }
       return finish({
@@ -2977,6 +3189,14 @@ async function confirmationIdea(input, analysisType) {
 
 export async function decide(input) {
   const idea = input.primary
+  if (ideaIsLargeContext(idea)) {
+    return {
+      decision: 'nothing',
+      reason: 'The large pattern is registered. A smaller pattern sets the entry.',
+      idea,
+      side: null,
+    }
+  }
   if (!isClearSide(idea)) {
     return { decision: 'nothing', reason: 'No clear trade idea.', idea, side: null }
   }
@@ -3094,6 +3314,8 @@ export async function backtest(input) {
     reasonCounts.set(text, (reasonCounts.get(text) || 0) + 1)
   }
   let bounceWatch = null
+  let openedBars = 0
+  let openedContext = null
   function closeBook(exitPrice, exitTimeMs, reason, exitPattern, exitIndex) {
     const cash = usdc
     const posted = margin
@@ -3125,11 +3347,16 @@ export async function backtest(input) {
     openedAt = closed.openedAt
     openFill = null
     bounceWatch = null
+    openedBars = 0
+    openedContext = null
     managed = { stop: false, add: false, remove: false }
   }
+  const configuredWindow = input.candleCount > 1 ? Math.floor(input.candleCount) : input.candles.length
+  const earlierCandles = Array.isArray(input.earlierCandles) ? input.earlierCandles : []
   for (let i = minBars; i < input.candles.length; i += 1) {
-    const slice = input.candles.slice(0, i + 1)
-    const primary = typeof input.ideaAt === 'function'
+    const useWide = input.analysisType === 'chart_patterns' && openedBars > configuredWindow / 2
+    let slice = analysisCandleSlice(input.candles, earlierCandles, i, configuredWindow, useWide)
+    let primary = typeof input.ideaAt === 'function'
       ? await input.ideaAt(i, slice)
       : await runAnalysis(
         input.pi,
@@ -3139,6 +3366,27 @@ export async function backtest(input) {
         input.settings,
         input.minConfidenceCandles,
       )
+    if (
+      typeof input.ideaAt !== 'function'
+      && input.analysisType === 'chart_patterns'
+      && !useWide
+      && primary
+      && !primary.error
+      && patternTouchesWindowEdge(primary.analysis)
+    ) {
+      const widened = analysisCandleSlice(input.candles, earlierCandles, i, configuredWindow, true)
+      if (widened.length > slice.length) {
+        slice = widened
+        primary = await runAnalysis(
+          input.pi,
+          input.ideas,
+          input.analysisType,
+          slice,
+          input.settings,
+          input.minConfidenceCandles,
+        )
+      }
+    }
     const bar = rows[i]
     const price = bar && bar.close
     const flatAtStart = !position
@@ -3149,10 +3397,14 @@ export async function backtest(input) {
       const change = ideaLevelChange(position, entry, levelIdea, {
         stop: levels && levels.invalidation,
         target: levels && levels.target,
-      })
+      }, openedBars)
       if (change && levels) {
         if (change.stop != null) levels.invalidation = change.stop
-        if (change.target != null) levels.target = change.target
+        if (change.target != null) {
+          levels.target = change.target
+          const nextBars = ideaBarCount(levelIdea)
+          if (nextBars) openedBars = nextBars
+        }
         adoptedLevels = true
         pushAdjusted('idea-levels', i, {
           mark: price,
@@ -3247,12 +3499,23 @@ export async function backtest(input) {
     if (primary.error) {
       if (flatAtStart) noteAnalysisError(primary.error)
     } else if (price) {
-      const decision = await decide({
+      let decision = await decide({
         ...input,
         primary: primary.idea,
         candles: slice,
         position,
       })
+      const pictureExit = position && openedContext
+        ? largePatternPositionExit(
+          position,
+          price,
+          openedContext,
+          primary.analysis && primary.analysis.largePatternPicture,
+        )
+        : null
+      if (pictureExit) {
+        decision = { decision: 'close', reason: pictureExit.reason, idea: decision.idea, side: position }
+      }
       if (decision.error) {
         if (flatAtStart && !position) noteAnalysisError(decision.error)
       } else if (decision.decision === 'open' && !position) {
@@ -3270,6 +3533,8 @@ export async function backtest(input) {
             ? buildBounceWatch(primary.analysis, decision.idea, input.settings, bar)
             : null
           openedAt = i
+          openedBars = ideaBarCount(decision.idea) || 0
+          openedContext = governingContextFromIdea(decision.idea)
           openFill = {
             entryTimeMs: bar.timestampMs ?? null,
             candlestickPattern: decision.candlestickPattern || null,
