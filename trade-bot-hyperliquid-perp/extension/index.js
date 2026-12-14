@@ -1613,19 +1613,52 @@ function sentence(text) {
   return /[.!?]$/.test(value) ? value : `${value}.`
 }
 
-function largePatternBits(picture) {
-  const patterns = picture && Array.isArray(picture.patterns) ? picture.patterns : []
-  return patterns.map((pattern) => {
-    const name = pattern && typeof pattern.name === 'string' ? pattern.name.trim() : ''
-    if (!name) return ''
-    const side = pattern.side === 'long' || pattern.side === 'short' ? pattern.side : ''
-    const target = formatTradePrice(pattern.targetPrice)
-    const who = [name, side].filter(Boolean).join(' ')
-    return target ? `${who}. Target price ${target}` : who
-  }).filter(Boolean)
+function rankedLargePatterns(picture) {
+  const patterns = picture && Array.isArray(picture.patterns) ? picture.patterns.slice() : []
+  patterns.sort((a, b) => {
+    const reward = (Number(b && b.rewardDistance) || 0) - (Number(a && a.rewardDistance) || 0)
+    if (reward) return reward
+    return (Number(b && b.barCount) || 0) - (Number(a && a.barCount) || 0)
+  })
+  return patterns
 }
 
-export function noTradeNote(decision, picture) {
+function patternConfidence(pattern, analysis) {
+  const direct = Number(pattern && pattern.confidence)
+  if (Number.isFinite(direct)) return direct
+  const menu = analysis && Array.isArray(analysis.patternMenu) ? analysis.patternMenu : []
+  const hits = analysis && Array.isArray(analysis.patterns) ? analysis.patterns : []
+  const row = menu.concat(hits).find((item) => {
+    const name = item && typeof item.name === 'string' ? item.name.trim() : ''
+    const span = item && item.barSpan
+    return name === pattern.name
+      && span
+      && span.fromTimeSec === pattern.fromTimeSec
+      && span.toTimeSec === pattern.toTimeSec
+  })
+  const value = Number(row && row.confidence)
+  return Number.isFinite(value) ? value : null
+}
+
+function formatConfidence(value) {
+  if (value == null || !Number.isFinite(Number(value))) return ''
+  return Number(value).toFixed(3)
+}
+
+function largePatternLine(pattern, analysis) {
+  const name = pattern && typeof pattern.name === 'string' ? pattern.name.trim() : ''
+  if (!name) return ''
+  const side = pattern.side === 'long' || pattern.side === 'short' ? pattern.side : ''
+  const who = [name, side].filter(Boolean).join(' ')
+  const parts = [who]
+  const target = formatTradePrice(pattern.targetPrice)
+  if (target) parts.push(`Target price ${target}`)
+  const confidence = formatConfidence(patternConfidence(pattern, analysis))
+  if (confidence) parts.push(`Confidence ${confidence}`)
+  return `${parts.join('. ')}.`
+}
+
+export function noTradeNote(decision, analysis) {
   const idea = decision && decision.idea
   const label = tradeIdeaLabel(idea)
   const side = idea && (idea.side === 'long' || idea.side === 'short') ? idea.side : ''
@@ -1634,9 +1667,11 @@ export function noTradeNote(decision, picture) {
   const lines = ['No trade']
   if (top) lines.push(`Top idea: ${top}.`)
   if (why) lines.push(why)
-  const large = largePatternBits(picture)
-  if (large.length === 1) lines.push(`Large pattern: ${large[0]}.`)
-  else if (large.length > 1) lines.push(`Large patterns: ${large.join('. ')}.`)
+  const picture = analysis && analysis.largePatternPicture
+  const large = rankedLargePatterns(picture).map((pattern) => largePatternLine(pattern, analysis)).filter(Boolean)
+  if (large.length === 1) lines.push('Large pattern:')
+  else if (large.length > 1) lines.push('Large patterns:')
+  lines.push(...large)
   return pluginMessage(lines.join('\n'))
 }
 
@@ -2295,7 +2330,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade, then the top idea, why it was not acted on, and any large patterns found, each with its target price. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. A triangle, wedge, or pennant retest keeps its order and moves the entry and stop onto the broken line at the next candle until that candle would pass the apex or price trades through the stop. A flag or channel retest does the same until price trades through the far side or the wait lasts longer than the pattern. While that hold is active, a different idea is ignored. When the hold ends, the resting order is cancelled and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade, then the top idea, why it was not acted on, and any large patterns found, one per line, in rank order, with its target price and confidence. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. A triangle, wedge, or pennant retest keeps its order and moves the entry and stop onto the broken line at the next candle until that candle would pass the apex or price trades through the stop. A flag or channel retest does the same until price trades through the far side or the wait lasts longer than the pattern. While that hold is active, a different idea is ignored. When the hold ends, the resting order is cancelled and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -2819,7 +2854,7 @@ export default async function plugin(pi) {
           const posted = await postNoTradeNote(pi, keyGen.address, keyGen.keyGenId, {
             idea: decision.idea,
             reason: liveReason,
-          }, primary.analysis && primary.analysis.largePatternPicture)
+          }, primary.analysis)
           if (posted.error) return finish({ error: posted.error })
           accountNotice = { ...(accountNotice || {}), ...posted.notice }
         }
@@ -2910,8 +2945,8 @@ async function postAccountStatus(pi, hl, chainId, address, keyGenId, perpAccount
   }
 }
 
-async function postNoTradeNote(pi, address, keyGenId, decision, picture) {
-  const body = noTradeNote(decision, picture)
+async function postNoTradeNote(pi, address, keyGenId, decision, analysis) {
+  const body = noTradeNote(decision, analysis)
   const sent = await sendAccountThread(pi, address, body, keyGenId)
   if (sent.error) return sent
   const telegram = await sendTelegramStatus(pi, body)

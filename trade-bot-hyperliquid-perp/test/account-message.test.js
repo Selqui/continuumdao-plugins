@@ -13,26 +13,37 @@ const hl = {
   },
 }
 
-test('a no-trade note names the top idea, the reason, and each large pattern', () => {
+test('a no-trade note ranks each large pattern on its own line with target and confidence', () => {
   const body = noTradeNote({
-    reason: 'The large pattern is registered. A smaller pattern sets the entry.',
+    reason: 'Large patterns point both ways. No smaller pattern opens.',
     idea: {
-      side: 'short',
-      unclearReason: 'The large pattern is registered. A smaller pattern sets the entry.',
-      analysisSetup: { setup: { patternName: 'Head and Shoulders' } },
+      side: 'long',
+      unclearReason: 'Large patterns point both ways. No smaller pattern opens.',
+      analysisSetup: { setup: { patternName: 'Double Bottom' } },
     },
   }, {
-    patterns: [
-      { name: 'Head and Shoulders', side: 'short', targetPrice: 42000 },
-      { name: 'Double Bottom', side: 'long', targetPrice: 51000.5 },
+    largePatternPicture: {
+      patterns: [
+        { name: 'Inverse Head & Shoulders', side: 'long', targetPrice: 51777.789862, rewardDistance: 4000, barCount: 220, fromTimeSec: 1, toTimeSec: 2 },
+        { name: 'Double Bottom', side: 'long', targetPrice: 56136, rewardDistance: 9000, barCount: 210, fromTimeSec: 3, toTimeSec: 4 },
+        { name: 'Head & Shoulders', side: 'short', targetPrice: 40285.533333, rewardDistance: 3000, barCount: 250, fromTimeSec: 5, toTimeSec: 6 },
+      ],
+    },
+    patternMenu: [
+      { name: 'Inverse Head & Shoulders', confidence: 0.72, barSpan: { fromTimeSec: 1, toTimeSec: 2 } },
+      { name: 'Double Bottom', confidence: 0.81, barSpan: { fromTimeSec: 3, toTimeSec: 4 } },
+      { name: 'Head & Shoulders', confidence: 0.753, barSpan: { fromTimeSec: 5, toTimeSec: 6 } },
     ],
   })
   assert.equal(body, [
     'trade-bot-hyperliquid-perp',
     'No trade',
-    'Top idea: Head and Shoulders short.',
-    'The large pattern is registered. A smaller pattern sets the entry.',
-    'Large patterns: Head and Shoulders short. Target price 42000. Double Bottom long. Target price 51000.5.',
+    'Top idea: Double Bottom long.',
+    'Large patterns point both ways. No smaller pattern opens.',
+    'Large patterns:',
+    'Double Bottom long. Target price 56136. Confidence 0.810.',
+    'Inverse Head & Shoulders long. Target price 51777.789862. Confidence 0.720.',
+    'Head & Shoulders short. Target price 40285.533333. Confidence 0.753.',
   ].join('\n'))
 })
 
