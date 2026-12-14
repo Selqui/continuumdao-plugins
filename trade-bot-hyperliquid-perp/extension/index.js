@@ -178,27 +178,121 @@ export function ideaIsLargeContext(idea) {
   return !!(setup && setup.contextOnly && !setup.pairedPatternNumber)
 }
 
-// The open trade stays until the large pattern is gone, another large pattern
-// has a greater target distance, or price reaches the target.
-export function largePatternPositionExit(positionSide, lastClose, stored, picture) {
-  if (!stored || !picture || !Array.isArray(picture.patterns)) return null
-  if (positionSide !== 'long' && positionSide !== 'short') return null
-  const same = picture.patterns.filter((pattern) => (
-    pattern.name === stored.patternName
+const LARGE_PATTERN_GONE = 'The large pattern is no longer there.'
+const LARGE_PATTERN_REPLACED = 'A larger target distance replaced the large pattern.'
+const LARGE_PATTERN_TARGET = 'The target is reached.'
+const LARGE_PATTERN_TARGET_OUT = 'The open perpetual stays in this direction. The target moves out with a larger pattern.'
+const LARGE_PATTERN_TARGET_FOLLOW = 'The open perpetual stays in this direction. The target follows the large pattern that remains.'
+
+function patternReward(pattern) {
+  return Number(pattern && pattern.rewardDistance) || 0
+}
+
+function rankLargePatterns(patterns) {
+  return patterns.slice().sort((a, b) => {
+    const reward = patternReward(b) - patternReward(a)
+    if (reward) return reward
+    return (Number(b && b.barCount) || 0) - (Number(a && a.barCount) || 0)
+  })
+}
+
+function sameStoredPattern(pattern, stored) {
+  return !!pattern
+    && pattern.name === stored.patternName
     && pattern.side === stored.side
     && spansOverlap(pattern, stored)
-  ))
-  if (same.length === 0) return { reason: 'The large pattern is no longer there.' }
-  const bigger = picture.patterns.find((pattern) => (
-    pattern.rewardDistance > stored.rewardDistance
-    && !(pattern.name === stored.patternName && pattern.side === stored.side && spansOverlap(pattern, stored))
-  ))
-  if (bigger) return { reason: 'A larger target distance replaced the large pattern.' }
-  const target = Number(stored.target)
-  if (target > 0 && lastClose > 0) {
-    if (positionSide === 'long' && lastClose >= target) return { reason: 'The target is reached.' }
-    if (positionSide === 'short' && lastClose <= target) return { reason: 'The target is reached.' }
+}
+
+function contextFromLargePattern(pattern) {
+  return {
+    patternName: pattern.name,
+    side: pattern.side,
+    target: Number(pattern.targetPrice),
+    rewardDistance: patternReward(pattern),
+    fromTimeSec: pattern.fromTimeSec,
+    toTimeSec: pattern.toTimeSec,
   }
+}
+
+function priceReachedTarget(side, lastClose, target) {
+  const px = Number(target)
+  const close = Number(lastClose)
+  if (!(px > 0) || !(close > 0)) return false
+  if (side === 'long') return close >= px
+  if (side === 'short') return close <= px
+  return false
+}
+
+function targetIsFurther(side, next, current) {
+  const px = Number(next)
+  const cur = Number(current)
+  if (!(px > 0)) return false
+  if (!(cur > 0)) return true
+  return side === 'long' ? px > cur : px < cur
+}
+
+function targetBeyondEntry(side, entry, target) {
+  const px = Number(target)
+  const at = Number(entry)
+  if (!(px > 0)) return false
+  if (!(at > 0)) return true
+  return side === 'long' ? px > at : px < at
+}
+
+function closeOnPicture(reason) {
+  return { action: 'close', reason }
+}
+
+function retargetOnPicture(pattern, reason) {
+  return { action: 'update-target', reason, context: contextFromLargePattern(pattern) }
+}
+
+// A same-direction large pattern moves the resting target and leaves the
+// position open. The stop and the size stay. A nearer target leaves the
+// resting target while the original pattern is still in the picture. When
+// that pattern is gone, the same-direction pattern that remains sets the
+// target. An opposite large pattern with a greater target distance closes
+// the position, as does price at the target, and a picture with no
+// same-direction large pattern left.
+export function largePatternPositionExit(positionSide, lastClose, stored, picture, positionEntry) {
+  if (!stored || !picture || !Array.isArray(picture.patterns)) return null
+  if (positionSide !== 'long' && positionSide !== 'short') return null
+  const patterns = picture.patterns.filter((pattern) => (
+    pattern && (pattern.side === 'long' || pattern.side === 'short')
+  ))
+  const original = rankLargePatterns(patterns.filter((pattern) => sameStoredPattern(pattern, stored)))[0] || null
+  const others = patterns.filter((pattern) => !sameStoredPattern(pattern, stored))
+  const top = rankLargePatterns(others.filter((pattern) => patternReward(pattern) > patternReward(stored)))[0] || null
+  if (top && top.side !== positionSide) return closeOnPicture(LARGE_PATTERN_REPLACED)
+  if (top && top.side === positionSide && targetBeyondEntry(positionSide, positionEntry, top.targetPrice)) {
+    const keepResting = original && !targetIsFurther(positionSide, top.targetPrice, stored.target)
+    if (!keepResting) {
+      if (priceReachedTarget(positionSide, lastClose, top.targetPrice)) return closeOnPicture(LARGE_PATTERN_TARGET)
+      const reason = targetIsFurther(positionSide, top.targetPrice, stored.target)
+        ? LARGE_PATTERN_TARGET_OUT
+        : LARGE_PATTERN_TARGET_FOLLOW
+      return retargetOnPicture(top, reason)
+    }
+  }
+  if (!original) {
+    const next = rankLargePatterns(patterns.filter((pattern) => (
+      pattern.side === positionSide && targetBeyondEntry(positionSide, positionEntry, pattern.targetPrice)
+    )))[0]
+    if (!next) return closeOnPicture(LARGE_PATTERN_GONE)
+    if (priceReachedTarget(positionSide, lastClose, next.targetPrice)) return closeOnPicture(LARGE_PATTERN_TARGET)
+    const reason = targetIsFurther(positionSide, next.targetPrice, stored.target)
+      ? LARGE_PATTERN_TARGET_OUT
+      : LARGE_PATTERN_TARGET_FOLLOW
+    return retargetOnPicture(next, reason)
+  }
+  if (
+    targetBeyondEntry(positionSide, positionEntry, original.targetPrice)
+    && targetIsFurther(positionSide, original.targetPrice, stored.target)
+  ) {
+    if (priceReachedTarget(positionSide, lastClose, original.targetPrice)) return closeOnPicture(LARGE_PATTERN_TARGET)
+    return retargetOnPicture(original, LARGE_PATTERN_TARGET_OUT)
+  }
+  if (priceReachedTarget(positionSide, lastClose, stored.target)) return closeOnPicture(LARGE_PATTERN_TARGET)
   return null
 }
 
@@ -2330,7 +2424,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade, then the top idea, why it was not acted on, and any large patterns found, one per line, in rank order, with its target price and confidence. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. A triangle, wedge, or pennant retest keeps its order and moves the entry and stop onto the broken line at the next candle until that candle would pass the apex or price trades through the stop. A flag or channel retest does the same until price trades through the far side or the wait lasts longer than the pattern. While that hold is active, a different idea is ignored. When the hold ends, the resting order is cancelled and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. A chart-pattern position opened under a large pattern stays open when a later large pattern is the same direction, and the tool returns update-levels for the new target. The stop and the size stay. An opposite large pattern with a greater entry-to-target distance still closes. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade, then the top idea, why it was not acted on, and any large patterns found, one per line, in rank order, with its target price and confidence. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. A triangle, wedge, or pennant retest keeps its order and moves the entry and stop onto the broken line at the next candle until that candle would pass the apex or price trades through the stop. A flag or channel retest does the same until price trades through the far side or the wait lasts longer than the pattern. While that hold is active, a different idea is ignored. When the hold ends, the resting order is cancelled and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -2522,20 +2616,33 @@ export default async function plugin(pi) {
       const last = rows.at(-1)
       let entry = ideaEntryPrice(decision.idea)
       const lastClose = last && last.close
+      let storedContext = null
+      let patternRetarget = null
       if (book.position && analysisType === 'chart_patterns') {
-        const storedContext = await readPatternContext(keyGen.address, market)
+        storedContext = await readPatternContext(keyGen.address, market)
         const exit = largePatternPositionExit(
           book.position,
           lastClose,
           storedContext,
           primary.analysis && primary.analysis.largePatternPicture,
+          book.entry,
         )
-        if (exit) {
+        if (exit && exit.action === 'close') {
           decision = {
             decision: 'close',
             reason: exit.reason,
             idea: decision.idea,
             side: book.position,
+          }
+        } else if (exit && exit.action === 'update-target') {
+          patternRetarget = exit
+          if (decision.decision === 'close') {
+            decision = {
+              decision: 'nothing',
+              reason: exit.reason,
+              idea: decision.idea,
+              side: book.position,
+            }
           }
         }
       }
@@ -2544,6 +2651,7 @@ export default async function plugin(pi) {
       let payload = {}
       let restingPlan = null
       let levelChange = null
+      let patternTargetReason = ''
       let orderUpdate = null
       const pendingClose = mode === 'live' ? await readPendingClose(keyGen.address, market) : null
       let switchHeld = false
@@ -2732,10 +2840,38 @@ export default async function plugin(pi) {
         const storedBars = await readPatternBarCount(keyGen.address, market)
         const openedBars = storedBars || ideaBars
         if (resting.known) levelChange = ideaLevelChange(book.position, book.entry, levelIdea, resting, openedBars)
+        if (storedContext && levelChange && levelChange.target != null) {
+          levelChange = levelChange.stop != null ? { stop: levelChange.stop, target: null } : null
+        }
         if (levelChange && levelChange.target != null && ideaBars) {
           await writePatternBarCount(keyGen.address, market, ideaBars)
         } else if (!storedBars && ideaBars) {
           await writePatternBarCount(keyGen.address, market, ideaBars)
+        }
+      }
+      if (
+        mode === 'live'
+        && book.position
+        && decision.decision !== 'close'
+        && (patternRetarget || storedContext)
+      ) {
+        const wanted = Number(
+          (patternRetarget && patternRetarget.context && patternRetarget.context.target)
+          || (storedContext && storedContext.target),
+        )
+        if (targetBeyondEntry(book.position, book.entry, wanted)) {
+          const resting = await restingTriggers(hl, chainId, keyGen.address, market, book.position === 'long', book.entry)
+          if (resting.known && !pricesMatch(wanted, resting.target)) {
+            levelChange = {
+              stop: levelChange && levelChange.stop != null ? levelChange.stop : null,
+              target: wanted,
+            }
+            patternTargetReason = patternRetarget
+              ? patternRetarget.reason
+              : (targetIsFurther(book.position, wanted, resting.target)
+                ? LARGE_PATTERN_TARGET_OUT
+                : LARGE_PATTERN_TARGET_FOLLOW)
+          }
         }
       }
       const managed = !switchHeld && !retryClose && !levelChange && decision.decision !== 'close' && book.position && managementActive(management)
@@ -2779,9 +2915,11 @@ export default async function plugin(pi) {
         const action = levelUpdateAction(market, book.position, levelChange)
         liveDecision = 'update-levels'
         liveReason = levelChange.target != null && levelChange.stop != null
-          ? 'The open perpetual stays in this direction. The stop tightens and the target moves out with a larger pattern.'
+          ? (patternTargetReason
+            ? 'The open perpetual stays in this direction. The stop tightens and the target moves with the large pattern.'
+            : 'The open perpetual stays in this direction. The stop tightens and the target moves out with a larger pattern.')
           : levelChange.target != null
-            ? 'The open perpetual stays in this direction. The target moves out with a larger pattern.'
+            ? (patternTargetReason || 'The open perpetual stays in this direction. The target moves out with a larger pattern.')
             : 'The open perpetual stays in this direction. The stop tightens.'
         payload = { actions: [action], ...action }
       } else if (managed && managed.actions.length) {
@@ -2873,6 +3011,8 @@ export default async function plugin(pi) {
         } else if (liveDecision === 'close') {
           await writePatternBarCount(keyGen.address, market, 0)
           await writePatternContext(keyGen.address, market, null)
+        } else if (patternRetarget) {
+          await writePatternContext(keyGen.address, market, patternRetarget.context)
         }
       }
       return finish({
@@ -3471,17 +3611,20 @@ export async function backtest(input) {
       }, openedBars)
       if (change && levels) {
         if (change.stop != null) levels.invalidation = change.stop
-        if (change.target != null) {
+        const targetChange = change.target != null && !openedContext
+        if (targetChange) {
           levels.target = change.target
           const nextBars = ideaBarCount(levelIdea)
           if (nextBars) openedBars = nextBars
         }
-        adoptedLevels = true
-        pushAdjusted('idea-levels', i, {
-          mark: price,
-          ...(change.stop != null ? { stopPrice: change.stop } : {}),
-          ...(change.target != null ? { targetPrice: change.target } : {}),
-        })
+        if (change.stop != null || targetChange) {
+          adoptedLevels = true
+          pushAdjusted('idea-levels', i, {
+            mark: price,
+            ...(change.stop != null ? { stopPrice: change.stop } : {}),
+            ...(targetChange ? { targetPrice: change.target } : {}),
+          })
+        }
       }
     }
     if (position && qty > 0 && i > openedAt && managementActive(rules) && !adoptedLevels) {
@@ -3582,9 +3725,20 @@ export async function backtest(input) {
           price,
           openedContext,
           primary.analysis && primary.analysis.largePatternPicture,
+          entry,
         )
         : null
-      if (pictureExit) {
+      if (pictureExit && pictureExit.action === 'update-target' && position && qty > 0) {
+        const nextTarget = Number(pictureExit.context && pictureExit.context.target)
+        if (levels && nextTarget > 0 && !pricesMatch(nextTarget, levels.target)) {
+          levels.target = nextTarget
+          pushAdjusted('idea-levels', i, { mark: price, targetPrice: nextTarget })
+        }
+        openedContext = pictureExit.context
+        if (decision.decision === 'close') {
+          decision = { decision: 'nothing', reason: pictureExit.reason, idea: decision.idea, side: position }
+        }
+      } else if (pictureExit && pictureExit.action === 'close') {
         decision = { decision: 'close', reason: pictureExit.reason, idea: decision.idea, side: position }
       }
       if (decision.error) {

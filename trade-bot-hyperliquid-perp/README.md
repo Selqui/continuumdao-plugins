@@ -89,6 +89,8 @@ BTC long order updated. New entry 46000. New invalidation 45000. New target 4900
 
 The same account body is then sent with `sendTelegram`, which uses the node's Telegram webhook when one is configured. `telegramSent` is true when that send is accepted. When no Telegram webhook is configured, the KeyGen post still stands, `telegramSent` is false, and the decision continues. A Telegram send that fails for another reason is returned as `telegramError`. That does not cancel the decision. A failed KeyGen post does. The tool returns that error and does not continue to an order.
 
+A position opened under a large pattern stays open when a later large pattern is the same direction. That run updates the target and leaves the stop and the size. An opposite large pattern with a greater entry-to-target distance closes the position. Price at the stored target closes it.
+
 The plugin sends the account note to KeyGen and to Telegram. The no-trade note goes to both as well. It names the top idea, why it was not acted on, and any large patterns found, one per line, in rank order, with its target price and confidence. Every position reply goes to both: an open, a close, a stop move, an add, a remove, a level update, a resting order, a cancel, and an update of a resting order. A level update names the entry, the new invalidation, and the new target. A resting unfilled entry, and a cancel of one, name the entry, the invalidation, and the target. An update of a resting order names the new entry, the new invalidation, the new target, and the trade idea. The agent should quote `accountMessage` and `positionMessage`, and should not post a second copy of either.
 
 ```text

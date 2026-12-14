@@ -72,11 +72,48 @@ test('a large pattern alone does not open, and the position exits on the picture
     largePatternPositionExit('short', 90, stored, {
       patterns: [
         picture.patterns[0],
-        { name: 'Double Top', side: 'short', rewardDistance: 80, fromTimeSec: 20, toTimeSec: 90 },
+        { name: 'Double Bottom', side: 'long', rewardDistance: 80, targetPrice: 140, fromTimeSec: 20, toTimeSec: 90 },
       ],
     }).reason,
     'A larger target distance replaced the large pattern.',
   )
+  const moved = largePatternPositionExit('short', 90, stored, {
+    patterns: [
+      picture.patterns[0],
+      { name: 'Double Top', side: 'short', rewardDistance: 80, targetPrice: 20, fromTimeSec: 20, toTimeSec: 90 },
+    ],
+  })
+  assert.equal(moved.action, 'update-target')
+  assert.equal(moved.context.patternName, 'Double Top')
+  assert.equal(moved.context.target, 20)
+  assert.equal(moved.reason, 'The open perpetual stays in this direction. The target moves out with a larger pattern.')
+  assert.equal(largePatternPositionExit('short', 90, stored, {
+    patterns: [
+      picture.patterns[0],
+      { name: 'Double Top', side: 'short', rewardDistance: 80, targetPrice: 70, fromTimeSec: 20, toTimeSec: 90 },
+    ],
+  }), null)
+  const followed = largePatternPositionExit('short', 90, stored, {
+    patterns: [
+      { name: 'Double Top', side: 'short', rewardDistance: 10, targetPrice: 70, fromTimeSec: 20, toTimeSec: 40 },
+    ],
+  })
+  assert.equal(followed.action, 'update-target')
+  assert.equal(followed.context.target, 70)
+  assert.equal(followed.context.patternName, 'Double Top')
+  assert.equal(followed.reason, 'The open perpetual stays in this direction. The target follows the large pattern that remains.')
+  const extended = largePatternPositionExit('short', 90, stored, {
+    patterns: [{
+      name: 'Head and Shoulders',
+      side: 'short',
+      rewardDistance: 50,
+      targetPrice: 40,
+      fromTimeSec: 10,
+      toTimeSec: 80,
+    }],
+  })
+  assert.equal(extended.action, 'update-target')
+  assert.equal(extended.context.target, 40)
   assert.equal(largePatternPositionExit('short', 60, stored, picture).reason, 'The target is reached.')
 })
 
