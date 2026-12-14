@@ -47,6 +47,60 @@ test('a no-trade note ranks each large pattern on its own line with target and c
   ].join('\n'))
 })
 
+test('a no-trade note lists a pattern inside the approach band first', () => {
+  const body = noTradeNote({
+    reason: 'The large pattern is registered. A smaller pattern sets the entry.',
+    idea: {
+      side: 'short',
+      unclearReason: 'The large pattern is registered. A smaller pattern sets the entry.',
+      analysisSetup: { setup: { patternName: 'Head and Shoulders' } },
+    },
+  }, {
+    largePatternPicture: {
+      patterns: [
+        { name: 'Double Bottom', side: 'long', targetPrice: 56136, rewardDistance: 9000, barCount: 377, fromTimeSec: 3, toTimeSec: 4, approachFraction: 0.857 },
+        { name: 'Head and Shoulders', side: 'short', targetPrice: 40286, rewardDistance: 6400, barCount: 360, fromTimeSec: 5, toTimeSec: 6, approachFraction: 0.175 },
+      ],
+    },
+    patternMenu: [
+      { name: 'Double Bottom', confidence: 0.753, barSpan: { fromTimeSec: 3, toTimeSec: 4 } },
+      { name: 'Head and Shoulders', confidence: 0.797, barSpan: { fromTimeSec: 5, toTimeSec: 6 } },
+    ],
+  })
+  assert.equal(body, [
+    'trade-bot-hyperliquid-perp',
+    'No trade',
+    'Top idea: Head and Shoulders short.',
+    'The large pattern is registered. A smaller pattern sets the entry.',
+    'Large patterns:',
+    'Head and Shoulders short. Target price 40286. Confidence 0.797.',
+    'Double Bottom long. Target price 56136. Confidence 0.753.',
+  ].join('\n'))
+})
+
+test('a no-trade note follows the desk approach band', () => {
+  const body = noTradeNote({
+    reason: 'The large pattern is registered. A smaller pattern sets the entry.',
+    idea: {
+      side: 'short',
+      unclearReason: 'The large pattern is registered. A smaller pattern sets the entry.',
+      analysisSetup: { setup: { patternName: 'Head and Shoulders' } },
+    },
+  }, {
+    largePatternPicture: {
+      patterns: [
+        { name: 'Double Bottom', side: 'long', targetPrice: 56136, rewardDistance: 9000, barCount: 377, fromTimeSec: 3, toTimeSec: 4, approachFraction: 0.15, inApproachBand: false },
+        { name: 'Head and Shoulders', side: 'short', targetPrice: 40286, rewardDistance: 3000, barCount: 360, fromTimeSec: 5, toTimeSec: 6, approachFraction: 0.25, inApproachBand: true },
+      ],
+    },
+    patternMenu: [
+      { name: 'Double Bottom', confidence: 0.753, barSpan: { fromTimeSec: 3, toTimeSec: 4 } },
+      { name: 'Head and Shoulders', confidence: 0.797, barSpan: { fromTimeSec: 5, toTimeSec: 6 } },
+    ],
+  })
+  assert.match(body, /Head and Shoulders short\. Target price 40286[\s\S]*Double Bottom long\. Target price 56136/)
+})
+
 test('a no-trade note with no pattern still gives the reason', () => {
   assert.equal(noTradeNote({
     reason: 'No clear trade idea.',
