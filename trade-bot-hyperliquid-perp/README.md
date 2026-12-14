@@ -63,6 +63,9 @@ When that run does not open, close, cancel, or adjust a position, a second reply
 ```text
 trade-bot-hyperliquid-perp
 No trade
+Top idea: Head and Shoulders short.
+The large pattern is registered. A smaller pattern sets the entry.
+Large pattern: Head and Shoulders short. Target price 42000.
 ```
 
 When that run opens, closes, or moves a stop, adds, or removes, the second note is posted on the same thread and the same text is sent to Telegram. A same-direction idea that changes the stop or the target posts that note on the thread and sends the same text to Telegram. The line names the market, the side, the entry, and each new price. Backtest does not post it. An open names the side, the market, the price, and the trade idea, such as Head and Shoulders or Double Bottom. A close, an add, and a remove name the side and the market. A stop move names the rule and the new stop. Several actions in one run are one reply, one line each.
@@ -85,7 +88,7 @@ BTC long order updated. New entry 46000. New invalidation 45000. New target 4900
 
 The same account body is then sent with `sendTelegram`, which uses the node's Telegram webhook when one is configured. `telegramSent` is true when that send is accepted. When no Telegram webhook is configured, the KeyGen post still stands, `telegramSent` is false, and the decision continues. A Telegram send that fails for another reason is returned as `telegramError`. That does not cancel the decision. A failed KeyGen post does. The tool returns that error and does not continue to an order.
 
-The plugin sends the account note to KeyGen and to Telegram. `No trade` goes to both as well. Every position reply goes to both: an open, a close, a stop move, an add, a remove, a level update, a resting order, a cancel, and an update of a resting order. A level update names the entry, the new invalidation, and the new target. A resting unfilled entry, and a cancel of one, name the entry, the invalidation, and the target. An update of a resting order names the new entry, the new invalidation, the new target, and the trade idea. The agent should quote `accountMessage` and `positionMessage`, and should not post a second copy of either.
+The plugin sends the account note to KeyGen and to Telegram. The no-trade note goes to both as well. It names the top idea, why it was not acted on, and any large patterns found, each with its target price. Every position reply goes to both: an open, a close, a stop move, an add, a remove, a level update, a resting order, a cancel, and an update of a resting order. A level update names the entry, the new invalidation, and the new target. A resting unfilled entry, and a cancel of one, name the entry, the invalidation, and the target. An update of a resting order names the new entry, the new invalidation, the new target, and the trade idea. The agent should quote `accountMessage` and `positionMessage`, and should not post a second copy of either.
 
 ```text
 /trade-bot-hyperliquid-perp BTC 4h 200 supertrend message

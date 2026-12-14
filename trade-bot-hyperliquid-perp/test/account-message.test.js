@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   accountPositionLine,
   accountStatusMessage,
+  noTradeNote,
   openPositionSnapshot,
 } from '../extension/index.js'
 
@@ -11,6 +12,40 @@ const hl = {
     return order.kind
   },
 }
+
+test('a no-trade note names the top idea, the reason, and each large pattern', () => {
+  const body = noTradeNote({
+    reason: 'The large pattern is registered. A smaller pattern sets the entry.',
+    idea: {
+      side: 'short',
+      unclearReason: 'The large pattern is registered. A smaller pattern sets the entry.',
+      analysisSetup: { setup: { patternName: 'Head and Shoulders' } },
+    },
+  }, {
+    patterns: [
+      { name: 'Head and Shoulders', side: 'short', targetPrice: 42000 },
+      { name: 'Double Bottom', side: 'long', targetPrice: 51000.5 },
+    ],
+  })
+  assert.equal(body, [
+    'trade-bot-hyperliquid-perp',
+    'No trade',
+    'Top idea: Head and Shoulders short.',
+    'The large pattern is registered. A smaller pattern sets the entry.',
+    'Large patterns: Head and Shoulders short. Target price 42000. Double Bottom long. Target price 51000.5.',
+  ].join('\n'))
+})
+
+test('a no-trade note with no pattern still gives the reason', () => {
+  assert.equal(noTradeNote({
+    reason: 'No clear trade idea.',
+    idea: { status: 'unclear' },
+  }, null), [
+    'trade-bot-hyperliquid-perp',
+    'No trade',
+    'No clear trade idea.',
+  ].join('\n'))
+})
 
 test('the opening note names a long, its entry, target, invalidation, and price', () => {
   const position = openPositionSnapshot('BTC', [
