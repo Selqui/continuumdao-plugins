@@ -138,6 +138,11 @@ function lookbackDays(interval, candleCount) {
 // lose its left side. Fifteen bars matches the recency focus.
 export const PATTERN_WINDOW_EDGE_BARS = 15
 
+// Each extension is this fraction of the configured window. A pattern counts as
+// large only while it covers more than half the window it was scanned on, so
+// one jump to double drops a pattern that filled the previous window.
+export const PATTERN_WINDOW_GROWTH = 0.1
+
 export function patternTouchesWindowEdge(analysis, edgeBars = PATTERN_WINDOW_EDGE_BARS) {
   const patterns = analysis && Array.isArray(analysis.patterns) ? analysis.patterns : []
   return patterns.some((hit) => {
@@ -146,13 +151,36 @@ export function patternTouchesWindowEdge(analysis, edgeBars = PATTERN_WINDOW_EDG
   })
 }
 
-// A stored span longer than half the configured window is loaded at twice
-// that window. The longer series stops at twice.
-export function widerCandleCount(candleCount, storedBarCount) {
-  const n = Math.floor(Number(candleCount))
-  if (!(n > 1)) return n
-  const stored = Number(storedBarCount)
-  return stored > n / 2 ? n * 2 : n
+export function patternBarCount(hit) {
+  const span = hit && hit.barSpan
+  const from = span && Number(span.fromIndex)
+  const to = span && Number(span.toIndex)
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return 0
+  return to - from + 1
+}
+
+// A large pattern is one longer than half the window just scanned. Only that
+// pattern, sitting on the left edge, asks for a longer window.
+export function largePatternTouchesWindowEdge(analysis, windowBars, edgeBars = PATTERN_WINDOW_EDGE_BARS) {
+  const window = Math.floor(Number(windowBars))
+  if (!(window > 1)) return false
+  const patterns = analysis && Array.isArray(analysis.patterns) ? analysis.patterns : []
+  return patterns.some((hit) => {
+    const from = hit && hit.barSpan && Number(hit.barSpan.fromIndex)
+    return Number.isFinite(from) && from <= edgeBars && patternBarCount(hit) > window / 2
+  })
+}
+
+// The next window is one growth step longer, and it never passes twice the
+// configured count.
+export function nextPatternWindowCount(configured, current) {
+  const base = Math.floor(Number(configured))
+  const now = Math.floor(Number(current))
+  if (!(base > 1)) return now
+  const cap = base * 2
+  if (!(now > 0) || now >= cap) return Math.min(Math.max(now, base), cap)
+  const step = Math.max(1, Math.round(base * PATTERN_WINDOW_GROWTH))
+  return Math.min(cap, now + step)
 }
 
 function spansOverlap(left, right) {
@@ -296,11 +324,14 @@ export function largePatternPositionExit(positionSide, lastClose, stored, pictur
   return null
 }
 
-export function analysisCandleSlice(candles, earlierCandles, endIndex, windowBars, widen) {
+export function analysisCandleSlice(candles, earlierCandles, endIndex, windowBars, targetBars) {
   const prefix = candles.slice(0, endIndex + 1)
-  if (!widen) return prefix
-  const configured = windowBars > 1 ? Math.floor(windowBars) : candles.length
-  const widened = (Array.isArray(earlierCandles) ? earlierCandles : []).concat(prefix).slice(-configured * 2)
+  const target = Math.floor(Number(targetBars))
+  if (!(target > prefix.length)) return prefix
+  const configured = windowBars > 1 ? Math.floor(windowBars) : prefix.length
+  const cap = configured > 1 ? configured * 2 : prefix.length
+  const take = Math.min(cap, target)
+  const widened = (Array.isArray(earlierCandles) ? earlierCandles : []).concat(prefix).slice(-take)
   return widened.length > prefix.length ? widened : prefix
 }
 
@@ -2536,10 +2567,7 @@ export default async function plugin(pi) {
 
       const book = await readBook(hl, chainId, market, mode, keyGen.address)
       if (book.error) return finish({ error: book.error })
-      let storedBars = null
-      if (mode === 'live' && book.position) {
-        storedBars = await readPatternBarCount(keyGen.address, market)
-      } else if (mode === 'live') {
+      if (mode === 'live' && !book.position) {
         const leftover = await readPatternBarCount(keyGen.address, market)
         if (leftover) await writePatternBarCount(keyGen.address, market, 0)
         const leftoverContext = await readPatternContext(keyGen.address, market)
@@ -2589,20 +2617,24 @@ export default async function plugin(pi) {
         }))
       }
 
-      let candles = await fetchCandles(widerCandleCount(candleCount, storedBars))
+      let candles = await fetchCandles(candleCount)
       if (candles.length < candleCount) {
         return finish({ error: `Hyperliquid returned ${candles.length} candles; candleCount is ${candleCount}.` })
       }
       let primary = await runAnalysis(pi, ideas, analysisType, candles, settings, minConfidenceCandles)
       if (primary.error) return finish({ error: primary.error })
-      if (
-        analysisType === 'chart_patterns'
-        && candles.length <= candleCount
-        && patternTouchesWindowEdge(primary.analysis)
-      ) {
-        const wide = await fetchCandles(candleCount * 2)
-        if (wide.length > candles.length) {
-          candles = wide
+      if (analysisType === 'chart_patterns') {
+        let history = null
+        while (largePatternTouchesWindowEdge(primary.analysis, candles.length)) {
+          const next = nextPatternWindowCount(candleCount, candles.length)
+          if (next <= candles.length) break
+          if (!history) {
+            history = await fetchCandles(candleCount * 2)
+            if (history.length <= candles.length) break
+          }
+          const widened = history.slice(-next)
+          if (widened.length <= candles.length) break
+          candles = widened
           primary = await runAnalysis(pi, ideas, analysisType, candles, settings, minConfidenceCandles)
           if (primary.error) return finish({ error: primary.error })
         }
@@ -3574,8 +3606,7 @@ export async function backtest(input) {
   const configuredWindow = input.candleCount > 1 ? Math.floor(input.candleCount) : input.candles.length
   const earlierCandles = Array.isArray(input.earlierCandles) ? input.earlierCandles : []
   for (let i = minBars; i < input.candles.length; i += 1) {
-    const useWide = input.analysisType === 'chart_patterns' && openedBars > configuredWindow / 2
-    let slice = analysisCandleSlice(input.candles, earlierCandles, i, configuredWindow, useWide)
+    let slice = analysisCandleSlice(input.candles, earlierCandles, i, configuredWindow, 0)
     let primary = typeof input.ideaAt === 'function'
       ? await input.ideaAt(i, slice)
       : await runAnalysis(
@@ -3589,13 +3620,14 @@ export async function backtest(input) {
     if (
       typeof input.ideaAt !== 'function'
       && input.analysisType === 'chart_patterns'
-      && !useWide
       && primary
       && !primary.error
-      && patternTouchesWindowEdge(primary.analysis)
     ) {
-      const widened = analysisCandleSlice(input.candles, earlierCandles, i, configuredWindow, true)
-      if (widened.length > slice.length) {
+      while (largePatternTouchesWindowEdge(primary.analysis, slice.length)) {
+        const next = nextPatternWindowCount(configuredWindow, slice.length)
+        if (next <= slice.length) break
+        const widened = analysisCandleSlice(input.candles, earlierCandles, i, configuredWindow, next)
+        if (widened.length <= slice.length) break
         slice = widened
         primary = await runAnalysis(
           input.pi,
@@ -3605,6 +3637,7 @@ export async function backtest(input) {
           input.settings,
           input.minConfidenceCandles,
         )
+        if (!primary || primary.error) break
       }
     }
     const bar = rows[i]

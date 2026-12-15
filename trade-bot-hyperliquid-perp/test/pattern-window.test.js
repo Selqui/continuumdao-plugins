@@ -5,15 +5,19 @@ import {
   governingContextFromIdea,
   ideaIsLargeContext,
   largePatternPositionExit,
+  largePatternTouchesWindowEdge,
+  nextPatternWindowCount,
   patternTouchesWindowEdge,
-  widerCandleCount,
 } from '../extension/index.js'
 
-test('the configured window stays until a stored span is longer than half of it', () => {
-  assert.equal(widerCandleCount(400, null), 400)
-  assert.equal(widerCandleCount(400, 200), 400)
-  assert.equal(widerCandleCount(400, 201), 800)
-  assert.equal(widerCandleCount(400, 358), 800)
+test('the window grows by ten percent of the original and stops at double', () => {
+  assert.equal(nextPatternWindowCount(400, 400), 440)
+  assert.equal(nextPatternWindowCount(400, 440), 480)
+  assert.equal(nextPatternWindowCount(400, 760), 800)
+  assert.equal(nextPatternWindowCount(400, 800), 800)
+  const span = 400
+  assert.equal(span > 440 / 2, true)
+  assert.equal(span > 800 / 2, false)
 })
 
 test('a pattern in the first fifteen bars touches the left edge', () => {
@@ -24,6 +28,14 @@ test('a pattern in the first fifteen bars touches the left edge', () => {
     patterns: [{ barSpan: { fromIndex: 40, toIndex: 390 } }],
   }), false)
   assert.equal(patternTouchesWindowEdge({ patterns: [] }), false)
+})
+
+test('only a large pattern on the left edge extends the window', () => {
+  const large = { barSpan: { fromIndex: 12, toIndex: 390 } }
+  const small = { barSpan: { fromIndex: 2, toIndex: 40 } }
+  assert.equal(largePatternTouchesWindowEdge({ patterns: [large] }, 400), true)
+  assert.equal(largePatternTouchesWindowEdge({ patterns: [small] }, 400), false)
+  assert.equal(largePatternTouchesWindowEdge({ patterns: [{ barSpan: { fromIndex: 40, toIndex: 399 } }] }, 400), false)
 })
 
 test('a large pattern alone does not open, and the position exits on the picture', () => {
@@ -117,17 +129,16 @@ test('a large pattern alone does not open, and the position exits on the picture
   assert.equal(largePatternPositionExit('short', 60, stored, picture).reason, 'The target is reached.')
 })
 
-test('a widened slice prepends older candles and stops at twice the window', () => {
+test('a widened slice prepends older candles one step at a time and stops at twice the window', () => {
   const candles = Array.from({ length: 10 }, (_, i) => i + 10)
   const earlier = Array.from({ length: 10 }, (_, i) => i)
-  assert.deepEqual(analysisCandleSlice(candles, earlier, 9, 10, false), candles)
-  assert.deepEqual(
-    analysisCandleSlice(candles, earlier, 9, 10, true),
-    [...earlier, ...candles],
-  )
+  assert.deepEqual(analysisCandleSlice(candles, earlier, 9, 10, 0), candles)
   const longEarlier = Array.from({ length: 30 }, (_, i) => i)
-  const widened = analysisCandleSlice(candles, longEarlier, 9, 10, true)
-  assert.equal(widened.length, 20)
-  assert.equal(widened.at(-1), 19)
-  assert.equal(widened[0], 20)
+  const stepped = analysisCandleSlice(candles, longEarlier, 9, 10, 12)
+  assert.equal(stepped.length, 12)
+  assert.equal(stepped.at(-1), 19)
+  assert.equal(stepped[0], 28)
+  const capped = analysisCandleSlice(candles, longEarlier, 9, 10, 100)
+  assert.equal(capped.length, 20)
+  assert.equal(capped[0], 20)
 })
