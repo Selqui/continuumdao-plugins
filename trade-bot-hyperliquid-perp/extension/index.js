@@ -1792,6 +1792,136 @@ function largePatternLine(pattern, analysis) {
   return `${parts.join('. ')}.`
 }
 
+function patternRows(analysis) {
+  if (analysis && Array.isArray(analysis.patternMenu) && analysis.patternMenu.length) return analysis.patternMenu
+  if (analysis && Array.isArray(analysis.patterns)) {
+    return analysis.patterns.map((hit, index) => ({
+      patternNumber: index + 1,
+      name: hit && hit.name,
+      confidence: hit && hit.confidence,
+      classification: hit && hit.classification,
+      direction: hit && hit.direction,
+      measuredMove: hit && hit.measuredMove,
+      isPrimary: index === 0,
+    }))
+  }
+  return []
+}
+
+function patternSide(row) {
+  const classification = row && row.classification
+  if (classification === 'bullish' || classification === 'moderately_bullish') return 'long'
+  if (classification === 'bearish' || classification === 'moderately_bearish') return 'short'
+  const direction = row && (row.direction || (row.measuredMove && row.measuredMove.direction))
+  if (direction === 'bullish' || direction === 'up') return 'long'
+  if (direction === 'bearish' || direction === 'down') return 'short'
+  if (row && (row.side === 'long' || row.side === 'short')) return row.side
+  return ''
+}
+
+function patternTargetPrice(row) {
+  if (!row) return null
+  const direct = Number(row.targetPrice)
+  if (direct > 0) return direct
+  const move = row.measuredMove
+  const target = Number(move && move.targetPrice)
+  return target > 0 ? target : null
+}
+
+function rowByNumber(menu, patternNumber) {
+  const number = Number(patternNumber)
+  if (!(number > 0)) return null
+  return menu.find((row) => row && row.patternNumber === number) || null
+}
+
+function rowByName(menu, name) {
+  const label = typeof name === 'string' ? name.trim() : ''
+  if (!label) return null
+  return menu.find((row) => row && row.name === label) || null
+}
+
+function setupFromDecision(analysis, decision) {
+  const onAnalysis = analysis && analysis.chartPatternTradeSetup
+  if (onAnalysis && typeof onAnalysis.patternName === 'string' && onAnalysis.patternName.trim()) return onAnalysis
+  const idea = decision && decision.idea
+  const setup = idea && idea.analysisSetup && idea.analysisSetup.setup
+  if (!setup || typeof setup.patternName !== 'string' || !setup.patternName.trim()) return null
+  const side = setup.side === 'long' || setup.side === 'short'
+    ? setup.side
+    : (idea.side === 'long' || idea.side === 'short' ? idea.side : '')
+  return {
+    ...setup,
+    ...(side ? { side } : {}),
+    ...(setup.confidence == null && idea.confidence != null ? { confidence: idea.confidence } : {}),
+  }
+}
+
+function describePattern(row) {
+  const name = row && typeof row.name === 'string' ? row.name.trim() : ''
+  if (!name) return ''
+  const side = patternSide(row)
+  const parts = [[name, side].filter(Boolean).join(' ')]
+  const target = formatTradePrice(patternTargetPrice(row))
+  if (target) parts.push(`Target price ${target}`)
+  const confidence = formatConfidence(row.confidence)
+  if (confidence) parts.push(`Confidence ${confidence}`)
+  let line = `${parts.join('. ')}.`
+  const entry = row.entryName && row.entryName !== name ? String(row.entryName).trim() : ''
+  if (entry) line = `${line.slice(0, -1)}. Smaller pattern ${entry}.`
+  return line
+}
+
+export function patternCandidateNote(analysis, decision) {
+  const menu = patternRows(analysis)
+  const setup = setupFromDecision(analysis, decision)
+  const entryRow = setup ? (rowByNumber(menu, setup.patternNumber) || rowByName(menu, setup.patternName)) : null
+  const pairedRow = setup ? rowByNumber(menu, setup.pairedPatternNumber) : null
+  const pairedName = setup && typeof setup.pairedPatternName === 'string' ? setup.pairedPatternName.trim() : ''
+  let current = null
+  if (pairedName) {
+    const source = pairedRow || rowByName(menu, pairedName) || {}
+    current = {
+      row: pairedRow || source,
+      described: describePattern({
+        name: pairedName,
+        side: setup.side || patternSide(source),
+        targetPrice: patternTargetPrice(setup) || patternTargetPrice(source),
+        confidence: source.confidence != null ? source.confidence : setup.confidence,
+        entryName: setup.patternName,
+      }),
+    }
+  } else if (setup) {
+    const source = entryRow || {}
+    current = {
+      row: entryRow,
+      described: describePattern({
+        name: setup.patternName,
+        side: setup.side || patternSide(source),
+        targetPrice: patternTargetPrice(setup) || patternTargetPrice(source),
+        confidence: Number.isFinite(Number(setup.confidence)) ? setup.confidence : source.confidence,
+      }),
+    }
+  } else {
+    const primary = menu.find((row) => row && row.isPrimary) || null
+    if (primary) current = { row: primary, described: describePattern(primary) }
+  }
+  const skip = new Set([current && current.row, entryRow, pairedRow].filter(Boolean))
+  const others = menu.filter((row) => row && !skip.has(row)).map(describePattern).filter(Boolean)
+  const lines = []
+  if (current && current.described) lines.push(`Current pattern: ${current.described}`)
+  if (others.length === 1) lines.push('Other candidate:')
+  else if (others.length > 1) lines.push('Other candidates:')
+  lines.push(...others)
+  return lines.join('\n')
+}
+
+export function annotatePositionMessage(body, analysis, decision) {
+  const extra = patternCandidateNote(analysis, decision)
+  if (!extra) return body || ''
+  if (!body) return pluginMessage(extra)
+  return `${body}\n${extra}`
+}
+
 export function noTradeNote(decision, analysis) {
   const idea = decision && decision.idea
   const label = tradeIdeaLabel(idea)
@@ -1806,6 +1936,8 @@ export function noTradeNote(decision, analysis) {
   if (large.length === 1) lines.push('Large pattern:')
   else if (large.length > 1) lines.push('Large patterns:')
   lines.push(...large)
+  const catalogue = patternCandidateNote(analysis, decision)
+  if (catalogue) lines.push(catalogue)
   return pluginMessage(lines.join('\n'))
 }
 
@@ -3022,7 +3154,9 @@ export default async function plugin(pi) {
           orderUpdate,
           venueCloses,
         })
-        const body = positionEventMessage(events)
+        const body = annotatePositionMessage(positionEventMessage(events), primary.analysis, {
+          idea: decision.idea,
+        })
         if (body) {
           const posted = await postPositionNote(pi, body, keyGen.address, keyGen.keyGenId, {
             telegram: true,

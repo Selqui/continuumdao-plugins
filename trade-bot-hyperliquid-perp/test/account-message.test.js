@@ -30,9 +30,9 @@ test('a no-trade note ranks each large pattern on its own line with target and c
       ],
     },
     patternMenu: [
-      { name: 'Inverse Head & Shoulders', confidence: 0.72, barSpan: { fromTimeSec: 1, toTimeSec: 2 } },
-      { name: 'Double Bottom', confidence: 0.81, barSpan: { fromTimeSec: 3, toTimeSec: 4 } },
-      { name: 'Head & Shoulders', confidence: 0.753, barSpan: { fromTimeSec: 5, toTimeSec: 6 } },
+      { name: 'Inverse Head & Shoulders', confidence: 0.72, classification: 'bullish', measuredMove: { targetPrice: 51777.789862 }, barSpan: { fromTimeSec: 1, toTimeSec: 2 } },
+      { name: 'Double Bottom', confidence: 0.81, classification: 'bullish', measuredMove: { targetPrice: 56136 }, barSpan: { fromTimeSec: 3, toTimeSec: 4 } },
+      { name: 'Head & Shoulders', confidence: 0.753, classification: 'bearish', measuredMove: { targetPrice: 40285.533333 }, barSpan: { fromTimeSec: 5, toTimeSec: 6 } },
     ],
   })
   assert.equal(body, [
@@ -42,6 +42,10 @@ test('a no-trade note ranks each large pattern on its own line with target and c
     'Large patterns point both ways. No smaller pattern opens.',
     'Large patterns:',
     'Double Bottom long. Target price 56136. Confidence 0.810.',
+    'Inverse Head & Shoulders long. Target price 51777.789862. Confidence 0.720.',
+    'Head & Shoulders short. Target price 40285.533333. Confidence 0.753.',
+    'Current pattern: Double Bottom long. Target price 56136. Confidence 0.810.',
+    'Other candidates:',
     'Inverse Head & Shoulders long. Target price 51777.789862. Confidence 0.720.',
     'Head & Shoulders short. Target price 40285.533333. Confidence 0.753.',
   ].join('\n'))
@@ -63,8 +67,8 @@ test('a no-trade note lists a pattern inside the approach band first', () => {
       ],
     },
     patternMenu: [
-      { name: 'Double Bottom', confidence: 0.753, barSpan: { fromTimeSec: 3, toTimeSec: 4 } },
-      { name: 'Head and Shoulders', confidence: 0.797, barSpan: { fromTimeSec: 5, toTimeSec: 6 } },
+      { name: 'Double Bottom', confidence: 0.753, classification: 'bullish', measuredMove: { targetPrice: 56136 }, barSpan: { fromTimeSec: 3, toTimeSec: 4 } },
+      { name: 'Head and Shoulders', confidence: 0.797, classification: 'bearish', measuredMove: { targetPrice: 40286 }, barSpan: { fromTimeSec: 5, toTimeSec: 6 } },
     ],
   })
   assert.equal(body, [
@@ -74,6 +78,9 @@ test('a no-trade note lists a pattern inside the approach band first', () => {
     'The large pattern is registered. A smaller pattern sets the entry.',
     'Large patterns:',
     'Head and Shoulders short. Target price 40286. Confidence 0.797.',
+    'Double Bottom long. Target price 56136. Confidence 0.753.',
+    'Current pattern: Head and Shoulders short. Target price 40286. Confidence 0.797.',
+    'Other candidate:',
     'Double Bottom long. Target price 56136. Confidence 0.753.',
   ].join('\n'))
 })

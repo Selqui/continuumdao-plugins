@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ideaLevelChange, positionEventMessage, positionEvents } from '../extension/index.js'
+import { annotatePositionMessage, ideaLevelChange, positionEventMessage, positionEvents } from '../extension/index.js'
 
 const short = {
   side: 'short',
@@ -80,4 +80,43 @@ test('the level note names the entry and the new invalidation and target', () =>
     positionEventMessage(events),
     'trade-bot-hyperliquid-perp\nBTC short levels. Entry 44512. New invalidation 47000. New target 39000.',
   )
+})
+
+test('a level note names the current pattern and the other candidates', () => {
+  const events = positionEvents({
+    market: 'BTC',
+    positionSide: 'short',
+    decision: 'update-levels',
+    entry: 45708,
+    payload: {
+      actions: [{
+        action: 'update-levels',
+        side: 'short',
+        takeProfitTriggerPxHuman: '38371.809013',
+      }],
+    },
+  })
+  const text = annotatePositionMessage(positionEventMessage(events), {
+    chartPatternTradeSetup: {
+      patternNumber: 1,
+      patternName: 'Descending Triangle',
+      side: 'short',
+      confidence: 0.61,
+      targetPrice: 38371.809013,
+      pairedPatternNumber: 2,
+      pairedPatternName: 'Head & Shoulders',
+    },
+    patternMenu: [
+      { patternNumber: 1, name: 'Descending Triangle', confidence: 0.61, classification: 'bearish', measuredMove: { targetPrice: 42000 } },
+      { patternNumber: 2, name: 'Head & Shoulders', confidence: 0.819, classification: 'bearish', measuredMove: { targetPrice: 38371.809013 } },
+      { patternNumber: 3, name: 'Falling Wedge', confidence: 0.614, classification: 'bullish', measuredMove: { targetPrice: 53050.5825 } },
+    ],
+  })
+  assert.equal(text, [
+    'trade-bot-hyperliquid-perp',
+    'BTC short levels. Entry 45708. New target 38371.809013.',
+    'Current pattern: Head & Shoulders short. Target price 38371.809013. Confidence 0.819. Smaller pattern Descending Triangle.',
+    'Other candidate:',
+    'Falling Wedge long. Target price 53050.5825. Confidence 0.614.',
+  ].join('\n'))
 })
