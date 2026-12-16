@@ -208,6 +208,27 @@ export function ideaIsLargeContext(idea) {
 
 const LARGE_PATTERN_GONE = 'The large pattern is no longer there.'
 const LARGE_PATTERN_REPLACED = 'A larger target distance replaced the large pattern.'
+
+// A quarter of one ATR beyond the live price. A short stop sits above that price.
+// A long stop sits below it. The exchange rejects a stop the mark has already passed.
+export const PICTURE_STOP_ATR_GAP = 0.25
+
+export function pictureStopBeyondPrice(side, price, atr, gap = PICTURE_STOP_ATR_GAP) {
+  const px = num(price)
+  const range = num(atr)
+  const fraction = num(gap)
+  if ((side !== 'long' && side !== 'short') || !(px > 0) || !(range > 0) || !(fraction > 0)) return null
+  const stop = side === 'short' ? px + range * fraction : px - range * fraction
+  return stop > 0 ? stop : null
+}
+
+export function stopTightens(side, next, current) {
+  const proposed = num(next)
+  if (!(proposed > 0) || (side !== 'long' && side !== 'short')) return false
+  const resting = num(current)
+  if (!(resting > 0)) return true
+  return side === 'short' ? proposed < resting : proposed > resting
+}
 const LARGE_PATTERN_TARGET = 'The target is reached.'
 const LARGE_PATTERN_TARGET_OUT = 'The open perpetual stays in this direction. The target moves out with a larger pattern.'
 const LARGE_PATTERN_TARGET_FOLLOW = 'The open perpetual stays in this direction. The target follows the large pattern that remains.'
@@ -279,9 +300,10 @@ function retargetOnPicture(pattern, reason) {
 // position open. The stop and the size stay. A nearer target leaves the
 // resting target while the original pattern is still in the picture. When
 // that pattern is gone, the same-direction pattern that remains sets the
-// target. An opposite large pattern with a greater target distance closes
-// the position, as does price at the target, and a picture with no
-// same-direction large pattern left.
+// target. An opposite large pattern with a greater target distance sets a
+// stop a small ATR gap beyond the current price and leaves the position open.
+// Price at the target closes, as does a picture with no same-direction
+// large pattern left.
 export function largePatternPositionExit(positionSide, lastClose, stored, picture, positionEntry) {
   if (!stored || !picture || !Array.isArray(picture.patterns)) return null
   if (positionSide !== 'long' && positionSide !== 'short') return null
@@ -291,7 +313,7 @@ export function largePatternPositionExit(positionSide, lastClose, stored, pictur
   const original = rankLargePatterns(patterns.filter((pattern) => sameStoredPattern(pattern, stored)))[0] || null
   const others = patterns.filter((pattern) => !sameStoredPattern(pattern, stored))
   const top = rankLargePatterns(others.filter((pattern) => patternReward(pattern) > patternReward(stored)))[0] || null
-  if (top && top.side !== positionSide) return closeOnPicture(LARGE_PATTERN_REPLACED)
+  if (top && top.side !== positionSide) return { action: 'tighten-stop', reason: LARGE_PATTERN_REPLACED }
   if (top && top.side === positionSide && targetBeyondEntry(positionSide, positionEntry, top.targetPrice)) {
     const keepResting = original && !targetIsFurther(positionSide, top.targetPrice, stored.target)
     if (!keepResting) {
@@ -1309,6 +1331,59 @@ function isRestingProtection(order) {
   return num(order.triggerPx) > 0
 }
 
+const CANCEL_MULTISIGN_TOOL = 'ctm_hyperliquid_build_cancel_multisign'
+const CLOSE_MULTISIGN_TOOL = 'ctm_hyperliquid_build_close_multisign'
+const CORE_WRITER_BATCH_TOOL = 'ctm_hyperliquid_build_core_writer_batch_multisign'
+
+function coreWriterStepFromAction(action) {
+  if (action.tool === CANCEL_MULTISIGN_TOOL) {
+    return { action: 'cancel', coin: action.coin, oid: action.oid }
+  }
+  return {
+    action: 'close',
+    coin: action.coin,
+    isLong: action.isLong,
+    limitPxHuman: action.limitPxHuman,
+    szHuman: action.szHuman,
+    tif: action.tif || 'ioc',
+  }
+}
+
+// Several CoreWriter cancels and a close are one sign request. The batch
+// assigns consecutive nonces. A single cancel or close stays on its own tool.
+export function packCoreWriterBatch(actions) {
+  const list = Array.isArray(actions) ? actions : []
+  const packed = []
+  let run = []
+  const flush = () => {
+    if (run.length >= 2) {
+      packed.push({
+        kind: 'hyperliquid-perp',
+        action: 'batch',
+        tool: CORE_WRITER_BATCH_TOOL,
+        steps: run.map(coreWriterStepFromAction),
+      })
+    } else {
+      packed.push(...run)
+    }
+    run = []
+  }
+  for (const action of list) {
+    if (action && (action.tool === CANCEL_MULTISIGN_TOOL || action.tool === CLOSE_MULTISIGN_TOOL)) run.push(action)
+    else {
+      flush()
+      packed.push(action)
+    }
+  }
+  flush()
+  return packed
+}
+
+function signaturePayload(actions) {
+  const packed = packCoreWriterBatch(actions)
+  return { actions: packed, ...(packed.length === 1 ? packed[0] : {}) }
+}
+
 // Cancels every resting stop and target that would close this position, then
 // an IoC at the mark plus slippage. A triggered stop-limit is one of those cancels.
 export function planThesisClose(args) {
@@ -1339,7 +1414,8 @@ export function planThesisClose(args) {
     seen.add(oid)
     cancels.push(cancelFromTrigger(coin, order))
   }
-  return { actions: [...cancels, close], close }
+  const actions = packCoreWriterBatch([...cancels, close])
+  return { actions, close }
 }
 
 // Retry while the position is still open, unless a new idea is that same direction.
@@ -2020,6 +2096,11 @@ function positionEventFromAction(market, side, item, input) {
     if ((!stop && !target) || !POSITION_EVENT_LINE[action]) return null
     return { action, market, side: item.side || side, entry, stop, target }
   }
+  if (action === 'batch' && Array.isArray(item.steps)) {
+    const closeStep = item.steps.find((step) => step && step.action === 'close')
+    if (!closeStep) return null
+    return positionEventFromAction(market, side, { ...closeStep, side: item.side || side }, input)
+  }
   const price = formatTradePrice(item.stopLossTriggerPxHuman ?? item.limitPxHuman)
   if (!action || !price || !POSITION_EVENT_LINE[action]) return null
   const event = { action, market, side: item.side || side, price }
@@ -2596,7 +2677,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. A chart-pattern position opened under a large pattern stays open when a later large pattern is the same direction, and the tool returns update-levels for the new target. The stop and the size stay. An opposite large pattern with a greater entry-to-target distance still closes. A large pattern governs while the last close is still more than approachFractionNear and no more than approachFractionFar of its height from the break line. Those desk lines default to one tenth and one fifth when omitted. A large pattern on the other side outside that band does not block. The order still opens from a shorter pattern on that side, and that shorter pattern sets the entry and the stop. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade, then the top idea, why it was not acted on, and any large patterns found, one per line, in rank order, with its target price and confidence. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. A triangle, wedge, or pennant retest keeps its order and moves the entry and stop onto the broken line at the next candle until that candle would pass the apex or price trades through the stop. A flag or channel retest does the same until price trades through the far side or the wait lasts longer than the pattern. While that hold is active, a different idea is ignored. When the hold ends, the resting order is cancelled and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. A chart-pattern position opened under a large pattern stays open when a later large pattern is the same direction, and the tool returns update-levels for the new target. The stop and the size stay. An opposite large pattern with a greater entry-to-target distance sets one stop a quarter of an ATR beyond the current price and leaves the position open. A short stop is above that price. A long stop is below it. A large pattern governs while the last close is still more than approachFractionNear and no more than approachFractionFar of its height from the break line. Those desk lines default to one tenth and one fifth when omitted. A large pattern on the other side outside that band does not block. The order still opens from a shorter pattern on that side, and that shorter pattern sets the entry and the stop. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade, then the top idea, why it was not acted on, and any large patterns found, one per line, in rank order, with its target price and confidence. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. A triangle, wedge, or pennant retest keeps its order and moves the entry and stop onto the broken line at the next candle until that candle would pass the apex or price trades through the stop. A flag or channel retest does the same until price trades through the far side or the wait lasts longer than the pattern. While that hold is active, a different idea is ignored. When the hold ends, the resting order is cancelled and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -2791,6 +2872,7 @@ export default async function plugin(pi) {
       const lastClose = last && last.close
       let storedContext = null
       let patternRetarget = null
+      let pictureTighten = null
       if (book.position && analysisType === 'chart_patterns') {
         storedContext = await readPatternContext(keyGen.address, market)
         const exit = largePatternPositionExit(
@@ -2800,7 +2882,17 @@ export default async function plugin(pi) {
           primary.analysis && primary.analysis.largePatternPicture,
           book.entry,
         )
-        if (exit && exit.action === 'close') {
+        if (exit && exit.action === 'tighten-stop') {
+          pictureTighten = exit
+          if (decision.decision === 'close') {
+            decision = {
+              decision: 'nothing',
+              reason: exit.reason,
+              idea: decision.idea,
+              side: decision.side,
+            }
+          }
+        } else if (exit && exit.action === 'close') {
           decision = {
             decision: 'close',
             reason: exit.reason,
@@ -2824,6 +2916,7 @@ export default async function plugin(pi) {
       let payload = {}
       let restingPlan = null
       let levelChange = null
+      let pictureStopReason = ''
       let patternTargetReason = ''
       let orderUpdate = null
       const pendingClose = mode === 'live' ? await readPendingClose(keyGen.address, market) : null
@@ -2995,7 +3088,22 @@ export default async function plugin(pi) {
           }
         }
       }
-      if (mode === 'live' && book.position && earlyStop && decision.decision !== 'close') {
+      if (mode === 'live' && pictureTighten && book.position && decision.decision !== 'close') {
+        const mark = leverageRead.markPx > 0 ? leverageRead.markPx : 0
+        const proposed = pictureStopBeyondPrice(
+          book.position,
+          mark,
+          averageTrueRange(rows, atrPeriodFromSettings(settings)),
+        )
+        if (proposed) {
+          const resting = await restingTriggers(hl, chainId, keyGen.address, market, book.position === 'long', book.entry)
+          if (resting.known && stopTightens(book.position, proposed, resting.stop) && !pricesMatch(proposed, resting.stop)) {
+            levelChange = { stop: proposed, target: null }
+            pictureStopReason = pictureTighten.reason
+          }
+        }
+      }
+      if (mode === 'live' && book.position && earlyStop && decision.decision !== 'close' && !pictureStopReason) {
         const resting = await restingTriggers(hl, chainId, keyGen.address, market, book.position === 'long', book.entry)
         if (resting.known && !pricesMatch(earlyStop.stop, resting.stop)) {
           levelChange = { stop: earlyStop.stop, target: null }
@@ -3067,7 +3175,7 @@ export default async function plugin(pi) {
         const actions = [...restingPlan.cancel, restingPlan.replace]
         liveDecision = 'update-order'
         liveReason = restingPlan.reason
-        payload = { actions }
+        payload = { actions: packCoreWriterBatch(actions) }
         orderUpdate = {
           side: restingPlan.replace.side,
           entry: restingPlan.replace.limitPxHuman,
@@ -3079,7 +3187,7 @@ export default async function plugin(pi) {
         const actions = restingPlan.cancel
         liveDecision = 'cancel'
         liveReason = restingPlan.reason
-        payload = { actions, ...(actions.length === 1 ? actions[0] : {}) }
+        payload = signaturePayload(actions)
       } else if (restingPlan && restingPlan.hold) {
         liveDecision = 'resting'
         liveReason = restingPlan.reason
@@ -3087,7 +3195,9 @@ export default async function plugin(pi) {
       } else if (levelChange) {
         const action = levelUpdateAction(market, book.position, levelChange)
         liveDecision = 'update-levels'
-        liveReason = levelChange.target != null && levelChange.stop != null
+        liveReason = pictureStopReason && levelChange.stop != null && levelChange.target == null
+          ? pictureStopReason
+          : levelChange.target != null && levelChange.stop != null
           ? (patternTargetReason
             ? 'The open perpetual stays in this direction. The stop tightens and the target moves with the large pattern.'
             : 'The open perpetual stays in this direction. The stop tightens and the target moves out with a larger pattern.')
@@ -3098,10 +3208,7 @@ export default async function plugin(pi) {
       } else if (managed && managed.actions.length) {
         liveDecision = managed.actions.length === 1 ? managed.actions[0].action : 'manage'
         liveReason = managed.reason
-        payload = {
-          actions: managed.actions,
-          ...(managed.actions.length === 1 ? managed.actions[0] : {}),
-        }
+        payload = signaturePayload(managed.actions)
       } else if (decision.decision === 'open') {
         const collateral = mode === 'live' ? leverageRead.accountValue : book.paperUsdc
         const notional = tradableNotional(collateral, percent, leverageRead.leverage)
@@ -3132,7 +3239,7 @@ export default async function plugin(pi) {
         liveReason = retryClose
           ? 'The previous close did not fill. The position is still open.'
           : decision.reason
-        payload = { actions, ...(actions.length === 1 ? actions[0] : {}) }
+        payload = signaturePayload(actions)
       }
       let venueCloses = []
       let fillMark = null
@@ -3911,6 +4018,19 @@ export async function backtest(input) {
           pushAdjusted('idea-levels', i, { mark: price, targetPrice: nextTarget })
         }
         openedContext = pictureExit.context
+        if (decision.decision === 'close') {
+          decision = { decision: 'nothing', reason: pictureExit.reason, idea: decision.idea, side: position }
+        }
+      } else if (pictureExit && pictureExit.action === 'tighten-stop' && position && qty > 0) {
+        const proposed = pictureStopBeyondPrice(
+          position,
+          price,
+          averageTrueRange(rows.slice(0, i + 1), atrPeriodFromSettings(input.settings)),
+        )
+        if (proposed && levels && stopTightens(position, proposed, levels.invalidation)) {
+          levels.invalidation = proposed
+          pushAdjusted('idea-levels', i, { mark: price, stopPrice: proposed })
+        }
         if (decision.decision === 'close') {
           decision = { decision: 'nothing', reason: pictureExit.reason, idea: decision.idea, side: position }
         }
