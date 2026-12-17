@@ -1054,6 +1054,50 @@ function limitProximitySettings(settings) {
   return { mode, pct }
 }
 
+// A wick through the entry line means the bounce is already leaking. The stop
+// then sits on that line. A print that only touches the line does not count,
+// and the latest bar is not a previous bar.
+export function bounceWickStop(analysis, idea, bars) {
+  const { id, phase, pattern } = patternRecord(analysis, idea)
+  if (!id || phase !== 'inside_pattern' || !pattern || !BOUNCE_PATTERNS.has(id)) return null
+  const side = idea && idea.side
+  if (side !== 'long' && side !== 'short') return null
+  const pair = boundaryPair(pattern.lines, side)
+  if (!pair) return null
+  const line = pair.other
+  const rows = (bars || []).filter((bar) => barTimeSec(bar) > 0 && bar.high != null && bar.low != null)
+  if (rows.length < 2) return null
+  const start = Math.min(line.pointA.timeSec, line.pointB.timeSec)
+  let wicked = false
+  for (const bar of rows.slice(0, -1)) {
+    const time = barTimeSec(bar)
+    if (!(time >= start)) continue
+    const level = segmentPriceAt(line, time)
+    if (!(level > 0)) continue
+    if (side === 'long' && bar.low < level) wicked = true
+    if (side === 'short' && bar.high > level) wicked = true
+    if (wicked) break
+  }
+  if (!wicked) return null
+  const stop = segmentPriceAt(line, barTimeSec(rows[rows.length - 1]))
+  return stop > 0 ? stop : null
+}
+
+function applyBounceWickStop(idea, stop, close) {
+  if (!idea || !(stop > 0)) return false
+  const side = idea.side
+  if (side !== 'long' && side !== 'short') return false
+  let entry = ideaEntryPrice(idea)
+  const inside = (price) => (side === 'long' ? price > stop : price < stop)
+  if (!(entry > 0) || !inside(entry)) {
+    if (!(close > 0) || !inside(close)) return false
+    idea.entry = { ...(idea.entry || {}), price: close }
+    entry = close
+  }
+  idea.invalidation = { ...(idea.invalidation || {}), price: stop, label: 'trendline' }
+  return true
+}
+
 export function buildBounceWatch(analysis, idea, settings, latestBar) {
   const { id, phase, pattern } = patternRecord(analysis, idea)
   if (!id || phase !== 'inside_pattern' || !pattern || !BOUNCE_PATTERNS.has(id)) return null
@@ -2920,6 +2964,16 @@ export default async function plugin(pi) {
           }
         }
       }
+      let bounceLineStop = null
+      if (analysisType === 'chart_patterns' && decision.idea) {
+        const lineStop = bounceWickStop(primary.analysis, decision.idea, rows)
+        if (lineStop) {
+          bounceLineStop = lineStop
+          if (!book.position && applyBounceWickStop(decision.idea, lineStop, lastClose) && decision.decision === 'open') {
+            entry = ideaEntryPrice(decision.idea)
+          }
+        }
+      }
       let liveDecision = decision.decision
       let liveReason = decision.reason
       let payload = {}
@@ -3110,6 +3164,24 @@ export default async function plugin(pi) {
           }
         }
       }
+      if (
+        mode === 'live'
+        && bounceLineStop
+        && book.position
+        && decision.side === book.position
+        && decision.decision !== 'close'
+        && !pictureStopReason
+      ) {
+        const mark = leverageRead.markPx > 0 ? leverageRead.markPx : lastClose
+        const beyondMark = book.position === 'long' ? bounceLineStop < mark : bounceLineStop > mark
+        if (beyondMark) {
+          const resting = await restingTriggers(hl, chainId, keyGen.address, market, book.position === 'long', book.entry)
+          if (resting.known && stopTightens(book.position, bounceLineStop, resting.stop) && !pricesMatch(bounceLineStop, resting.stop)) {
+            levelChange = { stop: bounceLineStop, target: null }
+            pictureStopReason = 'A wick through the trendline. The stop sits on that line.'
+          }
+        }
+      }
       if (mode === 'live' && book.position && earlyStop && decision.decision !== 'close' && !pictureStopReason) {
         const resting = await restingTriggers(hl, chainId, keyGen.address, market, book.position === 'long', book.entry)
         if (resting.known && !pricesMatch(earlyStop.stop, resting.stop)) {
@@ -3117,6 +3189,7 @@ export default async function plugin(pi) {
         }
       } else if (
         mode === 'live'
+        && !pictureStopReason
         && decision.decision === 'nothing'
         && book.position
         && decision.side === book.position
@@ -3889,6 +3962,16 @@ export async function backtest(input) {
     const bar = rows[i]
     const price = bar && bar.close
     const flatAtStart = !position
+    if (input.analysisType === 'chart_patterns' && primary && primary.idea && !primary.error) {
+      const lineStop = bounceWickStop(primary.analysis, primary.idea, slice)
+      if (lineStop && !position) applyBounceWickStop(primary.idea, lineStop, price)
+      if (lineStop && position && qty > 0 && primary.idea.side === position && levels) {
+        const beyondPrice = position === 'long' ? lineStop < price : lineStop > price
+        if (beyondPrice && stopTightens(position, lineStop, levels.invalidation)) {
+          levels.invalidation = lineStop
+        }
+      }
+    }
     walked += 1
     let adoptedLevels = false
     if (position && qty > 0 && i > openedAt && primary && isClearSide(primary.idea) && primary.idea.side === position) {
