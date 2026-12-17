@@ -188,9 +188,16 @@ function spansOverlap(left, right) {
   return left.fromTimeSec <= right.toTimeSec && right.fromTimeSec <= left.toTimeSec
 }
 
-export function governingContextFromIdea(idea) {
+export function governingContextFromIdea(idea, picture) {
   const setup = idea && idea.analysisSetup && idea.analysisSetup.setup
   if (!setup || !setup.pairedPatternName || setup.rewardDistance == null) return null
+  const patterns = picture && Array.isArray(picture.patterns) ? picture.patterns : []
+  const listed = patterns.some((pattern) => (
+    pattern
+    && pattern.name === setup.pairedPatternName
+    && pattern.side === setup.side
+  ))
+  if (!listed) return null
   return {
     patternName: setup.pairedPatternName,
     side: setup.side,
@@ -206,8 +213,8 @@ export function ideaIsLargeContext(idea) {
   return !!(setup && setup.contextOnly && !setup.pairedPatternNumber)
 }
 
-const LARGE_PATTERN_GONE = 'The large pattern is no longer there.'
 const LARGE_PATTERN_REPLACED = 'A larger target distance replaced the large pattern.'
+const LARGE_PATTERN_STOP = 'The large pattern is no longer there. The stop moves just beyond the price.'
 
 // A quarter of one ATR beyond the live price. A short stop sits above that price.
 // A long stop sits below it. The exchange rejects a stop the mark has already passed.
@@ -299,11 +306,11 @@ function retargetOnPicture(pattern, reason) {
 // A same-direction large pattern moves the resting target and leaves the
 // position open. The stop and the size stay. A nearer target leaves the
 // resting target while the original pattern is still in the picture. When
-// that pattern is gone, the same-direction pattern that remains sets the
-// target. An opposite large pattern with a greater target distance sets a
-// stop a small ATR gap beyond the current price and leaves the position open.
-// Price at the target closes, as does a picture with no same-direction
-// large pattern left.
+// that pattern is gone, a same-direction large pattern that remains sets the
+// target. With no large pattern left, one stop sits a small ATR gap beyond
+// the current price and the position stays open. An opposite large pattern
+// with a greater target distance does the same while the original pattern is
+// still there. Price at the target closes.
 export function largePatternPositionExit(positionSide, lastClose, stored, picture, positionEntry) {
   if (!stored || !picture || !Array.isArray(picture.patterns)) return null
   if (positionSide !== 'long' && positionSide !== 'short') return null
@@ -312,10 +319,21 @@ export function largePatternPositionExit(positionSide, lastClose, stored, pictur
   ))
   const original = rankLargePatterns(patterns.filter((pattern) => sameStoredPattern(pattern, stored)))[0] || null
   const others = patterns.filter((pattern) => !sameStoredPattern(pattern, stored))
+  if (!original) {
+    const next = rankLargePatterns(patterns.filter((pattern) => (
+      pattern.side === positionSide && targetBeyondEntry(positionSide, positionEntry, pattern.targetPrice)
+    )))[0]
+    if (!next) return { action: 'tighten-stop', reason: LARGE_PATTERN_STOP }
+    if (priceReachedTarget(positionSide, lastClose, next.targetPrice)) return closeOnPicture(LARGE_PATTERN_TARGET)
+    const reason = targetIsFurther(positionSide, next.targetPrice, stored.target)
+      ? LARGE_PATTERN_TARGET_OUT
+      : LARGE_PATTERN_TARGET_FOLLOW
+    return retargetOnPicture(next, reason)
+  }
   const top = rankLargePatterns(others.filter((pattern) => patternReward(pattern) > patternReward(stored)))[0] || null
   if (top && top.side !== positionSide) return { action: 'tighten-stop', reason: LARGE_PATTERN_REPLACED }
   if (top && top.side === positionSide && targetBeyondEntry(positionSide, positionEntry, top.targetPrice)) {
-    const keepResting = original && !targetIsFurther(positionSide, top.targetPrice, stored.target)
+    const keepResting = !targetIsFurther(positionSide, top.targetPrice, stored.target)
     if (!keepResting) {
       if (priceReachedTarget(positionSide, lastClose, top.targetPrice)) return closeOnPicture(LARGE_PATTERN_TARGET)
       const reason = targetIsFurther(positionSide, top.targetPrice, stored.target)
@@ -323,17 +341,6 @@ export function largePatternPositionExit(positionSide, lastClose, stored, pictur
         : LARGE_PATTERN_TARGET_FOLLOW
       return retargetOnPicture(top, reason)
     }
-  }
-  if (!original) {
-    const next = rankLargePatterns(patterns.filter((pattern) => (
-      pattern.side === positionSide && targetBeyondEntry(positionSide, positionEntry, pattern.targetPrice)
-    )))[0]
-    if (!next) return closeOnPicture(LARGE_PATTERN_GONE)
-    if (priceReachedTarget(positionSide, lastClose, next.targetPrice)) return closeOnPicture(LARGE_PATTERN_TARGET)
-    const reason = targetIsFurther(positionSide, next.targetPrice, stored.target)
-      ? LARGE_PATTERN_TARGET_OUT
-      : LARGE_PATTERN_TARGET_FOLLOW
-    return retargetOnPicture(next, reason)
   }
   if (
     targetBeyondEntry(positionSide, positionEntry, original.targetPrice)
@@ -1381,7 +1388,9 @@ export function packCoreWriterBatch(actions) {
 
 function signaturePayload(actions) {
   const packed = packCoreWriterBatch(actions)
-  return { actions: packed, ...(packed.length === 1 ? packed[0] : {}) }
+  const first = packed[0]
+  if (!first) return { actions: [] }
+  return { actions: [first], ...first }
 }
 
 // Cancels every resting stop and target that would close this position, then
@@ -3009,7 +3018,6 @@ export default async function plugin(pi) {
       let retestHold = mode === 'live' && analysisType === 'chart_patterns'
         ? await readRetestHold(stateFile, keyGen.address, market)
         : null
-      let heldPatternName = ''
       if (retestHold && book.position) {
         await writeRetestHold(stateFile, keyGen.address, market, null)
         retestHold = null
@@ -3034,7 +3042,6 @@ export default async function plugin(pi) {
           decision = { decision: 'nothing', reason: restingPlan.reason, idea: decision.idea, side: null }
         } else if (openOrders.known && retestHold) {
           const projected = projectRetestHold(retestHold, last, intervalSecFromRows(rows), averageTrueRange(rows, atrPeriodFromSettings(settings)), rows)
-          heldPatternName = retestHold.patternName || retestHold.patternId || ''
           if (projected.action === 'end') {
             restingPlan = {
               hold: null,
@@ -3172,17 +3179,9 @@ export default async function plugin(pi) {
         })
         : null
       if (restingPlan && restingPlan.replace) {
-        const actions = [...restingPlan.cancel, restingPlan.replace]
-        liveDecision = 'update-order'
-        liveReason = restingPlan.reason
-        payload = { actions: packCoreWriterBatch(actions) }
-        orderUpdate = {
-          side: restingPlan.replace.side,
-          entry: restingPlan.replace.limitPxHuman,
-          stop: restingPlan.replace.stopLossTriggerPxHuman,
-          target: restingPlan.replace.takeProfitTriggerPxHuman,
-          idea: heldPatternName || tradeIdeaLabel(decision.idea),
-        }
+        liveDecision = 'cancel'
+        liveReason = 'The resting order is cancelled. The new order is placed on the next run, after this cancel is on the chain.'
+        payload = signaturePayload(restingPlan.cancel)
       } else if (restingPlan && restingPlan.cancel.length) {
         const actions = restingPlan.cancel
         liveDecision = 'cancel'
@@ -3206,9 +3205,10 @@ export default async function plugin(pi) {
             : 'The open perpetual stays in this direction. The stop tightens.'
         payload = { actions: [action], ...action }
       } else if (managed && managed.actions.length) {
-        liveDecision = managed.actions.length === 1 ? managed.actions[0].action : 'manage'
+        const first = managed.actions[0]
+        liveDecision = first.action
         liveReason = managed.reason
-        payload = signaturePayload(managed.actions)
+        payload = signaturePayload([first])
       } else if (decision.decision === 'open') {
         const collateral = mode === 'live' ? leverageRead.accountValue : book.paperUsdc
         const notional = tradableNotional(collateral, percent, leverageRead.leverage)
@@ -3289,7 +3289,11 @@ export default async function plugin(pi) {
         if (liveDecision === 'open') {
           const bars = ideaBarCount(decision.idea)
           if (bars) await writePatternBarCount(keyGen.address, market, bars)
-          await writePatternContext(keyGen.address, market, governingContextFromIdea(decision.idea))
+          await writePatternContext(
+            keyGen.address,
+            market,
+            governingContextFromIdea(decision.idea, primary.analysis && primary.analysis.largePatternPicture),
+          )
         } else if (liveDecision === 'close') {
           await writePatternBarCount(keyGen.address, market, 0)
           await writePatternContext(keyGen.address, market, null)
@@ -3624,6 +3628,7 @@ function managementActions(planned, coin, side, szDecimals) {
     }))
     reasons.push('Previous close reached add-to-position.')
   }
+  if (actions.length > 1) return { actions: [actions[0]], reason: reasons[0] }
   return { actions, reason: reasons.join(' ') }
 }
 
@@ -4055,7 +4060,10 @@ export async function backtest(input) {
             : null
           openedAt = i
           openedBars = ideaBarCount(decision.idea) || 0
-          openedContext = governingContextFromIdea(decision.idea)
+          openedContext = governingContextFromIdea(
+            decision.idea,
+            primary.analysis && primary.analysis.largePatternPicture,
+          )
           openFill = {
             entryTimeMs: bar.timestampMs ?? null,
             candlestickPattern: decision.candlestickPattern || null,

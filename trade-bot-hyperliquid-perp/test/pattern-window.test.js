@@ -65,7 +65,10 @@ test('a large pattern alone does not open, and the position exits on the picture
     },
   }
   assert.equal(ideaIsLargeContext(order), false)
-  const stored = governingContextFromIdea(order)
+  const stored = governingContextFromIdea(order, {
+    patterns: [{ name: 'Head and Shoulders', side: 'short' }],
+  })
+  assert.equal(governingContextFromIdea(order, { patterns: [] }), null)
   const picture = {
     patterns: [{
       name: 'Head and Shoulders',
@@ -76,10 +79,9 @@ test('a large pattern alone does not open, and the position exits on the picture
     }],
   }
   assert.equal(largePatternPositionExit('short', 90, stored, picture), null)
-  assert.equal(
-    largePatternPositionExit('short', 90, stored, { patterns: [] }).reason,
-    'The large pattern is no longer there.',
-  )
+  const tightened = largePatternPositionExit('short', 90, stored, { patterns: [] })
+  assert.equal(tightened.action, 'tighten-stop')
+  assert.equal(tightened.reason, 'The large pattern is no longer there. The stop moves just beyond the price.')
   assert.equal(
     largePatternPositionExit('short', 90, stored, {
       patterns: [
