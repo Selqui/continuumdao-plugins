@@ -8,8 +8,10 @@ import {
   bookAfterRun,
   deskWideStop,
   farEdgeFromLevels,
+  lastCandleCloseMs,
   rankWalletsByDayVolume,
   refreshOrderbook,
+  sinceLastCandleRequested,
 } from '../extension/book.js'
 import { reportDeskIdle } from '../extension/index.js'
 
@@ -74,6 +76,7 @@ test('no take-profit orders still writes a fresh book', async () => {
   const result = await refreshOrderbook({
     invalidationOffsetMode: 'atr',
     invalidationOffsetPct: 50,
+    recentOrderFactor: 2,
     bookFile,
     now: () => 1_700_000_000_000,
     deadlineMs: 1_700_000_000_000 + 10_000,
@@ -144,6 +147,7 @@ test('more than 100 positioned accounts still writes the largest take-profits', 
   const result = await refreshOrderbook({
     invalidationOffsetMode: 'atr',
     invalidationOffsetPct: 30,
+    recentOrderFactor: 10,
     bookFile,
     now: () => 1_700_000_000_000,
     deadlineMs: 1_700_000_000_000 + 10_000,
@@ -163,10 +167,19 @@ test('more than 100 positioned accounts still writes the largest take-profits', 
           }
         })
       }
+      if (body.type === 'candleSnapshot') {
+        const closeMs = lastCandleCloseMs(1_700_000_000_000, 1_800_000)
+        const bars = []
+        for (let i = 16; i >= 1; i -= 1) {
+          bars.push({ t: closeMs - i * 1_800_000, o: '100', h: '110', l: '100', c: '100', v: '1' })
+        }
+        return bars
+      }
       orderCalls.push(body.user)
       const id = parseInt(body.user.slice(2), 16)
+      const closeMs = lastCandleCloseMs(1_700_000_000_000, 1_800_000)
       if (id !== 602) return []
-      return [{ coin: 'BTC', isPositionTpsl: true, orderType: 'Take Profit Market', triggerPx: '120', sz: '1' }]
+      return [{ coin: 'BTC', isPositionTpsl: true, orderType: 'Take Profit Market', triggerPx: '120', sz: '1', timestamp: closeMs }]
     },
   })
   assert.equal(result.ok, true)
@@ -180,6 +193,87 @@ test('more than 100 positioned accounts still writes the largest take-profits', 
   assert.equal(saved.markets.BTC.longTargets.farEdge, 120)
 })
 
+test('a take profit is kept only after the candle close and within the recent-order factor', () => {
+  const since = 1_700_000_000_000
+  const account = (timestamp, px) => ({
+    positions: [{ coin: 'BTC', side: 'long', entry: 100 }],
+    orders: [{
+      coin: 'BTC',
+      isPositionTpsl: true,
+      orderType: 'Take Profit Market',
+      triggerPx: String(px),
+      sz: '1',
+      timestamp,
+    }],
+  })
+  const gate = {
+    sinceLastCandle: true,
+    sinceMs: since,
+    recentOrderFactor: 2,
+    atrPct: 50,
+    atrByCoin: { BTC: 10 },
+    closeByCoin: { BTC: 100 },
+  }
+  assert.equal(assembleMarkets([account(since, 109)], gate).BTC.longTargets.farEdge, 109)
+  assert.equal(assembleMarkets([account(since - 1, 109)], gate).BTC, undefined)
+  assert.equal(assembleMarkets([account(since, 120)], gate).BTC, undefined)
+})
+
+test('since-last-candle is off unless the argument is set', () => {
+  assert.equal(sinceLastCandleRequested(undefined), false)
+  assert.equal(sinceLastCandleRequested(false), false)
+  assert.equal(sinceLastCandleRequested('since-last-candle'), true)
+  assert.equal(sinceLastCandleRequested('on'), true)
+  assert.equal(sinceLastCandleRequested(true), true)
+})
+
+test('since-last-candle drops an older order and keeps a later one', () => {
+  const since = 1_700_000_000_000
+  const account = (timestamp, px) => ({
+    positions: [{ coin: 'BTC', side: 'long', entry: 100 }],
+    orders: [{
+      coin: 'BTC',
+      isPositionTpsl: true,
+      orderType: 'Take Profit Market',
+      triggerPx: String(px),
+      sz: '1',
+      timestamp,
+    }],
+  })
+  const markets = assembleMarkets([
+    account(since - 1, 109),
+    account(since, 500),
+  ], { sinceLastCandle: true, sinceMs: since })
+  assert.equal(markets.BTC.longTargets.farEdge, 500)
+  assert.equal(markets.BTC.longTargets.levels.length, 1)
+})
+
+test('an omitted recent-order-factor keeps every take-profit', () => {
+  const since = 1_700_000_000_000
+  const account = (timestamp, px) => ({
+    positions: [{ coin: 'BTC', side: 'long', entry: 100 }],
+    orders: [{
+      coin: 'BTC',
+      isPositionTpsl: true,
+      orderType: 'Take Profit Market',
+      triggerPx: String(px),
+      sz: '1',
+      timestamp,
+    }],
+  })
+  const markets = assembleMarkets([
+    account(since - 1, 109),
+    account(since, 500),
+  ], {
+    sinceMs: since,
+    atrPct: 30,
+    atrByCoin: { BTC: 10 },
+    closeByCoin: { BTC: 100 },
+  })
+  assert.equal(markets.BTC.longTargets.notionalUsd, 609)
+  assert.equal(markets.BTC.longTargets.levels.length, 2)
+})
+
 test('a take profit on a short sub-account lands in shortTargets', () => {
   const markets = assembleMarkets([{
     positions: [{ coin: 'BTC', side: 'short', entry: 100 }],
@@ -189,8 +283,15 @@ test('a take profit on a short sub-account lands in shortTargets', () => {
       orderType: 'Take Profit Market',
       triggerPx: '90',
       sz: '2',
+      timestamp: 1,
     }],
-  }])
+  }], {
+    sinceMs: 0,
+    recentOrderFactor: 2,
+    atrPct: 50,
+    atrByCoin: { BTC: 10 },
+    closeByCoin: { BTC: 100 },
+  })
   assert.equal(markets.BTC.shortTargets.farEdge, 90)
   assert.equal(markets.BTC.shortTargets.notionalUsd, 180)
   assert.equal(markets.BTC.longTargets.farEdge, null)

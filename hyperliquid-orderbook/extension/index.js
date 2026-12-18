@@ -70,10 +70,13 @@ export async function reportDeskIdle(pi, note) {
 export default async function plugin(pi) {
   pi.registerTool({
     name: 'refresh_orderbook',
-    description: 'Refresh the Hyperliquid counterparty book for the top 100 wallets by day volume. The wide stop is the trade desk invalidationOffsetPct when invalidationOffsetMode is atr. At 5 percent of one ATR or less, or when the desk stop is not ATR, the tool does not refresh and posts that note to the preferred KeyGen and to Telegram. Otherwise it stores that percent on the book. The tool reads each master and its sub-accounts. Take-profit orders are read for accounts that hold a perp. When more than 100 of those accounts hold a perp, it reads the 100 with the largest position notional and still writes the book. No take-profit orders is still a success. Fewer than 50 answers does not replace the previous book. Does not sign.',
+    description: 'Refresh the Hyperliquid counterparty book for the top 100 wallets by day volume. The wide stop is the trade desk invalidationOffsetPct when invalidationOffsetMode is atr. At 5 percent of one ATR or less, or when the desk stop is not ATR, the tool does not refresh and posts that note to the preferred KeyGen and to Telegram. Otherwise it stores that percent on the book. The tool reads each master and its sub-accounts. Take-profit orders are read for accounts that hold a perp. When more than 100 of those accounts hold a perp, it reads the 100 with the largest position notional and still writes the book. Omit sinceLastCandle and there is no time limit. Set sinceLastCandle and only take-profits placed since the last 30-minute candle closed are kept. Omit recentOrderFactor and there is no distance limit. Set it and a target must be within that many times the trade desk ATR stop of the last closed candle. No qualifying take-profit is still a success. Fewer than 50 answers does not replace the previous book. Does not sign.',
     parameters: {
       invalidationOffsetMode: { type: 'string', description: 'Trade desk universal.invalidationOffsetMode. Pass price or atr from trade-desk.yaml. Do not invent it.' },
       invalidationOffsetPct: { type: 'number', description: 'Trade desk universal.invalidationOffsetPct. Pass the number from trade-desk.yaml. Do not invent it. ATR mode above 5 refreshes the book. 5 or less does not.' },
+      sinceLastCandle: { type: 'boolean', description: 'since-last-candle. Optional. Omit it and orders of any age are kept. Pass true, on, or since-last-candle to keep only take-profits placed since the last closed candle.' },
+      recentOrderFactor: { type: 'number', description: 'recent-order-factor. Optional. Omit it and there is no distance limit. When set, a take-profit is kept only when its distance from the last closed candle is at most this many times the trade desk ATR stop. Do not invent it.' },
+      interval: { type: 'string', description: 'Optional candle interval. Defaults to 30m, the chart the pattern cron uses. Pass it only when that chart uses another interval.' },
     },
     async execute(args) {
       const desk = deskWideStop(args || {})
@@ -85,6 +88,9 @@ export default async function plugin(pi) {
       return refreshOrderbook({
         invalidationOffsetMode: 'atr',
         invalidationOffsetPct: desk.startAtrPct,
+        sinceLastCandle: args.sinceLastCandle != null ? args.sinceLastCandle : args['since-last-candle'],
+        recentOrderFactor: args.recentOrderFactor != null ? args.recentOrderFactor : args['recent-order-factor'],
+        interval: args.interval,
         bookFile: bookFilePath(),
         postInfo,
         getLeaderboard,

@@ -8,11 +8,28 @@ export const MAX_ORDER_READS = 100
 export const WEIGHT_PER_MINUTE = 1200
 export const STOP_FLOOR_ATR_PCT = 5
 export const FAR_EDGE_COVERAGE = 0.8
+export const DEFAULT_CANDLE_INTERVAL = '30m'
+export const ATR_PERIOD = 14
+
+export const CANDLE_INTERVAL_MS = {
+  '1m': 60_000,
+  '3m': 180_000,
+  '5m': 300_000,
+  '15m': 900_000,
+  '30m': 1_800_000,
+  '1h': 3_600_000,
+  '2h': 7_200_000,
+  '4h': 14_400_000,
+  '8h': 28_800_000,
+  '12h': 43_200_000,
+  '1d': 86_400_000,
+}
 
 const WEIGHT = {
   clearinghouse: 2,
   subAccounts: 20,
   orders: 20,
+  candles: 20,
 }
 
 function formatPct(value) {
@@ -122,6 +139,88 @@ function isTakeProfit(order) {
   return !!(order && order.isPositionTpsl && type.includes('take profit'))
 }
 
+export function candleIntervalMs(interval) {
+  return CANDLE_INTERVAL_MS[String(interval || DEFAULT_CANDLE_INTERVAL).trim()] || null
+}
+
+export function lastCandleCloseMs(nowMs, intervalMs) {
+  const now = Number(nowMs)
+  const step = Number(intervalMs)
+  if (!(now > 0) || !(step > 0)) return null
+  return Math.floor(now / step) * step
+}
+
+export function parseRecentOrderFactor(fields) {
+  if (!fields || typeof fields !== 'object') return null
+  const raw = fields.recentOrderFactor != null ? fields.recentOrderFactor : fields['recent-order-factor']
+  const n = Number(raw)
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+export function sinceLastCandleRequested(value) {
+  if (value === true || value === 'true' || value === 1 || value === '1') return true
+  if (typeof value !== 'string') return false
+  const word = value.trim().toLowerCase()
+  return word === 'on' || word === 'since-last-candle'
+}
+
+export function sinceLastCandleFrom(fields) {
+  if (!fields || typeof fields !== 'object') return false
+  if (fields.sinceLastCandle != null) return sinceLastCandleRequested(fields.sinceLastCandle)
+  if (fields['since-last-candle'] != null) return sinceLastCandleRequested(fields['since-last-candle'])
+  return false
+}
+
+export function orderPlacedMs(order) {
+  const raw = Number(order && order.timestamp)
+  if (!(raw > 0)) return null
+  return raw < 1e12 ? raw * 1000 : raw
+}
+
+export function targetWithinStopFactor(px, reference, atr, atrPct, factor) {
+  if (!(px > 0) || !(reference > 0) || !(atr > 0) || !(atrPct > 0) || !(factor > 0)) return false
+  const limit = factor * atr * (atrPct / 100)
+  return Math.abs(px - reference) <= limit + 1e-8
+}
+
+export function averageTrueRange(bars, period = ATR_PERIOD) {
+  const rows = bars || []
+  if (rows.length < period + 1) return null
+  const ranges = []
+  for (let i = 1; i < rows.length; i += 1) {
+    const prev = rows[i - 1] && rows[i - 1].close
+    const bar = rows[i]
+    if (!(prev > 0) || !bar || !(bar.high > 0) || !(bar.low > 0)) continue
+    ranges.push(Math.max(bar.high - bar.low, Math.abs(bar.high - prev), Math.abs(bar.low - prev)))
+  }
+  const window = ranges.slice(-period)
+  if (window.length < period) return null
+  return window.reduce((sum, value) => sum + value, 0) / window.length
+}
+
+function candleBar(row) {
+  const t = Number(row && (row.t != null ? row.t : row.timestampMs))
+  const high = Number(row && (row.h != null ? row.h : row.high))
+  const low = Number(row && (row.l != null ? row.l : row.low))
+  const close = Number(row && (row.c != null ? row.c : row.close))
+  if (!(t > 0) || !(high > 0) || !(low > 0) || !(close > 0)) return null
+  return { t: t < 1e12 ? t * 1000 : t, high, low, close }
+}
+
+export function atrAtClose(rows, closeMs, intervalMs, period = ATR_PERIOD) {
+  const closeAt = Number(closeMs)
+  const step = Number(intervalMs)
+  if (!(closeAt > 0) || !(step > 0)) return null
+  const bars = (rows || [])
+    .map(candleBar)
+    .filter((bar) => bar && bar.t + step <= closeAt + 1)
+    .sort((a, b) => a.t - b.t)
+  const atr = averageTrueRange(bars, period)
+  const last = bars[bars.length - 1]
+  if (!(atr > 0) || !last || !(last.close > 0)) return null
+  return { atr, close: last.close }
+}
+
 export function takeProfitLevels(orders, positions) {
   const levels = []
   for (const order of orders || []) {
@@ -134,9 +233,23 @@ export function takeProfitLevels(orders, positions) {
     if (!position) continue
     if (position.entry > 0 && position.side === 'long' && !(px > position.entry)) continue
     if (position.entry > 0 && position.side === 'short' && !(px < position.entry)) continue
-    levels.push({ coin, side: position.side, px, notionalUsd: sz * px })
+    levels.push({ coin, side: position.side, px, notionalUsd: sz * px, placedMs: orderPlacedMs(order) })
   }
   return levels
+}
+
+function levelWithinBook(level, gate) {
+  if (gate && gate.sinceLastCandle) {
+    const placed = Number(level && level.placedMs)
+    const sinceMs = Number(gate && gate.sinceMs)
+    if (!(placed >= sinceMs)) return false
+  }
+  const factor = Number(gate && gate.recentOrderFactor)
+  if (!(factor > 0)) return true
+  const coin = level && level.coin
+  const atr = Number(gate && gate.atrByCoin && gate.atrByCoin[coin])
+  const close = Number(gate && gate.closeByCoin && gate.closeByCoin[coin])
+  return targetWithinStopFactor(level.px, close, atr, gate && gate.atrPct, gate && gate.recentOrderFactor)
 }
 
 export function farEdgeFromLevels(side, levels, coverage = FAR_EDGE_COVERAGE) {
@@ -161,10 +274,10 @@ export function farEdgeFromLevels(side, levels, coverage = FAR_EDGE_COVERAGE) {
   return { notionalUsd: total, farEdge, levels: merged }
 }
 
-export function assembleMarkets(accounts) {
+export function assembleMarkets(accounts, gate) {
   const byCoin = new Map()
   for (const account of accounts || []) {
-    const levels = takeProfitLevels(account.orders, account.positions)
+    const levels = takeProfitLevels(account.orders, account.positions).filter((level) => levelWithinBook(level, gate))
     for (const level of levels) {
       const book = byCoin.get(level.coin) || { long: [], short: [] }
       book[level.side].push(level)
@@ -188,6 +301,10 @@ export function bookAfterRun(previous, run) {
     book: {
       fetchedAtMs: run.fetchedAtMs,
       startAtrPct: run.startAtrPct,
+      recentOrderFactor: run.recentOrderFactor,
+      sinceLastCandle: run.sinceLastCandle,
+      candleCloseMs: run.candleCloseMs,
+      interval: run.interval,
       answered: run.answered,
       markets: run.markets || {},
     },
@@ -223,9 +340,27 @@ async function readJson(file) {
   }
 }
 
+function coinsForAtr(accounts, sinceLastCandle, sinceMs) {
+  const coins = new Set()
+  for (const account of accounts || []) {
+    for (const level of takeProfitLevels(account.orders, account.positions)) {
+      if (sinceLastCandle && !(level.placedMs >= sinceMs)) continue
+      coins.add(level.coin)
+    }
+  }
+  return [...coins].sort()
+}
+
 export async function refreshOrderbook(deps) {
   const parsed = deskWideStop(deps)
   if (parsed.skipped) return { ok: true, wrote: false, skipped: true, note: parsed.note }
+  const factor = parseRecentOrderFactor(deps)
+  const sinceLastCandle = sinceLastCandleFrom(deps)
+  const interval = deps.interval || DEFAULT_CANDLE_INTERVAL
+  const intervalMs = candleIntervalMs(interval)
+  if ((factor != null || sinceLastCandle) && intervalMs == null) {
+    return { ok: false, wrote: false, error: `Candle interval ${interval} is not supported.` }
+  }
   const previous = await readJson(deps.bookFile)
   let rows
   try {
@@ -271,10 +406,50 @@ export async function refreshOrderbook(deps) {
     }
     positioned.push({ positions: item.positions, orders: Array.isArray(orders) ? orders : [] })
   }
-  const markets = assembleMarkets(positioned)
+  const nowMs = deps.now ? deps.now() : Date.now()
+  const sinceMs = factor != null || sinceLastCandle ? lastCandleCloseMs(nowMs, intervalMs) : null
+  const atrByCoin = {}
+  const closeByCoin = {}
+  for (const coin of (factor != null ? coinsForAtr(positioned, sinceLastCandle, sinceMs) : [])) {
+    if (deadline != null && (deps.now ? deps.now() : Date.now()) > deadline) {
+      return { ok: false, wrote: false, answered, error: 'The ATR reads did not finish in time.' }
+    }
+    let candles
+    try {
+      await take(WEIGHT.candles)
+      const end = deps.now ? deps.now() : Date.now()
+      candles = await deps.postInfo({
+        type: 'candleSnapshot',
+        req: {
+          coin,
+          interval,
+          startTime: sinceMs - (ATR_PERIOD + 2) * intervalMs,
+          endTime: end,
+        },
+      })
+    } catch {
+      return { ok: false, wrote: false, answered, error: `The ATR read for ${coin} failed.` }
+    }
+    const measured = atrAtClose(Array.isArray(candles) ? candles : [], sinceMs, intervalMs)
+    if (!measured) continue
+    atrByCoin[coin] = measured.atr
+    closeByCoin[coin] = measured.close
+  }
+  const markets = assembleMarkets(positioned, {
+    sinceLastCandle,
+    sinceMs,
+    recentOrderFactor: factor,
+    atrPct: parsed.startAtrPct,
+    atrByCoin,
+    closeByCoin,
+  })
   const run = bookAfterRun(previous, {
     answered,
     startAtrPct: parsed.startAtrPct,
+    recentOrderFactor: factor,
+    sinceLastCandle,
+    candleCloseMs: sinceMs,
+    interval,
     fetchedAtMs: deps.now ? deps.now() : Date.now(),
     markets,
   })
