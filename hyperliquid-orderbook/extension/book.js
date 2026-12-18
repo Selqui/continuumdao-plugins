@@ -64,6 +64,15 @@ export function rankWalletsByDayVolume(rows, limit = TOP_WALLETS) {
     .slice(0, limit)
 }
 
+function positionNotional(position) {
+  const value = Number(position && position.positionValue)
+  if (Number.isFinite(value) && value > 0) return value
+  const szi = Math.abs(Number(position && position.szi))
+  const entry = Number(position && position.entryPx)
+  if (szi > 0 && entry > 0) return szi * entry
+  return 0
+}
+
 export function openPositions(state) {
   const rows = state && Array.isArray(state.assetPositions) ? state.assetPositions : []
   const out = []
@@ -76,22 +85,36 @@ export function openPositions(state) {
       coin: String(position.coin).trim().toUpperCase(),
       side: szi > 0 ? 'long' : 'short',
       entry: Number(position.entryPx) || 0,
+      notionalUsd: positionNotional(position),
     })
   }
   return out
 }
 
+function accountNotional(positions) {
+  return (positions || []).reduce((sum, item) => sum + (Number(item.notionalUsd) || 0), 0)
+}
+
 export function orderReadPlan(master, masterState, subAccounts) {
   const plan = []
   const masterPositions = openPositions(masterState)
-  if (masterPositions.length) plan.push({ address: master, positions: masterPositions })
+  if (masterPositions.length) plan.push({ address: master, positions: masterPositions, notionalUsd: accountNotional(masterPositions) })
   for (const sub of subAccounts || []) {
     const address = String(sub && sub.subAccountUser || '').trim().toLowerCase()
     const positions = openPositions(sub && sub.clearinghouseState)
     if (!address || positions.length === 0) continue
-    plan.push({ address, positions })
+    plan.push({ address, positions, notionalUsd: accountNotional(positions) })
   }
   return plan
+}
+
+export function selectOrderReads(reads, limit = MAX_ORDER_READS) {
+  const rows = Array.isArray(reads) ? reads : []
+  if (rows.length <= limit) return rows.slice()
+  return rows
+    .slice()
+    .sort((a, b) => (Number(b.notionalUsd) || 0) - (Number(a.notionalUsd) || 0) || String(a.address).localeCompare(String(b.address)))
+    .slice(0, limit)
 }
 
 function isTakeProfit(order) {
@@ -229,13 +252,13 @@ export async function refreshOrderbook(deps) {
       continue
     }
   }
-  if (reads.length > MAX_ORDER_READS || answered < MIN_ANSWERS) {
-    return { ok: false, wrote: false, answered, orderReads: reads.length, error: answered < MIN_ANSWERS
-      ? `Only ${answered} wallets answered.`
-      : `Take-profit reads would be ${reads.length}, above ${MAX_ORDER_READS}.` }
+  if (answered < MIN_ANSWERS) {
+    return { ok: false, wrote: false, answered, orderReads: reads.length, error: `Only ${answered} wallets answered.` }
   }
+  const selected = selectOrderReads(reads)
+  const orderReadsSkipped = reads.length - selected.length
   const positioned = []
-  for (const item of reads) {
+  for (const item of selected) {
     if (deadline != null && (deps.now ? deps.now() : Date.now()) > deadline) {
       return { ok: false, wrote: false, answered, error: 'The take-profit reads did not finish in time.' }
     }
@@ -257,5 +280,5 @@ export async function refreshOrderbook(deps) {
   })
   if (!run.write) return { ok: false, wrote: false, answered }
   await writeFile(deps.bookFile, `${JSON.stringify(run.book, null, 2)}\n`, 'utf8')
-  return { ok: true, wrote: true, answered, markets: Object.keys(markets).length, book: run.book }
+  return { ok: true, wrote: true, answered, orderReads: selected.length, orderReadsSkipped, markets: Object.keys(markets).length, book: run.book }
 }

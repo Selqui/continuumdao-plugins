@@ -2,7 +2,7 @@
   "name": "hyperliquid-orderbook",
   "version": "v1.0.0",
   "versionDate": "2026-12-18",
-  "description": "Writes the take-profit targets of the top 100 Hyperliquid wallets by day volume. The wide stop is the trade desk ATR invalidation. At 5 percent of one ATR or less, the tool does not refresh and posts that note to KeyGen and Telegram. A run with no take-profit orders still writes a fresh book. Does not sign.",
+  "description": "Writes the take-profit targets of the top 100 Hyperliquid wallets by day volume. The wide stop is the trade desk ATR invalidation. At 5 percent of one ATR or less, the tool does not refresh and posts that note to KeyGen and Telegram. When more than 100 accounts hold a perp, it reads take-profits for the 100 largest positions and still writes the book. A run with no take-profit orders still writes a fresh book. Does not sign.",
   "skills": ["skills/hyperliquid-orderbook"],
   "prompts": ["prompts/hyperliquid-orderbook.md"],
   "entrypoint": "extension/index.js",

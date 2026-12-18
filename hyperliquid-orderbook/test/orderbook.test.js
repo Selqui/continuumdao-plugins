@@ -135,6 +135,51 @@ test('an idle desk note goes to Keygen and Telegram', async () => {
   assert.equal(sent[1].text.startsWith('hyperliquid-orderbook'), true)
 })
 
+test('more than 100 positioned accounts still writes the largest take-profits', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'orderbook-'))
+  const bookFile = join(dir, '.counterparty-book.json')
+  const wallets = []
+  for (let i = 1; i <= 60; i += 1) wallets.push(wallet(`0x${i.toString(16).padStart(40, '0')}`, 1000 - i))
+  const orderCalls = []
+  const result = await refreshOrderbook({
+    invalidationOffsetMode: 'atr',
+    invalidationOffsetPct: 30,
+    bookFile,
+    now: () => 1_700_000_000_000,
+    deadlineMs: 1_700_000_000_000 + 10_000,
+    takeWeight: async () => {},
+    getLeaderboard: async () => ({ leaderboardRows: wallets }),
+    postInfo: async (body) => {
+      if (body.type === 'clearinghouseState') return { assetPositions: [] }
+      if (body.type === 'subAccounts') {
+        const master = parseInt(body.user.slice(2), 16)
+        return [0, 1, 2].map((slot) => {
+          const notional = master * 10 + slot
+          return {
+            subAccountUser: `0x${(master * 10 + slot).toString(16).padStart(40, '0')}`,
+            clearinghouseState: {
+              assetPositions: [{ position: { coin: 'BTC', szi: '1', entryPx: '100', positionValue: String(notional) } }],
+            },
+          }
+        })
+      }
+      orderCalls.push(body.user)
+      const id = parseInt(body.user.slice(2), 16)
+      if (id !== 602) return []
+      return [{ coin: 'BTC', isPositionTpsl: true, orderType: 'Take Profit Market', triggerPx: '120', sz: '1' }]
+    },
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.wrote, true)
+  assert.equal(result.orderReads, 100)
+  assert.equal(result.orderReadsSkipped, 80)
+  assert.equal(orderCalls.length, 100)
+  assert.equal(orderCalls.includes(`0x${(602).toString(16).padStart(40, '0')}`), true)
+  assert.equal(orderCalls.includes(`0x${(10).toString(16).padStart(40, '0')}`), false)
+  const saved = JSON.parse(await readFile(bookFile, 'utf8'))
+  assert.equal(saved.markets.BTC.longTargets.farEdge, 120)
+})
+
 test('a take profit on a short sub-account lands in shortTargets', () => {
   const markets = assembleMarkets([{
     positions: [{ coin: 'BTC', side: 'short', entry: 100 }],
