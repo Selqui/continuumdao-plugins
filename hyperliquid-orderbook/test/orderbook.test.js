@@ -9,6 +9,7 @@ import {
   deskWideStop,
   farEdgeFromLevels,
   lastCandleCloseMs,
+  parseTopWallets,
   rankWalletsByDayVolume,
   refreshOrderbook,
   sinceLastCandleRequested,
@@ -29,10 +30,14 @@ test('day volume keeps the highest hundred', () => {
     rows.push(wallet(address, 1000 - i))
   }
   rows.push(wallet('0xnot-an-address', 99999))
-  const ranked = rankWalletsByDayVolume(rows)
+  const ranked = rankWalletsByDayVolume(rows, 100)
   assert.equal(ranked.length, 100)
   assert.equal(ranked[0].vlm, 1000)
   assert.equal(ranked[99].vlm, 901)
+  assert.equal(rankWalletsByDayVolume(rows).length, 50)
+  assert.equal(parseTopWallets({}), 50)
+  assert.equal(parseTopWallets({ 'top-wallets-to-check': 40 }), 40)
+  assert.equal(parseTopWallets({ topWalletsToCheck: 0 }), null)
 })
 
 test('the far edge clears 80 percent of short notional from the nearest target down', () => {
@@ -92,7 +97,8 @@ test('no take-profit orders still writes a fresh book', async () => {
   assert.equal(result.wrote, true)
   const saved = JSON.parse(await readFile(bookFile, 'utf8'))
   assert.equal(saved.startAtrPct, 50)
-  assert.equal(saved.answered, 60)
+  assert.equal(saved.answered, 50)
+  assert.equal(saved.topWalletsToCheck, 50)
   assert.deepEqual(saved.markets, {})
 })
 
@@ -148,6 +154,7 @@ test('more than 100 positioned accounts still writes the largest take-profits', 
     invalidationOffsetMode: 'atr',
     invalidationOffsetPct: 30,
     recentOrderFactor: 10,
+    topWalletsToCheck: 60,
     bookFile,
     now: () => 1_700_000_000_000,
     deadlineMs: 1_700_000_000_000 + 10_000,

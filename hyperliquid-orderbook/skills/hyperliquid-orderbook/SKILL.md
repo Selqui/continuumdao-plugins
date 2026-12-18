@@ -1,6 +1,6 @@
 ---
 name: hyperliquid-orderbook
-description: Refresh the public Hyperliquid take-profit book for the top 100 wallets by day volume. Load before the cron refresh. Does not sign.
+description: Refresh the public Hyperliquid take-profit book for the highest day-volume wallets. Load before the cron refresh. Does not sign.
 ---
 
 # hyperliquid-orderbook
@@ -15,6 +15,8 @@ Pass `recentOrderFactor` when this task names a recent-order-factor. Do not inve
 
 When `invalidationOffsetMode` is `atr` and `invalidationOffsetPct` is above 5, the tool stores that percent on the book and refreshes it. When the desk stop is 5 percent of one ATR or less, or the mode is not `atr`, the tool does not call Hyperliquid and does not replace the book. It posts that note to the preferred KeyGen, titled `Hyperliquid order book`, and sends the same text to Telegram.
 
-The tool keeps the 100 wallets with the highest day volume. It reads each master position and every sub-account. Take-profit orders are read for accounts that hold a perp. When more than 100 of those accounts hold a perp, it reads the 100 with the largest position notional and still writes the book. Say how many smaller accounts were left unread when `orderReadsSkipped` is set. No qualifying take-profit is still a success and writes a fresh book. Fewer than 50 answers leaves the previous book in place.
+`topWalletsToCheck` is the top-wallets-to-check argument. Omit it and the tool checks the 50 wallets with the highest day volume. Pass it when this task names a different count. Do not invent another number.
+
+The tool reads each chosen master position and every sub-account. Take-profit orders are read for accounts that hold a perp. When more than 100 of those accounts hold a perp, it reads the 100 with the largest position notional and still writes the book. Say how many smaller accounts were left unread when `orderReadsSkipped` is set. No qualifying take-profit is still a success and writes a fresh book. Fewer than 50 answers leaves the previous book in place. When fewer than 50 wallets are requested, every one of them must answer.
 
 This plugin does not open or close a position. The pattern bot reads the book only when `stop-by-book` is on and the trade desk ATR stop is above 5 percent.

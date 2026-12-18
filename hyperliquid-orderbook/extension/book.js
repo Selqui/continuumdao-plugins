@@ -2,7 +2,8 @@ import { readFile, writeFile } from 'node:fs/promises'
 
 export const LEADERBOARD_URL = 'https://stats-data.hyperliquid.xyz/Mainnet/leaderboard'
 export const INFO_URL = 'https://api.hyperliquid.xyz/info'
-export const TOP_WALLETS = 100
+export const DEFAULT_TOP_WALLETS = 50
+export const TOP_WALLETS = DEFAULT_TOP_WALLETS
 export const MIN_ANSWERS = 50
 export const MAX_ORDER_READS = 100
 export const WEIGHT_PER_MINUTE = 1200
@@ -68,6 +69,15 @@ export function dayVolume(row) {
   }
   if (perfs && perfs.day) return Number(perfs.day.vlm) || 0
   return 0
+}
+
+export function parseTopWallets(fields) {
+  if (!fields || typeof fields !== 'object') return DEFAULT_TOP_WALLETS
+  const raw = fields.topWalletsToCheck != null ? fields.topWalletsToCheck : fields['top-wallets-to-check']
+  if (raw == null || raw === '') return DEFAULT_TOP_WALLETS
+  const n = Number(raw)
+  if (Number.isFinite(n) && n >= 1) return Math.floor(n)
+  return null
 }
 
 export function rankWalletsByDayVolume(rows, limit = TOP_WALLETS) {
@@ -295,7 +305,8 @@ export function assembleMarkets(accounts, gate) {
 }
 
 export function bookAfterRun(previous, run) {
-  if (!run || !(run.answered >= MIN_ANSWERS)) return { write: false, book: previous || null }
+  const minAnswers = Number(run && run.minAnswers) > 0 ? Number(run.minAnswers) : MIN_ANSWERS
+  if (!run || !(run.answered >= minAnswers)) return { write: false, book: previous || null }
   return {
     write: true,
     book: {
@@ -303,6 +314,7 @@ export function bookAfterRun(previous, run) {
       startAtrPct: run.startAtrPct,
       recentOrderFactor: run.recentOrderFactor,
       sinceLastCandle: run.sinceLastCandle,
+      topWalletsToCheck: run.topWallets,
       candleCloseMs: run.candleCloseMs,
       interval: run.interval,
       answered: run.answered,
@@ -356,6 +368,9 @@ export async function refreshOrderbook(deps) {
   if (parsed.skipped) return { ok: true, wrote: false, skipped: true, note: parsed.note }
   const factor = parseRecentOrderFactor(deps)
   const sinceLastCandle = sinceLastCandleFrom(deps)
+  const top = parseTopWallets(deps)
+  if (top == null) return { ok: false, wrote: false, error: 'top-wallets-to-check must be a positive number.' }
+  const minAnswers = Math.min(MIN_ANSWERS, top)
   const interval = deps.interval || DEFAULT_CANDLE_INTERVAL
   const intervalMs = candleIntervalMs(interval)
   if ((factor != null || sinceLastCandle) && intervalMs == null) {
@@ -368,7 +383,7 @@ export async function refreshOrderbook(deps) {
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err), wrote: false }
   }
-  const ranked = rankWalletsByDayVolume(rows && rows.leaderboardRows, TOP_WALLETS)
+  const ranked = rankWalletsByDayVolume(rows && rows.leaderboardRows, top)
   const take = deps.takeWeight || createWeightPacer(deps.now, deps.sleep)
   const deadline = deps.deadlineMs
   let answered = 0
@@ -387,8 +402,8 @@ export async function refreshOrderbook(deps) {
       continue
     }
   }
-  if (answered < MIN_ANSWERS) {
-    return { ok: false, wrote: false, answered, orderReads: reads.length, error: `Only ${answered} wallets answered.` }
+  if (answered < minAnswers) {
+    return { ok: false, wrote: false, answered, orderReads: reads.length, error: `Only ${answered} of ${top} wallets answered.` }
   }
   const selected = selectOrderReads(reads)
   const orderReadsSkipped = reads.length - selected.length
@@ -448,6 +463,8 @@ export async function refreshOrderbook(deps) {
     startAtrPct: parsed.startAtrPct,
     recentOrderFactor: factor,
     sinceLastCandle,
+    topWallets: top,
+    minAnswers,
     candleCloseMs: sinceMs,
     interval,
     fetchedAtMs: deps.now ? deps.now() : Date.now(),

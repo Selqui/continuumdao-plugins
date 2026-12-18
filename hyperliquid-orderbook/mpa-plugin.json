@@ -2,7 +2,7 @@
   "name": "hyperliquid-orderbook",
   "version": "v1.0.0",
   "versionDate": "2026-12-18",
-  "description": "Writes the take-profit targets of the top 100 Hyperliquid wallets by day volume. The wide stop is the trade desk ATR invalidation. At 5 percent of one ATR or less, the tool does not refresh and posts that note to KeyGen and Telegram. since-last-candle, when set, keeps only take-profits placed since the last candle closed. Omit it and there is no time limit. recent-order-factor, when set, keeps a target only within that many times the trade desk ATR stop. Omit it and there is no distance limit. When more than 100 accounts hold a perp, it reads take-profits for the 100 largest positions and still writes the book. A run with no qualifying take-profit still writes a fresh book. Does not sign.",
+  "description": "Writes the take-profit targets of the highest day-volume Hyperliquid wallets. top-wallets-to-check defaults to 50. The wide stop is the trade desk ATR invalidation. At 5 percent of one ATR or less, the tool does not refresh and posts that note to KeyGen and Telegram. since-last-candle, when set, keeps only take-profits placed since the last candle closed. Omit it and there is no time limit. recent-order-factor, when set, keeps a target only within that many times the trade desk ATR stop. Omit it and there is no distance limit. When more than 100 accounts hold a perp, it reads take-profits for the 100 largest positions and still writes the book. A run with no qualifying take-profit still writes a fresh book. Does not sign.",
   "skills": ["skills/hyperliquid-orderbook"],
   "prompts": ["prompts/hyperliquid-orderbook.md"],
   "entrypoint": "extension/index.js",
