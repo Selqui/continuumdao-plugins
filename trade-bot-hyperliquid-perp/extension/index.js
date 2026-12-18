@@ -14,12 +14,9 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  applyBookStop,
-  counterpartyBookPath,
-  deskWideStop,
-  readCounterpartyBook,
-  stopByBookRequested,
-} from './stop-book.js'
+  entryOfferBlock,
+  l2BookSides,
+} from './entry-book.js'
 
 const CHAIN_ID = 999
 
@@ -2260,6 +2257,17 @@ export async function resolveHyperliquidApiBase(hl, chainId) {
   return text || fallback
 }
 
+async function fetchL2Book(hl, chainId, coin) {
+  const base = await resolveHyperliquidApiBase(hl, chainId)
+  const response = await fetch(`${base}/info`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'l2Book', coin }),
+  })
+  if (!response.ok) throw new Error(`Hyperliquid book failed (${response.status}).`)
+  return response.json()
+}
+
 async function fetchUserFills(hl, chainId, address) {
   const base = await resolveHyperliquidApiBase(hl, chainId)
   const response = await fetch(`${base}/info`, {
@@ -2737,7 +2745,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. stopByBook defaults off. When it is on, a new open or a replacement of a resting entry uses the trade desk ATR invalidation as the widest stop. Above 5 percent of one ATR, a fresh hyperliquid-orderbook file can move that stop closer to the entry. At 5 percent or less the pattern stop stays and the book is not required. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. A chart-pattern position opened under a large pattern stays open when a later large pattern is the same direction, and the tool returns update-levels for the new target. The stop and the size stay. An opposite large pattern with a greater entry-to-target distance sets one stop a quarter of an ATR beyond the current price and leaves the position open. A short stop is above that price. A long stop is below it. A large pattern governs while the last close is still more than approachFractionNear and no more than approachFractionFar of its height from the break line. Those desk lines default to one tenth and one fifth when omitted. A large pattern on the other side outside that band does not block. The order still opens from a shorter pattern on that side, and that shorter pattern sets the entry and the stop. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade, then the top idea, why it was not acted on, and any large patterns found, one per line, in rank order, with its target price and confidence. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. A triangle, wedge, or pennant retest keeps its order and moves the entry and stop onto the broken line at the next candle until that candle would pass the apex or price trades through the stop. A flag or channel retest does the same until price trades through the far side or the wait lasts longer than the pattern. While that hold is active, a different idea is ignored. When the hold ends, the resting order is cancelled and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. A dry-run or live open is skipped when the offer at the entry is at least the order size. A book that cannot be read skips that open. Backtest does not read the book. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. A chart-pattern position opened under a large pattern stays open when a later large pattern is the same direction, and the tool returns update-levels for the new target. The stop and the size stay. An opposite large pattern with a greater entry-to-target distance sets one stop a quarter of an ATR beyond the current price and leaves the position open. A short stop is above that price. A long stop is below it. A large pattern governs while the last close is still more than approachFractionNear and no more than approachFractionFar of its height from the break line. Those desk lines default to one tenth and one fifth when omitted. A large pattern on the other side outside that band does not block. The order still opens from a shorter pattern on that side, and that shorter pattern sets the entry and the stop. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade, then the top idea, why it was not acted on, and any large patterns found, one per line, in rank order, with its target price and confidence. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. A triangle, wedge, or pennant retest keeps its order and moves the entry and stop onto the broken line at the next candle until that candle would pass the apex or price trades through the stop. A flag or channel retest does the same until price trades through the far side or the wait lasts longer than the pattern. While that hold is active, a different idea is ignored. When the hold ends, the resting order is cancelled and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -2754,7 +2762,6 @@ export default async function plugin(pi) {
       trailingStop: { type: 'string', description: 'Two percents, such as "50 5". When the previous candle closes at least the first percent of the way from entry to target, set the stop back from that close by the second percent of the entry-to-target range. Later closes tighten it again.' },
       noSaleCandles: { type: 'number', description: 'Whole number of candles after the position opens during which an opposite idea does not close it. The opening candle counts as 0. Default 1. 0 allows a direction change on the opening candle.' },
       message: { type: 'boolean', description: 'When true, and mode is not backtest, at the start post spot USDC available, the perp account value, the unrealised PnL of open perpetuals, and the open position on this market: long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. The first post opens one KeyGen thread. Later posts reply on that thread. The same account text is sent to Telegram when that webhook is configured. An open, a close, or a rule update on that run is a second reply on the same thread, with the action and the price, and that reply is sent to Telegram. A level update names the entry, the new invalidation, and the new target, and that same text is sent to Telegram. A resting order in the same direction with new prices is replaced on that run. The note says the order is updated and names the new entry, invalidation, and target, and that same text is sent to Telegram. Backtest does not post.' },
-      stopByBook: { type: 'boolean', description: 'Optional. Defaults off. Omit it and the stop stays the pattern boundary. When on, and mode is not backtest, the widest stop is analysisSettings invalidationOffsetPct when invalidationOffsetMode is atr. At 5 percent of one ATR or less, the pattern stop stays and the book is not read. Above that, a new open or a replacement of a resting entry reads the hyperliquid-orderbook file. The stop may move closer, down to 5 percent of one ATR, when the 80% counter target allows it. A note names that 80% price and its ATR percent. Targets beyond the widest stop, or a book that is missing or not from the four minutes before this pattern slot, do not open, and the note compares the 80% price with the widest stop.' },
       keygen: { type: 'string', description: 'KeyGen id to read and message. Omit it to use the preferred KeyGen for this chat. An Ethereum address is rejected.' },
       lookbackDays: { type: 'number' },
       percent: { type: 'number' },
@@ -2800,7 +2807,6 @@ export default async function plugin(pi) {
       const candlestickOn = asBool(args.candlestick)
       const macdOn = asBool(args.macd)
       const messageOn = messageRequested(args.message)
-      const stopByBook = stopByBookRequested(args.stopByBook)
       const chosenKeyGen = keyGenArgument(args.keygen)
       if (chosenKeyGen.error) return finish({ error: chosenKeyGen.error })
       try {
@@ -2892,15 +2898,6 @@ export default async function plugin(pi) {
         }))
       }
 
-      const deskFields = {
-        invalidationOffsetMode: settings.invalidationOffsetMode,
-        invalidationOffsetPct: settings.invalidationOffsetPct,
-      }
-      const deskStop = deskWideStop(deskFields)
-      if (stopByBook && mode !== 'backtest' && !deskStop.skipped) {
-        delete settings.invalidationOffsetPct
-        delete settings.invalidationOffsetMode
-      }
       let candles = await fetchCandles(candleCount)
       if (candles.length < candleCount) {
         return finish({ error: `Hyperliquid returned ${candles.length} candles; candleCount is ${candleCount}.` })
@@ -2995,43 +2992,15 @@ export default async function plugin(pi) {
       let liveDecision = decision.decision
       let liveReason = decision.reason
       let payload = {}
-      let bookNote = ''
-      let bookStopApplied = false
-      let bookBlocked = false
-      const gateBookStop = async () => {
-        if (bookStopApplied || !stopByBook || mode === 'backtest' || book.position) return
-        if (decision.decision !== 'open' || !decision.idea) return
-        bookStopApplied = true
-        const stored = await readCounterpartyBook(counterpartyBookPath(import.meta.url))
-        const applied = applyBookStop({
-          enabled: true,
-          mode,
-          side: decision.idea.side,
-          anchor: levelPrice(decision.idea.invalidation),
-          atr: averageTrueRange(rows, atrPeriodFromSettings(settings)),
-          market,
-          book: stored,
-          nowMs: Date.now(),
-          invalidationOffsetMode: deskFields.invalidationOffsetMode,
-          invalidationOffsetPct: deskFields.invalidationOffsetPct,
-        })
-        bookNote = applied.reason || ''
-        if (applied.action === 'skip') {
-          bookBlocked = true
-          decision = {
-            decision: 'nothing',
-            reason: applied.reason,
-            idea: { ...decision.idea, status: 'unclear', unclearReason: applied.reason },
-            side: null,
-          }
-          return
-        }
-        if ((applied.action === 'wide' || applied.action === 'tighten') && applied.stop > 0) {
-          decision.idea.invalidation = {
-            ...(decision.idea.invalidation || {}),
-            price: applied.stop,
-            label: 'order book',
-          }
+      let entryNote = ''
+      let entryBlocked = false
+      const readEntryOffer = async (side, limitPx, orderSize) => {
+        if (mode === 'backtest' || book.position) return { block: false, reason: '' }
+        try {
+          const data = await fetchL2Book(hl, chainId, market)
+          return entryOfferBlock({ side, limitPx, orderSize, book: l2BookSides(data) })
+        } catch {
+          return entryOfferBlock({ side, limitPx, orderSize, readError: true })
         }
       }
       let restingPlan = null
@@ -3190,7 +3159,6 @@ export default async function plugin(pi) {
             entry = built.entry
             await writeRetestHold(stateFile, keyGen.address, market, built.hold)
           }
-          await gateBookStop()
           const orderIdea = ideaWithoutBounceTarget(decision.idea)
           const bounceBuilt = analysisType === 'chart_patterns' && decision.decision === 'open'
             ? buildBounceWatch(primary.analysis, orderIdea, settings, last)
@@ -3309,14 +3277,23 @@ export default async function plugin(pi) {
           idea: decision.idea,
         })
         : null
-      if (bookBlocked) {
-        liveDecision = 'nothing'
-        liveReason = bookNote
-        payload = {}
-      } else if (restingPlan && restingPlan.replace) {
-        liveDecision = 'cancel'
-        liveReason = 'The resting order is cancelled. The new order is placed on the next run, after this cancel is on the chain.'
-        payload = signaturePayload(restingPlan.cancel)
+      if (restingPlan && restingPlan.replace) {
+        const offer = await readEntryOffer(
+          decision.idea && decision.idea.side,
+          Number(restingPlan.replace.limitPxHuman),
+          Number(restingPlan.replace.szHuman),
+        )
+        if (offer.block) {
+          entryBlocked = true
+          entryNote = `${offer.reason} The resting order stays.`
+          liveDecision = 'nothing'
+          liveReason = entryNote
+          payload = {}
+        } else {
+          liveDecision = 'cancel'
+          liveReason = 'The resting order is cancelled. The new order is placed on the next run, after this cancel is on the chain.'
+          payload = signaturePayload(restingPlan.cancel)
+        }
       } else if (restingPlan && restingPlan.cancel.length) {
         const actions = restingPlan.cancel
         liveDecision = 'cancel'
@@ -3345,12 +3322,6 @@ export default async function plugin(pi) {
         liveReason = managed.reason
         payload = signaturePayload([first])
       } else if (decision.decision === 'open') {
-        await gateBookStop()
-        if (bookBlocked) {
-          liveDecision = 'nothing'
-          liveReason = bookNote
-          payload = {}
-        } else {
         const collateral = mode === 'live' ? leverageRead.accountValue : book.paperUsdc
         const notional = tradableNotional(collateral, percent, leverageRead.leverage)
         if (!(entry > 0)) return finish({ error: 'The trade idea has no entry price.' })
@@ -3360,7 +3331,16 @@ export default async function plugin(pi) {
         if (mode === 'live' && notional / leverageRead.leverage > collateral) {
           return finish({ error: 'The KeyGen perp collateral is below the sized order.' })
         }
-        payload = openOrderFromIdea(market, ideaWithoutBounceTarget(decision.idea), notional / entry, resolved.szDecimals)
+        const orderSize = Number(roundTo(notional / entry, resolved.szDecimals))
+        const offer = await readEntryOffer(decision.idea && decision.idea.side, entry, orderSize)
+        if (offer.block) {
+          entryBlocked = true
+          entryNote = offer.reason
+          liveDecision = 'nothing'
+          liveReason = entryNote
+          payload = {}
+        } else {
+          payload = openOrderFromIdea(market, ideaWithoutBounceTarget(decision.idea), notional / entry, resolved.szDecimals)
         }
       } else if ((decision.decision === 'close' || retryClose) && book.position) {
         const openOrders = await restingOpenOrders(hl, chainId, keyGen.address)
@@ -3406,8 +3386,7 @@ export default async function plugin(pi) {
         let body = annotatePositionMessage(positionEventMessage(events), primary.analysis, {
           idea: decision.idea,
         })
-        if (bookNote && liveDecision === 'open') body = body ? `${body}\n${bookNote}` : pluginMessage(bookNote)
-        else if (bookNote && bookBlocked && body) body = `${body}\n${bookNote}`
+        if (entryNote && entryBlocked && body) body = `${body}\n${entryNote}`
         if (body) {
           const posted = await postPositionNote(pi, body, keyGen.address, keyGen.keyGenId, {
             telegram: true,
@@ -3422,8 +3401,8 @@ export default async function plugin(pi) {
           if (posted.error) return finish({ error: posted.error })
           accountNotice = { ...(accountNotice || {}), ...posted.notice }
         }
-      } else if (bookNote && (liveDecision === 'open' || bookBlocked) && mode !== 'backtest') {
-        const posted = await postPositionNote(pi, pluginMessage(bookNote), keyGen.address, keyGen.keyGenId, {
+      } else if (entryNote && entryBlocked && mode !== 'backtest') {
+        const posted = await postPositionNote(pi, pluginMessage(entryNote), keyGen.address, keyGen.keyGenId, {
           telegram: true,
         })
         if (posted.error) return finish({ error: posted.error })
