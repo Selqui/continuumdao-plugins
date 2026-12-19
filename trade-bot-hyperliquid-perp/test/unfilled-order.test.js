@@ -182,7 +182,7 @@ test('a stop that fills between runs is one close, with the entry and the pnl', 
     decision: 'nothing',
     venueCloses: [closes[1]],
   }))
-  assert.match(text, /Close long BTC at 48412\. Entry 48460\. Closed PnL -1\.19\./)
+  assert.match(text, /Closed long BTC at 48412\. Entry 48460\. Closed PnL -1\.19\./)
 })
 
 test('a close this run signed is not reported again from its fill', () => {

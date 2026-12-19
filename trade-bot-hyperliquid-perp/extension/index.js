@@ -1895,7 +1895,7 @@ const POSITION_EVENT_LINE = {
     return event.idea ? `${line} ${event.idea}.` : line
   },
   'venue-close': (event) => {
-    const parts = [`Close ${event.side} ${event.market} at ${event.price}`]
+    const parts = [`Closed ${event.side} ${event.market} at ${event.price}`]
     if (event.entry) parts.push(`Entry ${event.entry}`)
     if (event.pnl) parts.push(`Closed PnL ${event.pnl}`)
     return `${parts.join('. ')}.`
