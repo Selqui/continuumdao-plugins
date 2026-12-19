@@ -1927,7 +1927,46 @@ function largePatternLine(pattern, analysis) {
   if (target) parts.push(`Target price ${target}`)
   const confidence = formatConfidence(patternConfidence(pattern, analysis))
   if (confidence) parts.push(`Confidence ${confidence}`)
+  if (pattern && (pattern.inApproachBand === true || pattern.inApproachBand === false || Number.isFinite(Number(pattern.approachFraction)))) {
+    parts.push(inApproachBand(pattern) ? 'Inside the approach band' : 'Outside the approach band')
+  }
   return `${parts.join('. ')}.`
+}
+
+function largePatternNoteLines(analysis) {
+  const picture = analysis && analysis.largePatternPicture
+  const large = rankedLargePatterns(picture).map((pattern) => largePatternLine(pattern, analysis)).filter(Boolean)
+  if (large.length === 1) return ['Large pattern:', ...large]
+  if (large.length > 1) return ['Large patterns:', ...large]
+  return []
+}
+
+function patternScaleStory(analysis, decision, position) {
+  const picture = analysis && analysis.largePatternPicture
+  const patterns = picture && Array.isArray(picture.patterns) ? picture.patterns : []
+  if (!patterns.length) return ''
+  const setup = setupFromDecision(analysis, decision)
+  const sides = new Set(patterns.map((pattern) => pattern && pattern.side).filter((side) => side === 'long' || side === 'short'))
+  const bandSides = new Set(patterns.filter((pattern) => inApproachBand(pattern)).map((pattern) => pattern.side))
+  if ((position === 'long' || position === 'short') && patterns.some((pattern) => pattern && pattern.side && pattern.side !== position)) {
+    return 'An opposite large pattern is still in the picture. The stop and the target stay.'
+  }
+  if (!setup || setup.contextOnly || picture.blocked || bandSides.size > 1) return ''
+  const clear = setup.status === 'clear' || (setup.status !== 'unclear' && setup.targetPrice != null)
+  if (!clear) return ''
+  if (setup.pairedPatternName && setup.ratioTargetPrice != null) {
+    return 'The shorter pattern sets the entry and the stop. The larger pattern sets the target.'
+  }
+  if (setup.pairedPatternName) {
+    return 'The shorter pattern sets the entry and the stop. The order keeps the own target of that shorter pattern.'
+  }
+  if (sides.size > 1) {
+    return 'No large pattern is inside the approach band. The shorter pattern keeps the own target of that shorter pattern.'
+  }
+  if (bandSides.size === 1) {
+    return 'One large pattern is inside the approach band. The shorter pattern on that side sets the entry and the stop.'
+  }
+  return ''
 }
 
 function patternRows(analysis) {
@@ -2025,7 +2064,7 @@ export function patternCandidateNote(analysis, decision) {
         side: setup.side || patternSide(source),
         targetPrice: patternTargetPrice(setup) || patternTargetPrice(source),
         confidence: source.confidence != null ? source.confidence : setup.confidence,
-        entryName: setup.patternName,
+        entryName: (entryRow && entryRow.name) || setup.patternName,
       }),
     }
   } else if (setup) {
@@ -2054,7 +2093,11 @@ export function patternCandidateNote(analysis, decision) {
 }
 
 export function annotatePositionMessage(body, analysis, decision) {
-  const extra = patternCandidateNote(analysis, decision)
+  const extra = [
+    patternScaleStory(analysis, decision),
+    ...largePatternNoteLines(analysis),
+    patternCandidateNote(analysis, decision),
+  ].filter(Boolean).join('\n')
   if (!extra) return body || ''
   if (!body) return pluginMessage(extra)
   return `${body}\n${extra}`
@@ -2069,14 +2112,18 @@ export function noTradeNote(decision, analysis) {
   const lines = ['No trade']
   if (top) lines.push(`Top idea: ${top}.`)
   if (why) lines.push(why)
-  const picture = analysis && analysis.largePatternPicture
-  const large = rankedLargePatterns(picture).map((pattern) => largePatternLine(pattern, analysis)).filter(Boolean)
-  if (large.length === 1) lines.push('Large pattern:')
-  else if (large.length > 1) lines.push('Large patterns:')
-  lines.push(...large)
+  const story = patternScaleStory(analysis, decision, decision && decision.position)
+  if (story && story !== why) lines.push(story)
+  lines.push(...largePatternNoteLines(analysis))
   const catalogue = patternCandidateNote(analysis, decision)
   if (catalogue) lines.push(catalogue)
   return pluginMessage(lines.join('\n'))
+}
+
+export function decisionNoteBody(events, analysis, decision) {
+  const eventBody = positionEventMessage(events)
+  if (!eventBody) return ''
+  return annotatePositionMessage(eventBody, analysis, decision)
 }
 
 export function positionEventMessage(events) {
@@ -3388,7 +3435,7 @@ export default async function plugin(pi) {
           orderUpdate,
           venueCloses,
         })
-        let body = annotatePositionMessage(positionEventMessage(events), primary.analysis, {
+        let body = decisionNoteBody(events, primary.analysis, {
           idea: decision.idea,
         })
         if (entryNote && entryBlocked && body) body = `${body}\n${entryNote}`
@@ -3402,6 +3449,7 @@ export default async function plugin(pi) {
           const posted = await postNoTradeNote(pi, keyGen.address, keyGen.keyGenId, {
             idea: decision.idea,
             reason: liveReason,
+            position: book.position,
           }, primary.analysis)
           if (posted.error) return finish({ error: posted.error })
           accountNotice = { ...(accountNotice || {}), ...posted.notice }

@@ -3,8 +3,12 @@ import test from 'node:test'
 import {
   accountPositionLine,
   accountStatusMessage,
+  annotatePositionMessage,
+  decisionNoteBody,
   noTradeNote,
   openPositionSnapshot,
+  positionEventMessage,
+  positionEvents,
 } from '../extension/index.js'
 
 const hl = {
@@ -77,12 +81,122 @@ test('a no-trade note lists a pattern inside the approach band first', () => {
     'Top idea: Head and Shoulders short.',
     'The large pattern is registered. A smaller pattern sets the entry.',
     'Large patterns:',
-    'Head and Shoulders short. Target price 40286. Confidence 0.797.',
-    'Double Bottom long. Target price 56136. Confidence 0.753.',
+    'Head and Shoulders short. Target price 40286. Confidence 0.797. Inside the approach band.',
+    'Double Bottom long. Target price 56136. Confidence 0.753. Outside the approach band.',
     'Current pattern: Head and Shoulders short. Target price 40286. Confidence 0.797.',
     'Other candidate:',
     'Double Bottom long. Target price 56136. Confidence 0.753.',
   ].join('\n'))
+})
+
+test('a no-trade note says the shorter pattern keeps its own target', () => {
+  const body = noTradeNote({
+    reason: 'The offer at the entry is at least the order size.',
+    idea: {
+      side: 'long',
+      analysisSetup: {
+        setup: {
+          status: 'clear',
+          patternName: 'Bull Flag',
+          side: 'long',
+          targetPrice: 50744,
+          confidence: 0.856,
+        },
+      },
+    },
+  }, {
+    chartPatternTradeSetup: {
+      status: 'clear',
+      patternName: 'Bull Flag',
+      side: 'long',
+      targetPrice: 50744,
+      confidence: 0.856,
+    },
+    largePatternPicture: {
+      blocked: false,
+      patterns: [
+        { name: 'Head and Shoulders', side: 'short', targetPrice: 35234, rewardDistance: 12000, barCount: 360, fromTimeSec: 5, toTimeSec: 6, inApproachBand: false },
+        { name: 'Double Bottom', side: 'long', targetPrice: 56136, rewardDistance: 9000, barCount: 377, fromTimeSec: 3, toTimeSec: 4, inApproachBand: false },
+      ],
+    },
+    patternMenu: [
+      { name: 'Bull Flag', confidence: 0.856, classification: 'bullish', measuredMove: { targetPrice: 50744 } },
+      { name: 'Head and Shoulders', confidence: 0.797, classification: 'bearish', measuredMove: { targetPrice: 35234 }, barSpan: { fromTimeSec: 5, toTimeSec: 6 } },
+      { name: 'Double Bottom', confidence: 0.753, classification: 'bullish', measuredMove: { targetPrice: 56136 }, barSpan: { fromTimeSec: 3, toTimeSec: 4 } },
+    ],
+  })
+  assert.match(body, /No trade/)
+  assert.match(body, /No large pattern is inside the approach band\. The shorter pattern keeps the own target of that shorter pattern\./)
+  assert.match(body, /Head and Shoulders short\. Target price 35234\. Confidence 0\.797\. Outside the approach band\./)
+  assert.match(body, /Current pattern: Bull Flag long\. Target price 50744\. Confidence 0\.856\./)
+})
+
+test('a no-trade note says an opposite large pattern leaves the stop and the target', () => {
+  const body = noTradeNote({
+    reason: 'The open perpetual is already in this direction.',
+    position: 'long',
+    idea: {
+      side: 'long',
+      analysisSetup: { setup: { status: 'clear', patternName: 'Bull Flag', side: 'long', targetPrice: 50744 } },
+    },
+  }, {
+    largePatternPicture: {
+      patterns: [
+        { name: 'Head and Shoulders', side: 'short', targetPrice: 35234, rewardDistance: 12000, barCount: 360, inApproachBand: false },
+      ],
+    },
+  })
+  assert.match(body, /An opposite large pattern is still in the picture\. The stop and the target stay\./)
+})
+
+test('an open note names the large pattern, the shorter pattern, and the target source', () => {
+  const events = positionEvents({
+    market: 'BTC',
+    decision: 'open',
+    decisionSide: 'long',
+    payload: { limitPxHuman: '48267' },
+    ideaLabel: 'Bull Flag inside Double Bottom',
+  })
+  const text = annotatePositionMessage(positionEventMessage(events), {
+    chartPatternTradeSetup: {
+      status: 'clear',
+      patternNumber: 1,
+      patternName: 'Bull Flag inside Double Bottom',
+      side: 'long',
+      confidence: 0.856,
+      targetPrice: 56136,
+      ratioTargetPrice: 50744,
+      pairedPatternNumber: 2,
+      pairedPatternName: 'Double Bottom',
+    },
+    largePatternPicture: {
+      patterns: [
+        { name: 'Double Bottom', side: 'long', targetPrice: 56136, rewardDistance: 9000, barCount: 377, fromTimeSec: 3, toTimeSec: 4, inApproachBand: true },
+      ],
+    },
+    patternMenu: [
+      { patternNumber: 1, name: 'Bull Flag', confidence: 0.856, classification: 'bullish', measuredMove: { targetPrice: 50744 } },
+      { patternNumber: 2, name: 'Double Bottom', confidence: 0.753, classification: 'bullish', measuredMove: { targetPrice: 56136 }, barSpan: { fromTimeSec: 3, toTimeSec: 4 } },
+    ],
+  })
+  assert.equal(text, [
+    'trade-bot-hyperliquid-perp',
+    'Open long BTC at 48267. Bull Flag inside Double Bottom.',
+    'The shorter pattern sets the entry and the stop. The larger pattern sets the target.',
+    'Large pattern:',
+    'Double Bottom long. Target price 56136. Confidence 0.753. Inside the approach band.',
+    'Current pattern: Double Bottom long. Target price 56136. Confidence 0.753. Smaller pattern Bull Flag.',
+  ].join('\n'))
+})
+
+test('a run with no position event leaves the no-trade note to say what happened', () => {
+  assert.equal(decisionNoteBody([], {
+    patternMenu: [
+      { name: 'Double Top', confidence: 0.805, classification: 'bearish', measuredMove: { targetPrice: 36898 } },
+    ],
+  }, {
+    idea: { side: 'short', analysisSetup: { setup: { patternName: 'Double Top' } } },
+  }), '')
 })
 
 test('a no-trade note follows the desk approach band', () => {
