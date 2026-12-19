@@ -67,10 +67,10 @@ No trade
 Top idea: Head and Shoulders short.
 The large pattern is registered. A smaller pattern sets the entry.
 Large pattern:
-Head and Shoulders short. Target price 42000. Confidence 0.753. Inside the approach band.
-Current pattern: Head and Shoulders short. Target price 42000. Confidence 0.753.
+Head and Shoulders short. Target price 42000. Confidence 0.753. Started 2026-12-08 09:00 UTC.
+Current pattern: Head and Shoulders short. Target price 42000. Confidence 0.753. Started 2026-12-08 09:00 UTC.
 Other candidate:
-Falling Wedge long. Target price 53050. Confidence 0.614.
+Falling Wedge long. Target price 53050. Confidence 0.614. Started 2026-12-18 11:00 UTC.
 ```
 
 When that run opens, closes, or moves a stop, adds, or removes, the second note is posted on the same thread and the same text is sent to Telegram. A same-direction idea that changes the stop or the target posts that note on the thread and sends the same text to Telegram. The line names the market, the side, the entry, and each new price. Backtest does not post it. An open names the side, the market, the price, and the trade idea, such as Head and Shoulders or Double Bottom. A close, an add, and a remove name the side and the market. A stop move names the rule and the new stop. Several actions in one run are one reply, one line each.
@@ -84,9 +84,9 @@ Trailing-stop BTC. Stop set to 60472.
 Add long BTC at 61101.
 Remove short BTC at 59000.
 BTC short levels. Entry 44512. New invalidation 47000. New target 39000.
-Current pattern: Head and Shoulders short. Target price 39000. Confidence 0.819.
+Current pattern: Head and Shoulders short. Target price 39000. Confidence 0.819. Started 2026-12-08 09:00 UTC.
 Other candidate:
-Falling Wedge long. Target price 53050. Confidence 0.614.
+Falling Wedge long. Target price 53050. Confidence 0.614. Started 2026-12-18 11:00 UTC.
 BTC long order resting. Entry 45409. Invalidation 45364. Target 48092.
 BTC long order cancelled. Entry 45409. Invalidation 45364. Target 48092.
 BTC long order updated. New entry 46000. New invalidation 45000. New target 49000. Double Bottom.
@@ -98,11 +98,11 @@ The same account body is then sent with `sendTelegram`, which uses the node's Te
 
 An inside bounce whose earlier bars have wicked through the entry trendline uses that line as the stop. A wick that only touches the line does not. The latest bar does not count. An open position moves to that stop when it is tighter than the resting stop and still on the protective side of the mark.
 
-A large chart pattern governs while the last close is still more than `approachFractionNear` and no more than `approachFractionFar` of its height from the break line. Those lines live under `classicPatterns` in `trade-desk.yaml`. Omitted, they stay one tenth and one fifth. A large pattern outside that band does not block. Two large patterns inside the band on opposite sides still block every entry. While one large pattern is inside the band, the order opens from a shorter pattern on that side. That shorter pattern sets the entry and the stop. The large pattern sets the target. With no large pattern inside the band, the shorter pattern trades in either direction. When an opposite large pattern is still in the picture, the order keeps the shorter pattern's own target. The no-trade note lists a pattern inside that band ahead of the others.
+A large chart pattern governs while the last close is still more than `approachFractionNear` and no more than `approachFractionFar` of its height from the break line. Those lines live under `classicPatterns` in `trade-desk.yaml`. Omitted, they stay one tenth and one fifth. A large pattern outside that band does not block. Two large patterns inside the band on opposite sides still block every entry. While one large pattern is inside the band, the order opens from a shorter pattern on that side. That shorter pattern sets the entry and the stop. The large pattern sets the target. With no large pattern inside the band, the shorter pattern trades in either direction. When an opposite large pattern is still in the picture, the order keeps the shorter pattern's own target. The no-trade note lists only the large patterns inside that band.
 
 A position opened under a large pattern stays open when a later large pattern is the same direction. That run updates the target and leaves the stop and the size. When that pattern is gone, a same-direction large pattern that remains sets the target. With no large pattern left, one stop sits a quarter of an ATR beyond the current price and the position stays open. An opposite large pattern that is still in the picture leaves the stop and the target. A stop that is already tighter stays. Price at the stored target closes the position.
 
-The plugin sends the account note to KeyGen and to Telegram. The no-trade note goes to both as well. It names the top idea, why it was not acted on, and any large patterns found, one per line, in rank order, with its target price, confidence, and whether it sits inside the approach band. When a shorter pattern is the trade, the note says whether that shorter pattern sets the entry and the stop, and whether the target comes from the larger pattern or stays the own target of the shorter pattern. When an opposite large pattern is still in the picture and a position is already open, the note says the stop and the target stay. It then names the current pattern and each other candidate, with that pattern's target price and confidence. Every position reply goes to both: an open, a close, a stop move, an add, a remove, a level update, a resting order, a cancel, and an update of a resting order. A level update names the entry, the new invalidation, and the new target, then the same large-pattern and target lines, then the current pattern and each other candidate, with that pattern's target price and confidence. An open does the same after the side, the market, the price, and the trade idea. A resting unfilled entry, and a cancel of one, name the entry, the invalidation, and the target. An update of a resting order names the new entry, the new invalidation, the new target, and the trade idea. The agent should quote `accountMessage` and `positionMessage`, and should not post a second copy of either.
+The plugin sends the account note to KeyGen and to Telegram. The no-trade note goes to both as well. It names the top idea, why it was not acted on, and any large patterns inside the approach band, one per line, in rank order, with its target price, confidence, and the date and time it started. When a shorter pattern is the trade, the note says whether that shorter pattern sets the entry and the stop, and whether the target comes from the larger pattern or stays the own target of the shorter pattern. When an opposite large pattern is still in the picture and a position is already open, the note says the stop and the target stay. It then names the current pattern and each other candidate, with that pattern's target price, confidence, and the date and time it started. Every position reply goes to both: an open, a close, a stop move, an add, a remove, a level update, a resting order, a cancel, and an update of a resting order. A level update names the entry, the new invalidation, and the new target, then the same large-pattern and target lines, then the current pattern and each other candidate, with that pattern's target price, confidence, and the date and time it started. An open does the same after the side, the market, the price, and the trade idea. A resting unfilled entry, and a cancel of one, name the entry, the invalidation, and the target. An update of a resting order names the new entry, the new invalidation, the new target, and the trade idea. The agent should quote `accountMessage` and `positionMessage`, and should not post a second copy of either.
 
 ```text
 /trade-bot-hyperliquid-perp BTC 4h 200 supertrend message

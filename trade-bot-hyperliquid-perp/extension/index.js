@@ -1927,15 +1927,29 @@ function inApproachBand(pattern) {
 }
 
 function rankedLargePatterns(picture) {
-  const patterns = picture && Array.isArray(picture.patterns) ? picture.patterns.slice() : []
+  const patterns = picture && Array.isArray(picture.patterns) ? picture.patterns.filter((pattern) => inApproachBand(pattern)) : []
   patterns.sort((a, b) => {
-    const band = Number(inApproachBand(b)) - Number(inApproachBand(a))
-    if (band) return band
     const reward = (Number(b && b.rewardDistance) || 0) - (Number(a && a.rewardDistance) || 0)
     if (reward) return reward
     return (Number(b && b.barCount) || 0) - (Number(a && a.barCount) || 0)
   })
   return patterns
+}
+
+function samePatternSpan(row, pattern) {
+  const span = row && row.barSpan
+  return Boolean(
+    span
+    && pattern
+    && span.fromTimeSec === pattern.fromTimeSec
+    && span.toTimeSec === pattern.toTimeSec
+    && String(row.name || '').trim() === String(pattern.name || '').trim(),
+  )
+}
+
+function largePatternOutsideBand(row, picture) {
+  const patterns = picture && Array.isArray(picture.patterns) ? picture.patterns : []
+  return patterns.some((pattern) => pattern && !inApproachBand(pattern) && samePatternSpan(row, pattern))
 }
 
 function patternConfidence(pattern, analysis) {
@@ -1960,6 +1974,23 @@ function formatConfidence(value) {
   return Number(value).toFixed(3)
 }
 
+function patternStartSec(row) {
+  const direct = Number(row && row.fromTimeSec)
+  if (direct > 0) return direct
+  const span = row && row.barSpan
+  const from = Number(span && span.fromTimeSec)
+  return from > 0 ? from : null
+}
+
+function formatPatternStart(row) {
+  const sec = patternStartSec(row)
+  if (sec == null) return ''
+  const date = new Date(sec > 1e12 ? sec : sec * 1000)
+  if (Number.isNaN(date.getTime())) return ''
+  const iso = date.toISOString()
+  return `Started ${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`
+}
+
 function largePatternLine(pattern, analysis) {
   const name = pattern && typeof pattern.name === 'string' ? pattern.name.trim() : ''
   if (!name) return ''
@@ -1970,9 +2001,8 @@ function largePatternLine(pattern, analysis) {
   if (target) parts.push(`Target price ${target}`)
   const confidence = formatConfidence(patternConfidence(pattern, analysis))
   if (confidence) parts.push(`Confidence ${confidence}`)
-  if (pattern && (pattern.inApproachBand === true || pattern.inApproachBand === false || Number.isFinite(Number(pattern.approachFraction)))) {
-    parts.push(inApproachBand(pattern) ? 'Inside the approach band' : 'Outside the approach band')
-  }
+  const started = formatPatternStart(pattern)
+  if (started) parts.push(started)
   return `${parts.join('. ')}.`
 }
 
@@ -2022,6 +2052,7 @@ function patternRows(analysis) {
       classification: hit && hit.classification,
       direction: hit && hit.direction,
       measuredMove: hit && hit.measuredMove,
+      barSpan: hit && hit.barSpan,
       isPrimary: index === 0,
     }))
   }
@@ -2085,9 +2116,16 @@ function describePattern(row) {
   if (target) parts.push(`Target price ${target}`)
   const confidence = formatConfidence(row.confidence)
   if (confidence) parts.push(`Confidence ${confidence}`)
+  const started = formatPatternStart(row)
+  if (started) parts.push(started)
   let line = `${parts.join('. ')}.`
   const entry = row.entryName && row.entryName !== name ? String(row.entryName).trim() : ''
-  if (entry) line = `${line.slice(0, -1)}. Smaller pattern ${entry}.`
+  if (entry) {
+    const entryStarted = formatPatternStart({ fromTimeSec: row.entryFromTimeSec })
+    line = entryStarted
+      ? `${line.slice(0, -1)}. Smaller pattern ${entry} started ${entryStarted.slice('Started '.length)}.`
+      : `${line.slice(0, -1)}. Smaller pattern ${entry}.`
+  }
   return line
 }
 
@@ -2107,7 +2145,9 @@ export function patternCandidateNote(analysis, decision) {
         side: setup.side || patternSide(source),
         targetPrice: patternTargetPrice(setup) || patternTargetPrice(source),
         confidence: source.confidence != null ? source.confidence : setup.confidence,
+        fromTimeSec: patternStartSec(source) || setup.pairedFromTimeSec,
         entryName: (entryRow && entryRow.name) || setup.patternName,
+        entryFromTimeSec: patternStartSec(entryRow),
       }),
     }
   } else if (setup) {
@@ -2119,6 +2159,7 @@ export function patternCandidateNote(analysis, decision) {
         side: setup.side || patternSide(source),
         targetPrice: patternTargetPrice(setup) || patternTargetPrice(source),
         confidence: Number.isFinite(Number(setup.confidence)) ? setup.confidence : source.confidence,
+        fromTimeSec: patternStartSec(source),
       }),
     }
   } else {
@@ -2126,7 +2167,11 @@ export function patternCandidateNote(analysis, decision) {
     if (primary) current = { row: primary, described: describePattern(primary) }
   }
   const skip = new Set([current && current.row, entryRow, pairedRow].filter(Boolean))
-  const others = menu.filter((row) => row && !skip.has(row)).map(describePattern).filter(Boolean)
+  const picture = analysis && analysis.largePatternPicture
+  const others = menu
+    .filter((row) => row && !skip.has(row) && !largePatternOutsideBand(row, picture))
+    .map(describePattern)
+    .filter(Boolean)
   const lines = []
   if (current && current.described) lines.push(`Current pattern: ${current.described}`)
   if (others.length === 1) lines.push('Other candidate:')
