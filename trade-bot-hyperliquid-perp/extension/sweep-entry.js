@@ -1,0 +1,369 @@
+export const SWEEP_BARS = 5
+
+export function reclaimBars(value) {
+  const n = Number(value)
+  return Number.isInteger(n) && n >= 1 ? n : SWEEP_BARS
+}
+
+export function intervalMsFromHours(hours) {
+  const n = Number(hours)
+  return n > 0 ? n * 3600 * 1000 : null
+}
+
+export function barTimeMs(bar) {
+  const raw = Number(bar && (bar.timestampMs ?? bar.t ?? bar.time))
+  if (!(raw > 0)) return null
+  return raw < 1e12 ? raw * 1000 : raw
+}
+
+export function barIsClosed(bar, nowMs, intervalMs) {
+  const start = barTimeMs(bar)
+  if (!(start > 0) || !(intervalMs > 0) || !(nowMs > 0)) return true
+  return nowMs >= start + intervalMs
+}
+
+export function closedRows(rows, nowMs, intervalMs) {
+  return (rows || []).filter((bar) => bar && barIsClosed(bar, nowMs, intervalMs))
+}
+
+export function wickedThrough(side, bar, invalidation) {
+  if (!(invalidation > 0) || !bar) return false
+  if (side === 'long') return Number(bar.low) <= invalidation
+  if (side === 'short') return Number(bar.high) >= invalidation
+  return false
+}
+
+export function closedBackThrough(side, close, invalidation) {
+  const px = Number(close)
+  if (!(px > 0) || !(invalidation > 0)) return false
+  if (side === 'long') return px > invalidation
+  if (side === 'short') return px < invalidation
+  return false
+}
+
+export function priceBeyond(side, price, invalidation) {
+  const px = Number(price)
+  if (!(px > 0) || !(invalidation > 0)) return true
+  if (side === 'long') return px <= invalidation
+  if (side === 'short') return px >= invalidation
+  return true
+}
+
+export function priceInBand(side, price, invalidation, originalEntry) {
+  const px = Number(price)
+  if (!(px > 0) || !(invalidation > 0) || !(originalEntry > 0)) return false
+  if (side === 'long') return px > invalidation && px <= originalEntry
+  if (side === 'short') return px < invalidation && px >= originalEntry
+  return false
+}
+
+export function sweepEntryPrice(side, lastClose, current) {
+  const close = Number(lastClose)
+  const now = Number(current)
+  if (!(close > 0)) return null
+  if (!(now > 0)) return close
+  if (side === 'long') return now < close ? now : close
+  if (side === 'short') return now > close ? now : close
+  return null
+}
+
+export function atrOffsetStop(side, entry, atr, pct) {
+  const px = Number(entry)
+  const range = Number(atr)
+  const offset = Number(pct)
+  if (!(px > 0) || !(range > 0) || !(offset > 0)) return null
+  const stop = side === 'long' ? px - range * (offset / 100) : side === 'short' ? px + range * (offset / 100) : null
+  return stop > 0 ? stop : null
+}
+
+export function armSweep(idea, signalAtMs) {
+  const side = idea && idea.side
+  const originalEntry = Number(idea && idea.entry && idea.entry.price)
+  const originalInvalidation = Number(idea && idea.invalidation && idea.invalidation.price)
+  const target = Number(idea && idea.target && idea.target.price)
+  if ((side !== 'long' && side !== 'short') || !(originalEntry > 0) || !(originalInvalidation > 0) || !(signalAtMs > 0)) {
+    return null
+  }
+  return {
+    side,
+    originalEntry,
+    originalInvalidation,
+    target: target > 0 ? target : null,
+    signalAtMs,
+    wickAtMs: null,
+    reclaimed: false,
+  }
+}
+
+function barsFrom(rows, fromMs) {
+  return (rows || []).filter((bar) => {
+    const t = barTimeMs(bar)
+    return t != null && t >= fromMs
+  })
+}
+
+export function advanceSweep(state, rows, nowMs, intervalMs, currentPrice, bars) {
+  const limit = reclaimBars(bars)
+  if (!state || (state.side !== 'long' && state.side !== 'short')) {
+    return { action: 'drop', state: null, reason: 'The waiting open was dropped.' }
+  }
+  const closed = closedRows(rows, nowMs, intervalMs)
+  const watched = barsFrom(rows, state.signalAtMs)
+  let next = { ...state }
+  const wickBar = watched.find((bar) => wickedThrough(next.side, bar, next.originalInvalidation))
+  const markWick = priceBeyond(next.side, currentPrice, next.originalInvalidation)
+  if (!next.wickAtMs && (wickBar || markWick)) {
+    next.wickAtMs = wickBar ? barTimeMs(wickBar) : nowMs
+    next.reclaimed = false
+  }
+  if (!next.wickAtMs) {
+    return {
+      action: 'wait',
+      state: next,
+      reason: 'The open is waiting for a wick through the original invalidation.',
+    }
+  }
+  const afterWick = closed.filter((bar) => {
+    const t = barTimeMs(bar)
+    return t != null && t >= next.wickAtMs
+  })
+  const reclaim = afterWick.find((bar) => closedBackThrough(next.side, bar.close, next.originalInvalidation))
+  if (reclaim) next.reclaimed = true
+  else next.reclaimed = false
+  if (!next.reclaimed) {
+    const wickClosed = afterWick.length > 0 && barTimeMs(afterWick[0]) === next.wickAtMs
+    const later = wickClosed ? afterWick.length - 1 : afterWick.length
+    if (later >= limit) {
+      return {
+        action: 'drop',
+        state: null,
+        reason: `${limit} bars closed beyond the original invalidation. The open was dropped.`,
+      }
+    }
+    return {
+      action: 'wait',
+      state: next,
+      reason: 'The invalidation was wicked. The open waits for a candle close back through that level.',
+    }
+  }
+  if (priceBeyond(next.side, currentPrice, next.originalInvalidation)) {
+    return {
+      action: 'wait',
+      state: next,
+      reason: 'Price is still beyond the original invalidation. The open waits.',
+    }
+  }
+  const last = closed.at(-1)
+  const entry = sweepEntryPrice(next.side, last && last.close, currentPrice)
+  if (!priceInBand(next.side, entry, next.originalInvalidation, next.originalEntry)) {
+    return {
+      action: 'wait',
+      state: next,
+      reason: 'The entry price is outside the original invalidation and the original entry. The open waits.',
+    }
+  }
+  return { action: 'open', state: next, entry, reason: '' }
+}
+
+function notePrice(value) {
+  const n = Number(value)
+  if (!(n > 0)) return ''
+  return String(Number(n.toFixed(6)))
+}
+
+function barsBeyond(state, rows, nowMs, intervalMs) {
+  if (!state || !state.wickAtMs) return 0
+  const closed = closedRows(rows, nowMs, intervalMs)
+  const afterWick = closed.filter((bar) => {
+    const t = barTimeMs(bar)
+    return t != null && t >= state.wickAtMs
+  })
+  const wickClosed = afterWick.length > 0 && barTimeMs(afterWick[0]) === state.wickAtMs
+  return wickClosed ? Math.max(0, afterWick.length - 1) : afterWick.length
+}
+
+export function sweepNote(input) {
+  const state = input && input.state
+  const side = (state && state.side) || (input && input.side) || ''
+  const entry = notePrice(state && state.originalEntry)
+  const invalidation = notePrice(state && state.originalInvalidation)
+  const price = notePrice(input && input.currentPrice)
+  const who = side === 'long' || side === 'short' ? `${side} ` : ''
+  const levels = [
+    entry ? `Original entry ${entry}` : '',
+    invalidation ? `Original invalidation ${invalidation}` : '',
+    price ? `Current price ${price}` : '',
+  ].filter(Boolean).join('. ')
+  const tail = levels ? ` ${levels}.` : ''
+  if (input && input.action === 'drop' && input.changed) {
+    return `The trade idea changed. The waiting ${who}open was dropped.${tail}`
+  }
+  if (input && input.action === 'drop') {
+    const bars = reclaimBars(input.reclaimBars)
+    return `${bars} bars closed beyond the original invalidation. The ${who}open was dropped.${tail}`
+  }
+  if (input && input.action === 'open') {
+    const limit = notePrice(input.entry)
+    const stop = notePrice(input.stop)
+    return `A candle closed back through the original invalidation. The ${who}limit is ${limit}. The stop is the ATR offset ${stop}.${tail}`
+  }
+  if (input && input.recorded) {
+    return `The ${who}open is recorded and not placed. It waits for a wick through the original invalidation.${tail}`
+  }
+  if (state && !state.wickAtMs) {
+    return `The ${who}open is waiting for a wick through the original invalidation.${tail}`
+  }
+  if (state && !state.reclaimed) {
+    const closed = Number(input && input.barsBeyond) || 0
+    const bars = reclaimBars(input.reclaimBars)
+    return `The original invalidation was wicked. ${closed} of ${bars} bars have closed beyond it. The open waits for a candle close back through that level.${tail}`
+  }
+  if (input && input.beyond) {
+    return `A candle closed back through the original invalidation. Price is still beyond that level. The open waits.${tail}`
+  }
+  if (input && input.outside) {
+    const limit = notePrice(input.entry)
+    return `The reclaim price ${limit} is outside the original invalidation and the original entry. The open waits.${tail}`
+  }
+  if (input && input.noStop) {
+    return `The ATR offset for the new stop could not be read. The open waits.${tail}`
+  }
+  return `The ${who}open is waiting.${tail}`
+}
+
+export function sweepIdea(state, entry, stop) {
+  const idea = {
+    status: 'clear',
+    side: state.side,
+    entry: { price: entry, label: 'reclaim' },
+    invalidation: { price: stop, label: 'ATR offset' },
+  }
+  const target = Number(state.target)
+  if (state.side === 'long' && target > entry) idea.target = { price: target }
+  if (state.side === 'short' && target > 0 && target < entry) idea.target = { price: target }
+  return idea
+}
+
+export function offsetStop(side, entry, atr, settings) {
+  const source = settings && typeof settings === 'object' ? settings : {}
+  const mode = String(source.invalidationOffsetMode || 'atr').toLowerCase()
+  const pct = Number(source.invalidationOffsetPct)
+  const px = Number(entry)
+  if (!(pct > 0) || !(px > 0)) return null
+  if (mode === 'price') {
+    const stop = side === 'long' ? px * (1 - pct / 100) : side === 'short' ? px * (1 + pct / 100) : null
+    return stop > 0 ? stop : null
+  }
+  return atrOffsetStop(side, px, atr, pct)
+}
+
+export function signalAtMs(rows, nowMs, intervalMs) {
+  const closed = closedRows(rows, nowMs, intervalMs)
+  const bar = closed.at(-1) || (rows || []).at(-1)
+  return barTimeMs(bar)
+}
+
+function clearSide(idea) {
+  return idea && idea.status === 'clear' && (idea.side === 'long' || idea.side === 'short') ? idea.side : null
+}
+
+export function resolveSweepOpen(input) {
+  const rows = input && input.rows
+  const nowMs = input && input.nowMs
+  const intervalMs = input && input.intervalMs
+  const currentPrice = input && input.currentPrice
+  const idea = input && input.idea
+  const side = clearSide(idea)
+  const bars = reclaimBars(input && input.reclaimBars)
+  let state = input && input.state
+  if (state && side !== state.side) {
+    return {
+      action: 'drop',
+      state: null,
+      reason: sweepNote({ action: 'drop', changed: true, state, currentPrice, reclaimBars: bars }),
+    }
+  }
+  if (!state) {
+    if (!input || !input.canArm) return { action: 'none', state: null, reason: '' }
+    const entry = Number(idea && idea.entry && idea.entry.price)
+    const invalidation = Number(idea && idea.invalidation && idea.invalidation.price)
+    if (!(entry > 0) || !(invalidation > 0)) return { action: 'none', state: null, reason: '' }
+    const armed = armSweep(idea, signalAtMs(rows, nowMs, intervalMs))
+    if (!armed) return { action: 'none', state: null, reason: '' }
+    const stepped = advanceSweep(armed, rows, nowMs, intervalMs, currentPrice, bars)
+    if (stepped.action === 'drop') {
+      return {
+        ...stepped,
+        reason: sweepNote({
+          action: 'drop',
+          state: armed,
+          currentPrice,
+          reclaimBars: bars,
+          barsBeyond: barsBeyond(armed, rows, nowMs, intervalMs),
+        }),
+      }
+    }
+    const next = stepped.state || armed
+    return {
+      action: 'wait',
+      state: next,
+      reason: sweepNote({
+        action: 'wait',
+        recorded: !next.wickAtMs,
+        state: next,
+        currentPrice,
+        reclaimBars: bars,
+        barsBeyond: barsBeyond(next, rows, nowMs, intervalMs),
+        beyond: Boolean(next.reclaimed && priceBeyond(next.side, currentPrice, next.originalInvalidation)),
+      }),
+    }
+  }
+  const stepped = advanceSweep(state, rows, nowMs, intervalMs, currentPrice, bars)
+  if (stepped.action === 'drop') {
+    return {
+      ...stepped,
+      reason: sweepNote({ action: 'drop', state, currentPrice, reclaimBars: bars }),
+    }
+  }
+  if (stepped.action !== 'open') {
+    const next = stepped.state || state
+    const limit = sweepEntryPrice(next.side, (closedRows(rows, nowMs, intervalMs).at(-1) || {}).close, currentPrice)
+    return {
+      ...stepped,
+      reason: sweepNote({
+        action: 'wait',
+        state: next,
+        currentPrice,
+        reclaimBars: bars,
+        barsBeyond: barsBeyond(next, rows, nowMs, intervalMs),
+        beyond: Boolean(next.reclaimed && priceBeyond(next.side, currentPrice, next.originalInvalidation)),
+        outside: Boolean(next.reclaimed && !priceBeyond(next.side, currentPrice, next.originalInvalidation)
+          && !priceInBand(next.side, limit, next.originalInvalidation, next.originalEntry)),
+        entry: limit,
+      }),
+    }
+  }
+  const stop = offsetStop(stepped.state.side, stepped.entry, input.atr, input.settings)
+  const protective = stop > 0 && (stepped.state.side === 'long' ? stop < stepped.entry : stop > stepped.entry)
+  if (!protective) {
+    return {
+      action: 'wait',
+      state: stepped.state,
+      reason: sweepNote({ action: 'wait', noStop: true, state: stepped.state, currentPrice, entry: stepped.entry }),
+    }
+  }
+  return {
+    action: 'open',
+    state: stepped.state,
+    entry: stepped.entry,
+    stop,
+    idea: sweepIdea(stepped.state, stepped.entry, stop),
+    reason: sweepNote({
+      action: 'open',
+      state: stepped.state,
+      currentPrice,
+      entry: stepped.entry,
+      stop,
+    }),
+  }
+}

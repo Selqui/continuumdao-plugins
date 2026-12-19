@@ -17,6 +17,11 @@ import {
   entryOfferBlock,
   l2BookSides,
 } from './entry-book.js'
+import {
+  closedRows,
+  intervalMsFromHours,
+  resolveSweepOpen,
+} from './sweep-entry.js'
 
 const CHAIN_ID = 999
 
@@ -1290,6 +1295,30 @@ export async function writeBounceWatch(file, address, market, watch) {
   }
 }
 
+export async function readSweepEntry(file, address, market) {
+  const key = retestHoldKey(address, market)
+  if (!key) return null
+  const parsed = await readPositionState(file)
+  const hold = parsed.sweepEntries && parsed.sweepEntries[key]
+  return hold && typeof hold === 'object' ? hold : null
+}
+
+export async function writeSweepEntry(file, address, market, hold) {
+  const key = retestHoldKey(address, market)
+  if (!key) return { ok: false, error: 'A waiting open needs an address and a market.' }
+  const parsed = await readPositionState(file)
+  const holds = parsed.sweepEntries && typeof parsed.sweepEntries === 'object' ? parsed.sweepEntries : {}
+  if (hold) holds[key] = hold
+  else delete holds[key]
+  parsed.sweepEntries = holds
+  try {
+    await writePositionState(file, parsed)
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
 export async function writeRetestHold(file, address, market, hold) {
   const key = retestHoldKey(address, market)
   if (!key) return { ok: false, error: 'A retest hold needs an address and a market.' }
@@ -1499,6 +1528,15 @@ export function parseNoSaleCandles(value) {
     return { error: 'no-sale-candles must be a whole number of candles.' }
   }
   return { candles: Number(text) }
+}
+
+export function parseReclaimBars(value) {
+  if (value == null || value === '') return { bars: 0 }
+  const text = String(value).trim()
+  if (!/^[1-9]\d*$/.test(text)) {
+    return { error: 'reclaim must be a whole number of bars, at least 1.' }
+  }
+  return { bars: Number(text) }
 }
 
 // Candles from the one that contains the fill to the latest candle. A fill
@@ -2797,7 +2835,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. A dry-run or live open is skipped when the offer at the entry is at least the order size. A book that cannot be read skips that open. Backtest does not read the book. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. An open is a GTC limit at the trade idea entry. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. A chart-pattern position opened under a large pattern stays open when a later large pattern is the same direction, and the tool returns update-levels for the new target. The stop and the size stay. An opposite large pattern that is still in the picture leaves the stop and the target. A large pattern governs while the last close is still more than approachFractionNear and no more than approachFractionFar of its height from the break line. Those desk lines default to one tenth and one fifth when omitted. A large pattern on the other side outside that band does not block. With no large pattern inside the band, a shorter pattern trades in either direction. When an opposite large pattern is still in the picture, the order keeps the own target of that shorter pattern. While one large pattern is inside the band, the order opens from a shorter pattern on that side, and that shorter pattern sets the entry and the stop. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade, then the top idea, why it was not acted on, and any large patterns found, one per line, in rank order, with its target price and confidence. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. A triangle, wedge, or pennant retest keeps its order and moves the entry and stop onto the broken line at the next candle until that candle would pass the apex or price trades through the stop. A flag or channel retest does the same until price trades through the far side or the wait lasts longer than the pattern. While that hold is active, a different idea is ignored. When the hold ends, the resting order is cancelled and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. A dry-run or live open is skipped when the offer at the entry is at least the order size. A book that cannot be read skips that open. Backtest does not read the book. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. Omit reclaim and a clear open is placed on that run. Pass reclaim to record the open, then open after a wick and a reclaim close, with the ATR offset stop. An open is a GTC limit at the trade idea entry, or at the reclaim entry when reclaim is passed. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. A chart-pattern position opened under a large pattern stays open when a later large pattern is the same direction, and the tool returns update-levels for the new target. The stop and the size stay. An opposite large pattern that is still in the picture leaves the stop and the target. A large pattern governs while the last close is still more than approachFractionNear and no more than approachFractionFar of its height from the break line. Those desk lines default to one tenth and one fifth when omitted. A large pattern on the other side outside that band does not block. With no large pattern inside the band, a shorter pattern trades in either direction. When an opposite large pattern is still in the picture, the order keeps the own target of that shorter pattern. While one large pattern is inside the band, the order opens from a shorter pattern on that side, and that shorter pattern sets the entry and the stop. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade, then the top idea, why it was not acted on, and any large patterns found, one per line, in rank order, with its target price and confidence. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. A triangle, wedge, or pennant retest keeps its order and moves the entry and stop onto the broken line at the next candle until that candle would pass the apex or price trades through the stop. A flag or channel retest does the same until price trades through the far side or the wait lasts longer than the pattern. While that hold is active, a different idea is ignored. When the hold ends, the resting order is cancelled and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -2813,6 +2851,7 @@ export default async function plugin(pi) {
       removeFromPosition: { type: 'string', description: 'Two percents, such as "75 50". When the previous candle closes at least the first percent of the way from entry to target, close the second percent of the current position once.' },
       trailingStop: { type: 'string', description: 'Two percents, such as "50 5". When the previous candle closes at least the first percent of the way from entry to target, set the stop back from that close by the second percent of the entry-to-target range. Later closes tighten it again.' },
       noSaleCandles: { type: 'number', description: 'Whole number of candles after the position opens during which an opposite idea does not close it. The opening candle counts as 0. Default 1. 0 allows a direction change on the opening candle.' },
+      reclaim: { type: 'number', description: 'Whole number of bars to wait for a reclaim after a wick through the original invalidation. Omit it to open as soon as the idea is clear. The open is dropped if that many bars close beyond the invalidation.' },
       message: { type: 'boolean', description: 'When true, and mode is not backtest, at the start post spot USDC available, the perp account value, the unrealised PnL of open perpetuals, and the open position on this market: long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. The first post opens one KeyGen thread. Later posts reply on that thread. The same account text is sent to Telegram when that webhook is configured. An open, a close, or a rule update on that run is a second reply on the same thread, with the action and the price, and that reply is sent to Telegram. A level update names the entry, the new invalidation, and the new target, and that same text is sent to Telegram. A resting order in the same direction with new prices is replaced on that run. The note says the order is updated and names the new entry, invalidation, and target, and that same text is sent to Telegram. Backtest does not post.' },
       keygen: { type: 'string', description: 'KeyGen id to read and message. Omit it to use the preferred KeyGen for this chat. An Ethereum address is rejected.' },
       lookbackDays: { type: 'number' },
@@ -2872,6 +2911,9 @@ export default async function plugin(pi) {
       const noSale = parseNoSaleCandles(ruleField(args, ['noSaleCandles', 'no-sale-candles', 'no_sale_candles']))
       if (noSale.error) return finish({ error: noSale.error })
       const noSaleCandles = noSale.candles
+      const reclaim = parseReclaimBars(ruleField(args, ['reclaim', 'reclaimBars', 'reclaim-bars']))
+      if (reclaim.error) return finish({ error: reclaim.error })
+      const reclaimBarCount = reclaim.bars
 
       let resolved
       try {
@@ -2945,6 +2987,7 @@ export default async function plugin(pi) {
           leverage: leverageRead.leverage,
           szDecimals: resolved.szDecimals,
           noSaleCandles,
+          reclaimBars: reclaimBarCount,
           initialBalanceUsdc: args.initialBalanceUsdc || '1000',
           maxSeriesPoints: Number(args.maxSeriesPoints) > 0 ? Math.floor(Number(args.maxSeriesPoints)) : 400,
         }))
@@ -3038,6 +3081,60 @@ export default async function plugin(pi) {
           bounceLineStop = lineStop
           if (!book.position && applyBounceWickStop(decision.idea, lineStop, lastClose) && decision.decision === 'open') {
             entry = ideaEntryPrice(decision.idea)
+          }
+        }
+      }
+      let sweepOpened = false
+      let sweepWaiting = false
+      let sweepNote = ''
+      if (mode !== 'backtest') {
+        const stateFileEarly = threadStatePath()
+        if (book.position || !(reclaimBarCount > 0)) {
+          if (await readSweepEntry(stateFileEarly, keyGen.address, market)) {
+            await writeSweepEntry(stateFileEarly, keyGen.address, market, null)
+          }
+        } else {
+          const heldRetest = mode === 'live' && analysisType === 'chart_patterns'
+            ? await readRetestHold(stateFileEarly, keyGen.address, market)
+            : null
+          if (!heldRetest) {
+            const nowMs = Date.now()
+            const intervalMs = intervalMsFromHours(INTERVAL_HOURS[interval]) || ((intervalSecFromRows(rows) || 0) * 1000) || null
+            const closed = closedRows(rows, nowMs, intervalMs)
+            const mark = leverageRead.markPx > 0
+              ? leverageRead.markPx
+              : (closed.at(-1) && closed.at(-1).close) || lastClose
+            const sweep = resolveSweepOpen({
+              state: await readSweepEntry(stateFileEarly, keyGen.address, market),
+              idea: decision.idea,
+              canArm: decision.decision === 'open',
+              rows,
+              nowMs,
+              intervalMs,
+              currentPrice: mark,
+              atr: averageTrueRange(closed, atrPeriodFromSettings(settings)),
+              settings,
+              reclaimBars: reclaimBarCount,
+            })
+            await writeSweepEntry(stateFileEarly, keyGen.address, market, sweep.state)
+            if (sweep.action === 'wait' || sweep.action === 'drop') {
+              decision = { decision: 'nothing', reason: sweep.reason, idea: decision.idea, side: null }
+              sweepWaiting = true
+              sweepNote = sweep.reason
+            } else if (sweep.action === 'open') {
+              const nextIdea = { ...decision.idea, ...sweep.idea }
+              if (!sweep.idea.target) delete nextIdea.target
+              decision = {
+                decision: 'open',
+                reason: sweep.reason,
+                idea: nextIdea,
+                side: sweep.idea.side,
+                candlestickPattern: decision.candlestickPattern,
+              }
+              entry = sweep.entry
+              sweepOpened = true
+              sweepNote = sweep.reason
+            }
           }
         }
       }
@@ -3172,6 +3269,16 @@ export default async function plugin(pi) {
             reason: 'Price traded through the early bounce stop.',
           }
           decision = { decision: 'nothing', reason: restingPlan.reason, idea: decision.idea, side: null }
+        } else if (openOrders.known && sweepWaiting) {
+          const cancel = cancelUnfilledEntries(openOrders.orders, market)
+          if (cancel.length) {
+            restingPlan = {
+              hold: null,
+              cancel,
+              replace: null,
+              reason: decision.reason,
+            }
+          }
         } else if (openOrders.known && retestHold) {
           const projected = projectRetestHold(retestHold, last, intervalSecFromRows(rows), averageTrueRange(rows, atrPeriodFromSettings(settings)), rows)
           if (projected.action === 'end') {
@@ -3200,7 +3307,7 @@ export default async function plugin(pi) {
             decision = { decision: 'nothing', reason: projected.reason, idea: decision.idea, side: null }
           }
         } else if (openOrders.known) {
-          const built = analysisType === 'chart_patterns' && decision.decision === 'open'
+          const built = analysisType === 'chart_patterns' && decision.decision === 'open' && !sweepOpened
             ? buildRetestHold(primary.analysis, decision.idea, settings, last, intervalSecFromRows(rows), averageTrueRange(rows, atrPeriodFromSettings(settings)))
             : null
           if (built && built.blocked) {
@@ -3339,7 +3446,7 @@ export default async function plugin(pi) {
           entryBlocked = true
           entryNote = `${offer.reason} The resting order stays.`
           liveDecision = 'nothing'
-          liveReason = entryNote
+          liveReason = sweepNote ? `${sweepNote} ${entryNote}` : entryNote
           payload = {}
         } else {
           liveDecision = 'cancel'
@@ -3389,7 +3496,7 @@ export default async function plugin(pi) {
           entryBlocked = true
           entryNote = offer.reason
           liveDecision = 'nothing'
-          liveReason = entryNote
+          liveReason = sweepNote ? `${sweepNote} ${entryNote}` : entryNote
           payload = {}
         } else {
           payload = openOrderFromIdea(market, ideaWithoutBounceTarget(decision.idea), notional / entry, resolved.szDecimals)
@@ -3438,6 +3545,7 @@ export default async function plugin(pi) {
         let body = decisionNoteBody(events, primary.analysis, {
           idea: decision.idea,
         })
+        if (sweepNote && sweepOpened && body) body = `${body}\n${sweepNote}`
         if (entryNote && entryBlocked && body) body = `${body}\n${entryNote}`
         if (body) {
           const posted = await postPositionNote(pi, body, keyGen.address, keyGen.keyGenId, {
@@ -3454,8 +3562,9 @@ export default async function plugin(pi) {
           if (posted.error) return finish({ error: posted.error })
           accountNotice = { ...(accountNotice || {}), ...posted.notice }
         }
-      } else if (entryNote && entryBlocked && mode !== 'backtest') {
-        const posted = await postPositionNote(pi, pluginMessage(entryNote), keyGen.address, keyGen.keyGenId, {
+      } else if (mode !== 'backtest' && ((entryNote && entryBlocked) || sweepNote)) {
+        const note = [sweepNote, entryNote && entryBlocked ? entryNote : ''].filter(Boolean).join(' ')
+        const posted = await postPositionNote(pi, pluginMessage(note), keyGen.address, keyGen.keyGenId, {
           telegram: true,
         })
         if (posted.error) return finish({ error: posted.error })
@@ -3994,6 +4103,7 @@ export async function backtest(input) {
     reasonCounts.set(text, (reasonCounts.get(text) || 0) + 1)
   }
   let bounceWatch = null
+  let sweepHold = null
   let openedBars = 0
   let openedContext = null
   function closeBook(exitPrice, exitTimeMs, reason, exitPattern, exitIndex) {
@@ -4027,6 +4137,7 @@ export async function backtest(input) {
     openedAt = closed.openedAt
     openFill = null
     bounceWatch = null
+    sweepHold = null
     openedBars = 0
     openedContext = null
     managed = { stop: false, add: false, remove: false }
@@ -4236,7 +4347,39 @@ export async function backtest(input) {
       }
       if (decision.error) {
         if (flatAtStart && !position) noteAnalysisError(decision.error)
-      } else if (decision.decision === 'open' && !position) {
+      } else if (!position && input.reclaimBars > 0) {
+        const intervalMs = intervalMsFromHours(INTERVAL_HOURS[input.interval]) || ((intervalSecFromRows(rows.slice(0, i + 1)) || 0) * 1000) || null
+        const barStart = bar && bar.timestampMs
+        const nowMs = barStart > 0 && intervalMs > 0 ? barStart + intervalMs : null
+        const sliceRows = rows.slice(0, i + 1)
+        const closed = closedRows(sliceRows, nowMs, intervalMs)
+        const sweep = resolveSweepOpen({
+          state: sweepHold,
+          idea: decision.idea,
+          canArm: decision.decision === 'open',
+          rows: sliceRows,
+          nowMs,
+          intervalMs,
+          currentPrice: price,
+          atr: averageTrueRange(closed, atrPeriodFromSettings(input.settings)),
+          settings: input.settings,
+          reclaimBars: input.reclaimBars,
+        })
+        sweepHold = sweep.state
+        if (sweep.action === 'open') {
+          decision = {
+            decision: 'open',
+            reason: sweep.reason,
+            idea: { ...decision.idea, ...sweep.idea },
+            side: sweep.idea.side,
+            candlestickPattern: decision.candlestickPattern,
+          }
+          if (!sweep.idea.target) delete decision.idea.target
+        } else if (sweep.action === 'wait' || sweep.action === 'drop') {
+          decision = { decision: 'nothing', reason: sweep.reason || decision.reason, idea: decision.idea, side: null }
+        }
+      }
+      if (decision.decision === 'open' && !position) {
         const fill = ideaEntryPrice(decision.idea)
         if (barIncludesPrice(bar, fill)) {
           const notional = tradableNotional(usdc, input.percent, leverage)
@@ -4261,6 +4404,7 @@ export async function backtest(input) {
             candlestickPattern: decision.candlestickPattern || null,
           }
           pushOpened(i, openFill.candlestickPattern)
+          sweepHold = null
         } else if (flatAtStart) {
           noteSkip(CLEAR_ENTRY_MISSED)
         }

@@ -1,0 +1,223 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  advanceSweep,
+  armSweep,
+  atrOffsetStop,
+  resolveSweepOpen,
+  sweepEntryPrice,
+} from '../extension/sweep-entry.js'
+import { backtest, parseReclaimBars } from '../extension/index.js'
+
+const hour = 3600 * 1000
+const start = Date.UTC(2026, 11, 19, 15, 0, 0)
+
+function bar(i, o, h, l, c) {
+  return { timestampMs: start + i * hour, open: o, high: h, low: l, close: c }
+}
+
+const idea = {
+  side: 'long',
+  entry: { price: 100 },
+  invalidation: { price: 96 },
+  target: { price: 110 },
+}
+
+test('a long entry is the close, or the current price when that is lower', () => {
+  assert.equal(sweepEntryPrice('long', 99, 99.5), 99)
+  assert.equal(sweepEntryPrice('long', 99, 98), 98)
+  assert.equal(sweepEntryPrice('short', 99, 98.5), 99)
+  assert.equal(sweepEntryPrice('short', 99, 99.4), 99.4)
+})
+
+test('the new stop is the ATR offset from the new entry', () => {
+  assert.equal(atrOffsetStop('long', 98, 10, 30), 95)
+  assert.equal(atrOffsetStop('short', 98, 10, 30), 101)
+})
+
+test('the signal bar does not open, and a wick starts the watch', () => {
+  const armed = armSweep(idea, start)
+  const waiting = advanceSweep(armed, [bar(0, 99, 101, 98, 99)], start + hour, hour, 99)
+  assert.equal(waiting.action, 'wait')
+  assert.match(waiting.reason, /wick/)
+  const wicked = advanceSweep(waiting.state, [
+    bar(0, 99, 101, 98, 99),
+    bar(1, 99, 99, 95, 95.5),
+  ], start + 2 * hour, hour, 95.5)
+  assert.equal(wicked.action, 'wait')
+  assert.match(wicked.reason, /close back/)
+})
+
+test('a close back through the invalidation opens inside the original band', () => {
+  const armed = armSweep(idea, start)
+  const wicked = advanceSweep(armed, [
+    bar(0, 99, 101, 98, 99),
+    bar(1, 99, 99, 95, 95.5),
+  ], start + 2 * hour, hour, 95.5)
+  const opened = advanceSweep(wicked.state, [
+    bar(0, 99, 101, 98, 99),
+    bar(1, 99, 99, 95, 95.5),
+    bar(2, 95.5, 98, 95.4, 97.5),
+  ], start + 3 * hour, hour, 97.2)
+  assert.equal(opened.action, 'open')
+  assert.equal(opened.entry, 97.2)
+})
+
+test('five closes beyond the invalidation drop the open', () => {
+  let state = armSweep(idea, start)
+  const rows = [bar(0, 99, 101, 98, 99), bar(1, 99, 99, 95, 95)]
+  for (let i = 2; i <= 6; i += 1) rows.push(bar(i, 95, 95.5, 94, 95))
+  const dropped = advanceSweep(state, rows, start + 7 * hour, hour, 95)
+  assert.equal(dropped.action, 'drop')
+  assert.match(dropped.reason, /5 bars/)
+})
+
+test('reclaim sets how many bars the open may wait', () => {
+  assert.deepEqual(parseReclaimBars(undefined), { bars: 0 })
+  assert.deepEqual(parseReclaimBars(''), { bars: 0 })
+  assert.deepEqual(parseReclaimBars(2), { bars: 2 })
+  assert.equal(parseReclaimBars('0').error, 'reclaim must be a whole number of bars, at least 1.')
+  assert.equal(parseReclaimBars('1.5').error, 'reclaim must be a whole number of bars, at least 1.')
+  const rows = [bar(0, 99, 101, 98, 99), bar(1, 99, 99, 95, 95)]
+  for (let i = 2; i <= 3; i += 1) rows.push(bar(i, 95, 95.5, 94, 95))
+  const dropped = advanceSweep(armSweep(idea, start), rows, start + 4 * hour, hour, 95, 2)
+  assert.equal(dropped.action, 'drop')
+  assert.match(dropped.reason, /2 bars/)
+  const waiting = resolveSweepOpen({
+    state: armSweep(idea, start),
+    idea: { status: 'clear', ...idea },
+    canArm: false,
+    rows: [bar(0, 99, 101, 98, 99), bar(1, 99, 99, 95, 95.5)],
+    nowMs: start + 2 * hour,
+    intervalMs: hour,
+    currentPrice: 95.5,
+    atr: 10,
+    reclaimBars: 2,
+    settings: { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 },
+  })
+  assert.equal(waiting.action, 'wait')
+  assert.match(waiting.reason, /0 of 2 bars/)
+})
+
+test('the signal run records the open and does not place it', () => {
+  const recorded = resolveSweepOpen({
+    state: null,
+    idea: { status: 'clear', ...idea },
+    canArm: true,
+    rows: [bar(0, 99, 101, 98, 99)],
+    nowMs: start + hour,
+    intervalMs: hour,
+    currentPrice: 99,
+    atr: 10,
+    reclaimBars: 5,
+    settings: { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 },
+  })
+  assert.equal(recorded.action, 'wait')
+  assert.match(recorded.reason, /recorded and not placed/)
+  assert.match(recorded.reason, /Original entry 100/)
+  assert.match(recorded.reason, /Original invalidation 96/)
+  assert.match(recorded.reason, /Current price 99/)
+  const opened = resolveSweepOpen({
+    state: recorded.state,
+    idea: { status: 'clear', ...idea },
+    canArm: false,
+    rows: [
+      bar(0, 99, 101, 98, 99),
+      bar(1, 99, 99, 95, 95.5),
+      bar(2, 95.5, 98, 95.4, 97.5),
+    ],
+    nowMs: start + 3 * hour,
+    intervalMs: hour,
+    currentPrice: 97.2,
+    atr: 10,
+    reclaimBars: 5,
+    settings: { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 },
+  })
+  assert.equal(opened.action, 'open')
+  assert.equal(opened.entry, 97.2)
+  assert.equal(opened.stop, 97.2 - 10 * 0.3)
+  assert.equal(opened.idea.invalidation.label, 'ATR offset')
+  assert.match(opened.reason, /limit is 97.2/)
+  assert.match(opened.reason, /ATR offset 94.2/)
+})
+
+test('a wait note names the original levels and the bars already closed beyond', () => {
+  const recorded = resolveSweepOpen({
+    state: null,
+    idea: { status: 'clear', ...idea },
+    canArm: true,
+    rows: [bar(0, 99, 101, 98, 99)],
+    nowMs: start + hour,
+    intervalMs: hour,
+    currentPrice: 99,
+    atr: 10,
+    reclaimBars: 5,
+    settings: { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 },
+  })
+  const wicked = resolveSweepOpen({
+    state: recorded.state,
+    idea: { status: 'clear', ...idea },
+    canArm: false,
+    rows: [
+      bar(0, 99, 101, 98, 99),
+      bar(1, 99, 99, 95, 95.5),
+    ],
+    nowMs: start + 2 * hour,
+    intervalMs: hour,
+    currentPrice: 95.5,
+    atr: 10,
+    reclaimBars: 5,
+    settings: { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 },
+  })
+  assert.equal(wicked.action, 'wait')
+  assert.match(wicked.reason, /wicked/)
+  assert.match(wicked.reason, /0 of 5 bars/)
+  assert.match(wicked.reason, /Original invalidation 96/)
+  assert.match(wicked.reason, /Current price 95.5/)
+})
+
+test('a backtest waits for the wick and the reclaim before it opens', async () => {
+  const candles = Array.from({ length: 40 }, (_, i) => ({
+    timestampMs: start + i * hour,
+    open: 100,
+    high: 101,
+    low: i === 11 ? 95 : 98,
+    close: i === 11 ? 95.5 : 99,
+  }))
+  const result = await backtest({
+    candles,
+    interval: '1h',
+    percent: 50,
+    leverage: 10,
+    initialBalanceUsdc: '1000',
+    reclaimBars: 5,
+    settings: { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30, entryProximityAtrPeriod: 2 },
+    ideaAt: async () => ({
+      idea: {
+        status: 'clear',
+        side: 'long',
+        entry: { price: 100 },
+        invalidation: { price: 96 },
+        target: { price: 110 },
+      },
+    }),
+  })
+  const opened = result.ledger.find((row) => row.status === 'opened')
+  assert.equal(opened.candle, 13)
+  assert.equal(opened.entryPrice, 99)
+})
+
+test('an entry above the original entry waits', () => {
+  const armed = armSweep(idea, start)
+  const wicked = advanceSweep(armed, [
+    bar(0, 99, 101, 98, 99),
+    bar(1, 99, 99, 95, 95.5),
+  ], start + 2 * hour, hour, 95.5)
+  const waited = advanceSweep(wicked.state, [
+    bar(0, 99, 101, 98, 99),
+    bar(1, 99, 99, 95, 95.5),
+    bar(2, 95.5, 102, 96.5, 101),
+  ], start + 3 * hour, hour, 101)
+  assert.equal(waited.action, 'wait')
+  assert.match(waited.reason, /outside/)
+})

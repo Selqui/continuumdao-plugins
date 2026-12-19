@@ -24,6 +24,7 @@ Each run checks only this node, the one where the command is entered. The check 
 - `macd` — omit it (default) or `on`. When on, an open must match the MACD crossover idea: a bullish cross below zero after the pullback for a long, or the mirror above zero for a short. A close does not use it.
 - `percent` — a positive number, default `50`. The fraction of the notional Hyperliquid will allow.
 - `no-sale-candles` — a whole number, default `1`. An opposite idea does not close the position until this many candles have passed since it opened. The candle that contains the fill counts as none passed, so `1` keeps the position through that candle and the next candle can change direction. `0` allows a change on the opening candle. A stop, target, or liquidation still closes. A same-direction idea can still move the stop and target.
+- `reclaim` — omit it to open as soon as the idea is clear. A whole number of bars waits up to that many bars after a wick through the original invalidation, for a candle close back through that level. If this many bars close beyond the invalidation, the open is dropped.
 - `stop-to-entry` — optional `XX YY`, such as `50 5`. `XX` is above 0 and at most 100. `YY` is 0 or more and below `XX`. Moves the stop once.
 - `trailing-stop` — optional `XX YY`, such as `50 5`. Each value is above 0 and at most 100, and `YY` is below `XX`, so the trigger price stays ahead of the stop. Sets the stop back from the previous close, and tightens it on later closes.
 - `add-to-position` — optional `XX YY`, such as `50 25`. Each value is above 0 and at most 100. Adds that percent of free collateral once.
@@ -139,7 +140,7 @@ A backtest replays the idea across the window. This paper-trades BTC on 400 cand
 /trade-bot-hyperliquid-perp BTC 30m 400 donchian_breakout backtest momentum candlestick macd
 ```
 
-Live reads the KeyGen position and returns an unsigned payload when the idea calls for one. An open is a GTC limit at the trade idea entry. The stop and the target are included when that idea has them. A stop is a market trigger. A candlestick idea often has a stop and no target. An opposite idea cancels the resting stop and target, then closes with an immediate-or-cancel order one percent through the mark. If that close does not fill, the next run sends it again until the position is flat or a new idea is in the same direction:
+Live reads the KeyGen position and returns an unsigned payload when the idea calls for one. An open is a GTC limit at the trade idea entry. Pass `reclaim` to record that open first and place it later, after a wick through the original invalidation and a candle close back through that level. The reclaim limit is the latest closed candle close, or the current price when that is better and still between the original invalidation and the original entry. The stop is then the desk ATR offset from that new entry. The target is included when it is still beyond the new entry. A stop is a market trigger. A candlestick idea often has a stop and no target. An opposite idea cancels the resting stop and target, then closes with an immediate-or-cancel order one percent through the mark. If that close does not fill, the next run sends it again until the position is flat or a new idea is in the same direction:
 
 ```text
 /trade-bot-hyperliquid-perp HYPE 1h 200 z_score live
