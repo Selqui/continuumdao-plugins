@@ -7,7 +7,7 @@ import {
   resolveSweepOpen,
   sweepEntryPrice,
 } from '../extension/sweep-entry.js'
-import { backtest, parseReclaimBars } from '../extension/index.js'
+import { backtest, ideaIsBounce, parseReclaimBars } from '../extension/index.js'
 
 const hour = 3600 * 1000
 const start = Date.UTC(2026, 11, 19, 15, 0, 0)
@@ -48,7 +48,7 @@ test('the signal bar does not open, and a wick starts the watch', () => {
   assert.match(wicked.reason, /close back/)
 })
 
-test('a close back through the invalidation opens inside the original band', () => {
+test('a close back through the invalidation opens', () => {
   const armed = armSweep(idea, start)
   const wicked = advanceSweep(armed, [
     bar(0, 99, 101, 98, 99),
@@ -207,17 +207,166 @@ test('a backtest waits for the wick and the reclaim before it opens', async () =
   assert.equal(opened.entryPrice, 99)
 })
 
-test('an entry above the original entry waits', () => {
+test('a bounce is an inside-pattern entry', () => {
+  assert.equal(ideaIsBounce({
+    analysisSetup: { setup: { entryPhase: 'inside_pattern', entryOffsetMode: 'bounce' } },
+  }), true)
+  assert.equal(ideaIsBounce({
+    analysisSetup: { setup: { entryPhase: 'post_breakout_retest', entryOffsetMode: 'retest' } },
+  }), false)
+  assert.equal(ideaIsBounce({
+    analysisSetup: { setup: { entryPhase: 'post_breakout_immediate', entryOffsetMode: 'bounce' } },
+  }), false)
+})
+
+test('a backtest opens a bounce on the signal bar even when reclaim is passed', async () => {
+  const candles = Array.from({ length: 40 }, (_, i) => ({
+    timestampMs: start + i * hour,
+    open: 100,
+    high: 101,
+    low: 98,
+    close: 99,
+  }))
+  const result = await backtest({
+    candles,
+    interval: '1h',
+    percent: 50,
+    leverage: 10,
+    initialBalanceUsdc: '1000',
+    reclaimBars: 5,
+    settings: { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30, entryProximityAtrPeriod: 2 },
+    ideaAt: async () => ({
+      idea: {
+        status: 'clear',
+        side: 'long',
+        entry: { price: 100 },
+        invalidation: { price: 96 },
+        target: { price: 110 },
+        analysisSetup: { setup: { entryPhase: 'inside_pattern', entryOffsetMode: 'bounce' } },
+      },
+    }),
+  })
+  const opened = result.ledger.find((row) => row.status === 'opened')
+  assert.equal(opened.candle, 11)
+  assert.equal(opened.entryPrice, 100)
+})
+
+test('a bounce that breaks into a retest then waits for the reclaim', async () => {
+  const candles = Array.from({ length: 40 }, (_, i) => ({
+    timestampMs: start + i * hour,
+    open: 100,
+    high: 101,
+    low: i === 13 ? 95 : 98,
+    close: i === 13 ? 95.5 : 99,
+  }))
+  const result = await backtest({
+    candles,
+    interval: '1h',
+    percent: 50,
+    leverage: 10,
+    initialBalanceUsdc: '1000',
+    reclaimBars: 5,
+    settings: {
+      invalidationOffsetMode: 'atr',
+      invalidationOffsetPct: 30,
+      entryProximityAtrPeriod: 2,
+      entryMode: 'retest',
+      insideEntry: 'bounce',
+    },
+    ideaAt: async (i) => ({
+      idea: i < 12
+        ? {
+          status: 'clear',
+          side: 'long',
+          entry: { price: 97 },
+          invalidation: { price: 96 },
+          analysisSetup: { setup: { entryPhase: 'inside_pattern', entryOffsetMode: 'bounce' } },
+        }
+        : {
+          status: 'clear',
+          side: 'long',
+          entry: { price: 100 },
+          invalidation: { price: 96 },
+          target: { price: 110 },
+          analysisSetup: { setup: { entryPhase: 'post_breakout_retest', entryOffsetMode: 'retest' } },
+        },
+    }),
+  })
+  const opened = result.ledger.find((row) => row.status === 'opened')
+  assert.equal(opened.candle, 15)
+  assert.equal(opened.entryPrice, 99)
+})
+
+test('a break with entryMode immediate still waits for the reclaim', async () => {
+  const candles = Array.from({ length: 40 }, (_, i) => ({
+    timestampMs: start + i * hour,
+    open: 100,
+    high: 101,
+    low: i === 11 ? 95 : 98,
+    close: i === 11 ? 95.5 : 99,
+  }))
+  const result = await backtest({
+    candles,
+    interval: '1h',
+    percent: 50,
+    leverage: 10,
+    initialBalanceUsdc: '1000',
+    reclaimBars: 5,
+    settings: {
+      invalidationOffsetMode: 'atr',
+      invalidationOffsetPct: 30,
+      entryProximityAtrPeriod: 2,
+      entryMode: 'immediate',
+    },
+    ideaAt: async () => ({
+      idea: {
+        status: 'clear',
+        side: 'long',
+        entry: { price: 99 },
+        invalidation: { price: 96 },
+        target: { price: 110 },
+        analysisSetup: { setup: { entryPhase: 'post_breakout_immediate', entryOffsetMode: 'bounce' } },
+      },
+    }),
+  })
+  const opened = result.ledger.find((row) => row.status === 'opened')
+  assert.equal(opened.candle, 13)
+  assert.equal(opened.entryPrice, 99)
+})
+
+test('an entry above the original entry still opens', () => {
   const armed = armSweep(idea, start)
   const wicked = advanceSweep(armed, [
     bar(0, 99, 101, 98, 99),
     bar(1, 99, 99, 95, 95.5),
   ], start + 2 * hour, hour, 95.5)
-  const waited = advanceSweep(wicked.state, [
+  const opened = advanceSweep(wicked.state, [
     bar(0, 99, 101, 98, 99),
     bar(1, 99, 99, 95, 95.5),
     bar(2, 95.5, 102, 96.5, 101),
   ], start + 3 * hour, hour, 101)
-  assert.equal(waited.action, 'wait')
-  assert.match(waited.reason, /outside/)
+  assert.equal(opened.action, 'open')
+  assert.equal(opened.entry, 101)
+  const placed = resolveSweepOpen({
+    state: wicked.state,
+    idea: { status: 'clear', ...idea },
+    canArm: false,
+    rows: [
+      bar(0, 99, 101, 98, 99),
+      bar(1, 99, 99, 95, 95.5),
+      bar(2, 95.5, 102, 96.5, 101),
+    ],
+    nowMs: start + 3 * hour,
+    intervalMs: hour,
+    currentPrice: 101,
+    atr: 10,
+    reclaimBars: 5,
+    settings: { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 },
+  })
+  assert.equal(placed.action, 'open')
+  assert.equal(placed.entry, 101)
+  assert.equal(placed.stop, 101 - 10 * 0.3)
+  assert.ok(placed.stop < placed.entry)
+  assert.match(placed.reason, /limit is 101/)
+  assert.match(placed.reason, /ATR offset 98/)
 })

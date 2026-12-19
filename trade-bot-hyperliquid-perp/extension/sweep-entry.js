@@ -49,12 +49,8 @@ export function priceBeyond(side, price, invalidation) {
   return true
 }
 
-export function priceInBand(side, price, invalidation, originalEntry) {
-  const px = Number(price)
-  if (!(px > 0) || !(invalidation > 0) || !(originalEntry > 0)) return false
-  if (side === 'long') return px > invalidation && px <= originalEntry
-  if (side === 'short') return px < invalidation && px >= originalEntry
-  return false
+export function priceBackThrough(side, price, invalidation) {
+  return closedBackThrough(side, price, invalidation)
 }
 
 export function sweepEntryPrice(side, lastClose, current) {
@@ -155,11 +151,11 @@ export function advanceSweep(state, rows, nowMs, intervalMs, currentPrice, bars)
   }
   const last = closed.at(-1)
   const entry = sweepEntryPrice(next.side, last && last.close, currentPrice)
-  if (!priceInBand(next.side, entry, next.originalInvalidation, next.originalEntry)) {
+  if (!priceBackThrough(next.side, entry, next.originalInvalidation)) {
     return {
       action: 'wait',
       state: next,
-      reason: 'The entry price is outside the original invalidation and the original entry. The open waits.',
+      reason: 'The entry price is not back through the original invalidation. The open waits.',
     }
   }
   return { action: 'open', state: next, entry, reason: '' }
@@ -223,7 +219,7 @@ export function sweepNote(input) {
   }
   if (input && input.outside) {
     const limit = notePrice(input.entry)
-    return `The reclaim price ${limit} is outside the original invalidation and the original entry. The open waits.${tail}`
+    return `The reclaim price ${limit} is not back through the original invalidation. The open waits.${tail}`
   }
   if (input && input.noStop) {
     return `The ATR offset for the new stop could not be read. The open waits.${tail}`
@@ -338,7 +334,7 @@ export function resolveSweepOpen(input) {
         barsBeyond: barsBeyond(next, rows, nowMs, intervalMs),
         beyond: Boolean(next.reclaimed && priceBeyond(next.side, currentPrice, next.originalInvalidation)),
         outside: Boolean(next.reclaimed && !priceBeyond(next.side, currentPrice, next.originalInvalidation)
-          && !priceInBand(next.side, limit, next.originalInvalidation, next.originalEntry)),
+          && !priceBackThrough(next.side, limit, next.originalInvalidation)),
         entry: limit,
       }),
     }
