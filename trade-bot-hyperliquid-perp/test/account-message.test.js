@@ -223,6 +223,21 @@ test('a no-trade note follows the desk approach band', () => {
   assert.doesNotMatch(body, /Inside the approach band|Outside the approach band/)
 })
 
+test('a no-trade note keeps the reclaim wait when the idea is unclear', () => {
+  const body = noTradeNote({
+    reason: 'The original invalidation was wicked. 0 of 5 bars have closed beyond it. The open waits for a candle close back through that level. Original entry 47174. Original invalidation 46975.228571. Current price 46695.',
+    preferReason: true,
+    idea: {
+      status: 'unclear',
+      side: 'long',
+      unclearReason: 'The large pattern is registered. A smaller pattern sets the entry.',
+      analysisSetup: { setup: { patternName: 'Inverse Head and Shoulders' } },
+    },
+  }, null)
+  assert.match(body, /Original invalidation 46975.228571/)
+  assert.doesNotMatch(body, /The large pattern is registered/)
+})
+
 test('a no-trade note with no pattern still gives the reason', () => {
   assert.equal(noTradeNote({
     reason: 'No clear trade idea.',

@@ -191,9 +191,6 @@ export function sweepNote(input) {
     price ? `Current price ${price}` : '',
   ].filter(Boolean).join('. ')
   const tail = levels ? ` ${levels}.` : ''
-  if (input && input.action === 'drop' && input.changed) {
-    return `The trade idea changed. The waiting ${who}open was dropped.${tail}`
-  }
   if (input && input.action === 'drop') {
     const bars = reclaimBars(input.reclaimBars)
     return `${bars} bars closed beyond the original invalidation. The ${who}open was dropped.${tail}`
@@ -259,26 +256,14 @@ export function signalAtMs(rows, nowMs, intervalMs) {
   return barTimeMs(bar)
 }
 
-function clearSide(idea) {
-  return idea && idea.status === 'clear' && (idea.side === 'long' || idea.side === 'short') ? idea.side : null
-}
-
 export function resolveSweepOpen(input) {
   const rows = input && input.rows
   const nowMs = input && input.nowMs
   const intervalMs = input && input.intervalMs
   const currentPrice = input && input.currentPrice
   const idea = input && input.idea
-  const side = clearSide(idea)
   const bars = reclaimBars(input && input.reclaimBars)
   let state = input && input.state
-  if (state && side !== state.side) {
-    return {
-      action: 'drop',
-      state: null,
-      reason: sweepNote({ action: 'drop', changed: true, state, currentPrice, reclaimBars: bars }),
-    }
-  }
   if (!state) {
     if (!input || !input.canArm) return { action: 'none', state: null, reason: '' }
     const entry = Number(idea && idea.entry && idea.entry.price)

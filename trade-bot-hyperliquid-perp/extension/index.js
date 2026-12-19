@@ -2196,7 +2196,11 @@ export function noTradeNote(decision, analysis) {
   const label = tradeIdeaLabel(idea)
   const side = idea && (idea.side === 'long' || idea.side === 'short') ? idea.side : ''
   const top = [label, side].filter(Boolean).join(' ')
-  const why = sentence((idea && idea.unclearReason) || (decision && decision.reason))
+  const why = sentence(
+    decision && decision.preferReason && decision.reason
+      ? decision.reason
+      : ((idea && idea.unclearReason) || (decision && decision.reason)),
+  )
   const lines = ['No trade']
   if (top) lines.push(`Top idea: ${top}.`)
   if (why) lines.push(why)
@@ -3596,7 +3600,7 @@ export default async function plugin(pi) {
         let body = decisionNoteBody(events, primary.analysis, {
           idea: decision.idea,
         })
-        if (sweepNote && sweepOpened && body) body = `${body}\n${sweepNote}`
+        if (sweepNote && body) body = `${body}\n${sweepNote}`
         if (entryNote && entryBlocked && body) body = `${body}\n${entryNote}`
         if (body) {
           const posted = await postPositionNote(pi, body, keyGen.address, keyGen.keyGenId, {
@@ -3608,6 +3612,7 @@ export default async function plugin(pi) {
           const posted = await postNoTradeNote(pi, keyGen.address, keyGen.keyGenId, {
             idea: decision.idea,
             reason: liveReason,
+            preferReason: Boolean(sweepNote),
             position: book.position,
           }, primary.analysis)
           if (posted.error) return finish({ error: posted.error })
@@ -4469,7 +4474,11 @@ export async function backtest(input) {
           closeBook(price, bar && bar.timestampMs, 'signal', decision.candlestickPattern, i)
         }
       } else if (flatAtStart && !position) {
-        noteSkip((decision.idea && decision.idea.unclearReason) || decision.reason)
+        noteSkip(
+          input.reclaimBars > 0 && decision.decision === 'nothing' && decision.reason
+            ? decision.reason
+            : ((decision.idea && decision.idea.unclearReason) || decision.reason),
+        )
       }
     }
     const mark = price || entry

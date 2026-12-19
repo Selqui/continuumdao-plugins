@@ -334,6 +334,148 @@ test('a break with entryMode immediate still waits for the reclaim', async () =>
   assert.equal(opened.entryPrice, 99)
 })
 
+test('a stored wait keeps its levels when the idea is no longer clear', () => {
+  const recorded = resolveSweepOpen({
+    state: null,
+    idea: { status: 'clear', ...idea },
+    canArm: true,
+    rows: [bar(0, 99, 101, 98, 99)],
+    nowMs: start + hour,
+    intervalMs: hour,
+    currentPrice: 99,
+    atr: 10,
+    reclaimBars: 5,
+    settings: { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 },
+  })
+  const wicked = resolveSweepOpen({
+    state: recorded.state,
+    idea: { status: 'unclear', side: 'long', unclearReason: 'The pattern broke.' },
+    canArm: false,
+    rows: [
+      bar(0, 99, 101, 98, 99),
+      bar(1, 99, 99, 95, 95.5),
+    ],
+    nowMs: start + 2 * hour,
+    intervalMs: hour,
+    currentPrice: 95.5,
+    atr: 10,
+    reclaimBars: 5,
+    settings: { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 },
+  })
+  assert.equal(wicked.action, 'wait')
+  assert.equal(wicked.state.side, 'long')
+  assert.equal(wicked.state.originalEntry, 100)
+  assert.equal(wicked.state.originalInvalidation, 96)
+  assert.equal(wicked.state.target, 110)
+  assert.match(wicked.reason, /Original invalidation 96/)
+  const opened = resolveSweepOpen({
+    state: wicked.state,
+    idea: {
+      status: 'clear',
+      side: 'short',
+      entry: { price: 90 },
+      invalidation: { price: 94 },
+      target: { price: 80 },
+    },
+    canArm: true,
+    rows: [
+      bar(0, 99, 101, 98, 99),
+      bar(1, 99, 99, 95, 95.5),
+      bar(2, 95.5, 98, 95.4, 97.5),
+    ],
+    nowMs: start + 3 * hour,
+    intervalMs: hour,
+    currentPrice: 97.2,
+    atr: 10,
+    reclaimBars: 5,
+    settings: { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 },
+  })
+  assert.equal(opened.action, 'open')
+  assert.equal(opened.idea.side, 'long')
+  assert.equal(opened.entry, 97.2)
+  assert.equal(opened.stop, 97.2 - 10 * 0.3)
+  assert.equal(opened.idea.target.price, 110)
+})
+
+test('a backtest still opens the reclaim after the idea is no longer clear', async () => {
+  const candles = Array.from({ length: 40 }, (_, i) => ({
+    timestampMs: start + i * hour,
+    open: 100,
+    high: 101,
+    low: i === 11 ? 95 : 98,
+    close: i === 11 ? 95.5 : 99,
+  }))
+  const result = await backtest({
+    candles,
+    interval: '1h',
+    percent: 50,
+    leverage: 10,
+    initialBalanceUsdc: '1000',
+    reclaimBars: 5,
+    settings: { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30, entryProximityAtrPeriod: 2 },
+    ideaAt: async (i) => ({
+      idea: i < 11
+        ? {
+          status: 'clear',
+          side: 'long',
+          entry: { price: 100 },
+          invalidation: { price: 96 },
+          target: { price: 110 },
+        }
+        : {
+          status: 'unclear',
+          side: 'short',
+          unclearReason: 'The pattern broke.',
+          entry: { price: 90 },
+          invalidation: { price: 94 },
+        },
+    }),
+  })
+  const opened = result.ledger.find((row) => row.status === 'opened')
+  assert.equal(opened.candle, 13)
+  assert.equal(opened.entryPrice, 99)
+  assert.equal(opened.side, 'long')
+})
+
+test('a bounce during a stored wait opens and clears that wait', async () => {
+  const candles = Array.from({ length: 40 }, (_, i) => ({
+    timestampMs: start + i * hour,
+    open: 100,
+    high: 101,
+    low: 98,
+    close: 99,
+  }))
+  const result = await backtest({
+    candles,
+    interval: '1h',
+    percent: 50,
+    leverage: 10,
+    initialBalanceUsdc: '1000',
+    reclaimBars: 5,
+    settings: { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30, entryProximityAtrPeriod: 2 },
+    ideaAt: async (i) => ({
+      idea: i < 12
+        ? {
+          status: 'clear',
+          side: 'long',
+          entry: { price: 100 },
+          invalidation: { price: 96 },
+          target: { price: 110 },
+        }
+        : {
+          status: 'clear',
+          side: 'long',
+          entry: { price: 99 },
+          invalidation: { price: 96 },
+          analysisSetup: { setup: { entryPhase: 'inside_pattern', entryOffsetMode: 'bounce' } },
+        },
+    }),
+  })
+  const opened = result.ledger.find((row) => row.status === 'opened')
+  assert.equal(opened.candle, 13)
+  assert.equal(opened.entryPrice, 99)
+})
+
 test('an entry above the original entry still opens', () => {
   const armed = armSweep(idea, start)
   const wicked = advanceSweep(armed, [
