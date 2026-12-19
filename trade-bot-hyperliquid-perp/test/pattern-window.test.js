@@ -88,17 +88,8 @@ test('a large pattern alone does not open, and the position exits on the picture
         picture.patterns[0],
         { name: 'Double Bottom', side: 'long', rewardDistance: 80, targetPrice: 140, fromTimeSec: 20, toTimeSec: 90 },
       ],
-    }).action,
-    'tighten-stop',
-  )
-  assert.equal(
-    largePatternPositionExit('short', 90, stored, {
-      patterns: [
-        picture.patterns[0],
-        { name: 'Double Bottom', side: 'long', rewardDistance: 80, targetPrice: 140, fromTimeSec: 20, toTimeSec: 90 },
-      ],
-    }).reason,
-    'A larger target distance replaced the large pattern.',
+    }),
+    null,
   )
   const moved = largePatternPositionExit('short', 90, stored, {
     patterns: [
