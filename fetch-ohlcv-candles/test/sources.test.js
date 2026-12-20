@@ -17,8 +17,8 @@ test('two Hyperliquid markets expand to one series per interval', () => {
   const series = expandOhlcvSources(`
 sources:
   hyperliquid:
-    maxCandles: 2000
-    maxLookbackDays: 90
+    maxCandles: 3000
+    maxLookbackDays: 3001
     intervals: [15m, 1h]
     markets:
       - coin: ETH
@@ -49,7 +49,10 @@ test('the shipped YAML expands Derive perps and Arcus markets', () => {
   assert.deepEqual(planOhlcvSources(readFileSync(yamlPath, 'utf8')).disabled, [])
   assert.equal(derive[0].market, 'perp:ETH-PERP')
   assert.equal(derive[0].venueMarket, 'ETH-PERP')
-  assert.equal(derive[0].maxLookbackDays, 90)
+  assert.equal(derive[0].maxLookbackDays, 3001)
+  assert.equal(derive[0].maxCandles, 3000)
+  assert.equal(hyperliquid[0].maxCandles, 3000)
+  assert.equal(hyperliquid[0].maxLookbackDays, 3001)
   assert.equal(derive.some((row) => row.market === 'perp:BTC-PERP'), true)
   assert.equal(arcus[0].market, 'perp:ETH-USD')
   assert.equal(arcus.some((row) => row.market === 'perp:BTC-USD'), true)
@@ -65,7 +68,8 @@ test('the shipped YAML expands Derive perps and Arcus markets', () => {
   assert.equal(theGraph[0].market, 'preset:eth-usdc-0-3')
   assert.equal(theGraph[0].venueMarket, 'eth-usdc-0-3')
   assert.equal(theGraph[0].chainId, 1)
-  assert.equal(theGraph[0].maxLookbackDays, 365)
+  assert.equal(theGraph[0].maxLookbackDays, 3001)
+  assert.equal(theGraph[0].maxCandles, 3000)
   assert.equal(theGraph.some((row) => row.market === 'preset:eth-wbtc-0-3'), true)
 })
 

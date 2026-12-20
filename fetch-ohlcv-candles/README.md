@@ -63,11 +63,11 @@ The shipped file is all five sources on: Hyperliquid ETH and BTC, Derive ETH and
 
 | Source | Hard cap | Shipped YAML | Intervals the parser accepts |
 |---|---|---|---|
-| `hyperliquid` | 2000 bars, 90 days | 2000 / 90. ETH, BTC. `15m` `30m` `1h` `4h` `8h` `1d` `1w` `1M` | `1m` `3m` `5m` `15m` `30m` `1h` `2h` `4h` `8h` `12h` `1d` `3d` `1w` `1M` |
-| `derive` | 2000 bars, 90 days | 2000 / 90. ETH-PERP, BTC-PERP. `15m` `30m` `1h` `4h` `1d` `1w` | `1m` `5m` `15m` `30m` `1h` `4h` `1d` `1w` |
+| `hyperliquid` | 3000 bars, 3001 days | 3000 / 3001. ETH, BTC. `15m` `30m` `1h` `4h` `8h` `1d` `1w` `1M` | `1m` `3m` `5m` `15m` `30m` `1h` `2h` `4h` `8h` `12h` `1d` `3d` `1w` `1M` |
+| `derive` | 3000 bars, 3001 days | 3000 / 3001. ETH-PERP, BTC-PERP. `15m` `30m` `1h` `4h` `1d` `1w` | `1m` `5m` `15m` `30m` `1h` `4h` `1d` `1w` |
 | `arcus` | 1500 bars, no day cap | 1500, no `maxLookbackDays`, `pauseSeconds: 1`. ETH, BTC. `15m` `30m` `1h` `4h` `8h` `1d` `1w` | `1m` `3m` `5m` `15m` `30m` `1h` `2h` `4h` `8h` `12h` `1d` `3d` `1w` |
 | `gmx` | last 500 bars, no day cap | 500 bars and 5 days, so a 15-minute series does not ask for history GMX cannot return. `15m` `1h` `4h` `1d` `1w` | `1m` `5m` `15m` `1h` `4h` `1d` `1w` `1M` |
-| `the-graph` | 2000 bars, 365 days | 2000 / 365. Ethereum `eth-usdc-0-3` and `eth-wbtc-0-3`. `15m` `30m` `1h` `4h` `8h` `1d` `1w` `1M` | `1m` `5m` `15m` `30m` `1h` `2h` `4h` `6h` `8h` `12h` `1d` `2d` `3d` `1w` `1M` |
+| `the-graph` | 3000 bars, 3001 days | 3000 / 3001. Ethereum `eth-usdc-0-3` and `eth-wbtc-0-3`. `15m` `30m` `1h` `4h` `8h` `1d` `1w` `1M` | `1m` `5m` `15m` `30m` `1h` `2h` `4h` `6h` `8h` `12h` `1d` `2d` `3d` `1w` `1M` |
 
 One Arcus call of 1500 bars is about 15 days at `15m` and about 62 days at `1h`. The cron keeps walking back while each chunk returns bars and moves the earliest open time.
 

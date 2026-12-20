@@ -1,16 +1,16 @@
 sources:
   hyperliquid:
     enabled: true
-    maxCandles: 2000
-    maxLookbackDays: 90
+    maxCandles: 3000
+    maxLookbackDays: 3001
     intervals: [15m, 30m, 1h, 4h, 8h, 1d, 1w, 1M]
     markets:
       - coin: ETH
       - coin: BTC
   derive:
     enabled: true
-    maxCandles: 2000
-    maxLookbackDays: 90
+    maxCandles: 3000
+    maxLookbackDays: 3001
     intervals: [15m, 30m, 1h, 4h, 1d, 1w]
     markets:
       - currency: ETH
@@ -35,8 +35,8 @@ sources:
       - symbol: BTC/USD [WBTC.b-USDC]
   the-graph:
     enabled: true
-    maxCandles: 2000
-    maxLookbackDays: 365
+    maxCandles: 3000
+    maxLookbackDays: 3001
     intervals: [15m, 30m, 1h, 4h, 8h, 1d, 1w, 1M]
     markets:
       - chainId: 1
