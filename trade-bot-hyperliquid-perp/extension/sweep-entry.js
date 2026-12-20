@@ -1,4 +1,5 @@
 export const SWEEP_BARS = 5
+export const SWEEP_WICK_ATR_GAP = 0.25
 
 export function reclaimBars(value) {
   const n = Number(value)
@@ -87,7 +88,54 @@ export function armSweep(idea, signalAtMs) {
     target: target > 0 ? target : null,
     signalAtMs,
     wickAtMs: null,
+    wickExtreme: null,
     reclaimed: false,
+  }
+}
+
+export function sweepExtreme(side, rows, wickAtMs, intervalMs, currentPrice) {
+  if ((side !== 'long' && side !== 'short') || !(wickAtMs > 0)) return null
+  let extreme = null
+  const consider = (value) => {
+    const px = Number(value)
+    if (!(px > 0)) return
+    if (extreme == null) extreme = px
+    else extreme = side === 'long' ? Math.min(extreme, px) : Math.max(extreme, px)
+  }
+  for (const bar of rows || []) {
+    const start = barTimeMs(bar)
+    if (start == null) continue
+    const ends = intervalMs > 0 ? start + intervalMs : start
+    if (intervalMs > 0 ? ends <= wickAtMs : start < wickAtMs) continue
+    consider(side === 'long' ? bar.low : bar.high)
+  }
+  consider(currentPrice)
+  return extreme
+}
+
+export function wickStop(side, extreme, atr, gap = SWEEP_WICK_ATR_GAP) {
+  const px = Number(extreme)
+  const range = Number(atr)
+  const fraction = Number(gap)
+  if ((side !== 'long' && side !== 'short') || !(px > 0) || !(range > 0) || !(fraction > 0)) return null
+  const stop = side === 'long' ? px - range * fraction : side === 'short' ? px + range * fraction : null
+  return stop > 0 ? stop : null
+}
+
+function protectiveStop(side, entry, stop) {
+  return stop > 0 && (side === 'long' ? stop < entry : stop > entry)
+}
+
+export function reclaimStop(side, entry, extreme, atr, settings) {
+  const px = Number(entry)
+  const atrStop = offsetStop(side, px, atr, settings)
+  const beyondWick = wickStop(side, extreme, atr)
+  const stops = [atrStop, beyondWick].filter((stop) => protectiveStop(side, px, stop))
+  if (!stops.length) return null
+  const stop = side === 'long' ? Math.min(...stops) : Math.max(...stops)
+  return {
+    stop,
+    from: beyondWick != null && stop === beyondWick ? 'wick' : 'atr',
   }
 }
 
@@ -111,6 +159,9 @@ export function advanceSweep(state, rows, nowMs, intervalMs, currentPrice, bars)
   if (!next.wickAtMs && (wickBar || markWick)) {
     next.wickAtMs = wickBar ? barTimeMs(wickBar) : nowMs
     next.reclaimed = false
+  }
+  if (next.wickAtMs) {
+    next.wickExtreme = sweepExtreme(next.side, rows, next.wickAtMs, intervalMs, currentPrice)
   }
   if (!next.wickAtMs) {
     return {
@@ -198,7 +249,10 @@ export function sweepNote(input) {
   if (input && input.action === 'open') {
     const limit = notePrice(input.entry)
     const stop = notePrice(input.stop)
-    return `A candle closed back through the original invalidation. The ${who}limit is ${limit}. The stop is the ATR offset ${stop}.${tail}`
+    const stopText = input.stopFrom === 'wick'
+      ? `The stop is just beyond the sweep wick ${stop}`
+      : `The stop is the ATR offset ${stop}`
+    return `A candle closed back through the original invalidation. The ${who}limit is ${limit}. ${stopText}.${tail}`
   }
   if (input && input.recorded) {
     return `The ${who}open is recorded and not placed. It waits for a wick through the original invalidation.${tail}`
@@ -219,17 +273,17 @@ export function sweepNote(input) {
     return `The reclaim price ${limit} is not back through the original invalidation. The open waits.${tail}`
   }
   if (input && input.noStop) {
-    return `The ATR offset for the new stop could not be read. The open waits.${tail}`
+    return `The reclaim stop could not be read. The open waits.${tail}`
   }
   return `The ${who}open is waiting.${tail}`
 }
 
-export function sweepIdea(state, entry, stop) {
+export function sweepIdea(state, entry, stop, stopFrom) {
   const idea = {
     status: 'clear',
     side: state.side,
     entry: { price: entry, label: 'reclaim' },
-    invalidation: { price: stop, label: 'ATR offset' },
+    invalidation: { price: stop, label: stopFrom === 'wick' ? 'sweep wick' : 'ATR offset' },
   }
   const target = Number(state.target)
   if (state.side === 'long' && target > entry) idea.target = { price: target }
@@ -324,9 +378,11 @@ export function resolveSweepOpen(input) {
       }),
     }
   }
-  const stop = offsetStop(stepped.state.side, stepped.entry, input.atr, input.settings)
-  const protective = stop > 0 && (stepped.state.side === 'long' ? stop < stepped.entry : stop > stepped.entry)
-  if (!protective) {
+  const extreme = stepped.state.wickExtreme
+    || sweepExtreme(stepped.state.side, rows, stepped.state.wickAtMs, intervalMs, currentPrice)
+  const chosen = reclaimStop(stepped.state.side, stepped.entry, extreme, input.atr, input.settings)
+  const stop = chosen && chosen.stop
+  if (!protectiveStop(stepped.state.side, stepped.entry, stop)) {
     return {
       action: 'wait',
       state: stepped.state,
@@ -335,16 +391,17 @@ export function resolveSweepOpen(input) {
   }
   return {
     action: 'open',
-    state: stepped.state,
+    state: { ...stepped.state, wickExtreme: extreme },
     entry: stepped.entry,
     stop,
-    idea: sweepIdea(stepped.state, stepped.entry, stop),
+    idea: sweepIdea(stepped.state, stepped.entry, stop, chosen.from),
     reason: sweepNote({
       action: 'open',
       state: stepped.state,
       currentPrice,
       entry: stepped.entry,
       stop,
+      stopFrom: chosen.from,
     }),
   }
 }
