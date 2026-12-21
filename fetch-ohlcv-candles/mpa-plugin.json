@@ -1,7 +1,7 @@
 {
   "name": "fetch-ohlcv-candles",
   "version": "v1.0.0",
-  "description": "Fetches Hyperliquid, Derive, Arcus, GMX, and The Graph (Uniswap v4 pools) candles listed in skills/fetch-ohlcv-candles/ohlcv-sources.yaml into user_folder/data/databases/ohlcv.sqlite. enabled: false skips a source. Each run refreshes through now and fills one venue-sized slice of the oldest gap still inside maxCandles and maxLookbackDays. A short response is kept. Does not sign.",
+  "description": "Fetches Hyperliquid, Derive, Paradex, Arcus, GMX, and The Graph (Uniswap v4 pools) candles listed in skills/fetch-ohlcv-candles/ohlcv-sources.yaml into user_folder/data/databases/ohlcv.sqlite. enabled: false skips a source. Each run refreshes through now and fills one venue-sized slice of the oldest gap still inside maxCandles and maxLookbackDays. A short response is kept. Does not sign.",
   "skills": ["skills/fetch-ohlcv-candles"],
   "prompts": ["prompts/fetch-ohlcv-candles.md"],
   "entrypoint": "extension/index.js",
@@ -9,6 +9,7 @@
   "defiModules": [
     "protocols/evm/hyperliquid",
     "protocols/evm/derive",
+    "protocols/evm/paradex",
     "protocols/evm/arcus",
     "protocols/evm/gmx",
     "protocols/evm/uniswap-v4"

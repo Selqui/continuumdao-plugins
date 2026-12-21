@@ -25,6 +25,17 @@ const INTERVAL_MS = {
     '1d': 86_400_000,
     '1w': 604_800_000,
   },
+  paradex: {
+    '1m': 60_000,
+    '3m': 180_000,
+    '5m': 300_000,
+    '15m': 900_000,
+    '30m': 1_800_000,
+    '1h': 3_600_000,
+    '4h': 14_400_000,
+    '1d': 86_400_000,
+    '1w': 604_800_000,
+  },
   arcus: {
     '1m': 60_000,
     '3m': 180_000,
@@ -69,7 +80,7 @@ const INTERVAL_MS = {
   },
 }
 
-const DEFAULT_CHAIN = { hyperliquid: 999, derive: 1, arcus: 4663, gmx: 42161, 'the-graph': 1 }
+const DEFAULT_CHAIN = { hyperliquid: 999, derive: 1, paradex: 1, arcus: 4663, gmx: 42161, 'the-graph': 1 }
 
 /** YAML key `uniswap-v4` is the same candle source as `the-graph`. */
 const SOURCE_ID = { 'uniswap-v4': 'the-graph' }
@@ -229,6 +240,14 @@ function marketIdentity(source, market) {
       throw new Error(`Derive marketKind must be option, index, or perp`)
     }
     return { market: `${marketKind}:${venueMarket}`, coin: currency || venueMarket, marketKind, venueMarket }
+  }
+  if (source === 'paradex') {
+    const named = String(market.market ?? market.symbol ?? '').trim().toUpperCase()
+    const coin = String(market.coin ?? '').trim().toUpperCase()
+    const venueMarket = named || (coin ? (coin.includes('-') ? coin : `${coin}-USD-PERP`) : '')
+    if (!venueMarket) throw new Error('A Paradex market needs coin or market')
+    const marketKind = venueMarket.endsWith('-PERP') ? 'perp' : /-[CP]$/.test(venueMarket) ? 'option' : 'spot'
+    return { market: `${marketKind}:${venueMarket}`, coin: coin || venueMarket, marketKind, venueMarket }
   }
   if (source === 'arcus') {
     const coin = String(market.coin ?? market.market ?? '').trim()

@@ -13,12 +13,14 @@ export default async function plugin(pi) {
       }
       const hl = await pi.importDefi('protocols/evm/hyperliquid')
       const derive = await pi.importDefi('protocols/evm/derive')
+      const paradex = await pi.importDefi('protocols/evm/paradex')
       const arcus = await pi.importDefi('protocols/evm/arcus')
       const gmx = await pi.importDefi('protocols/evm/gmx')
       const uniswap = await pi.importDefi('protocols/evm/uniswap-v4')
       return runOhlcvSync({
         hl,
         derive,
+        paradex,
         arcus,
         gmx,
         uniswap,

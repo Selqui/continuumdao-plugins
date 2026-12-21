@@ -2,7 +2,7 @@
 
 Version **v1.0.0**.
 
-A cron message, or a chat turn, calls one tool and stores Hyperliquid, Derive, Arcus, GMX, and The Graph (Uniswap v4) candles in `user_folder/data/databases/ohlcv.sqlite`. Markets, intervals, `maxCandles`, `maxLookbackDays`, and `enabled` are set in `skills/fetch-ohlcv-candles/ohlcv-sources.yaml`. The tool creates the database when it is missing. It does not sign.
+A cron message, or a chat turn, calls one tool and stores Hyperliquid, Derive, Paradex, Arcus, GMX, and The Graph (Uniswap v4) candles in `user_folder/data/databases/ohlcv.sqlite`. Markets, intervals, `maxCandles`, `maxLookbackDays`, and `enabled` are set in `skills/fetch-ohlcv-candles/ohlcv-sources.yaml`. The tool creates the database when it is missing. It does not sign.
 
 Chart and agent candle fetches use that file when it exists. They ask the venue only for the missing tail and one fillable gap. If the file is absent, those fetches behave as they do today and do not create it. Copying the file to the same path on another node makes those reads work there. The destination needs a node library that includes the read path (`@continuumdao/ctm-mpc-defi` 0.2.77 or newer). The plugin is only required to keep filling the file.
 
@@ -12,13 +12,13 @@ Copy this directory to `user_folder/plugins/fetch-ohlcv-candles/` on the node. I
 
 The entrypoint must stay at `plugins/fetch-ohlcv-candles/extension/index.js`. That path is how the plugin finds the user folder when `MPC_AUTH_USER_FOLDER` is unset. The node sets that variable when it runs the plugin.
 
-Permissions are `net:https` and `user_folder:write`. The plugin loads five DeFi modules: Hyperliquid, Derive, Arcus, GMX, and Uniswap v4. It does not read or write the node database.
+Permissions are `net:https` and `user_folder:write`. The plugin loads six DeFi modules: Hyperliquid, Derive, Paradex, Arcus, GMX, and Uniswap v4. It does not read or write the node database.
 
 ## Tool
 
 The tool registered by the plugin is `fetch_ohlcv_candles`. The agent calls it as `plugin_fetch_ohlcv_candles_fetch_ohlcv_candles`. It takes no arguments. One call reads the skill YAML and syncs every enabled series.
 
-Load the skill `fetch-ohlcv-candles` once, then call the tool once. If the skill is already in the turn, do not call `agent_load_skill` again. A second identical load ends the turn before the tool runs. Do not call `ctm_hyperliquid_fetch_ohlcv`, `ctm_derive_fetch_ohlcv`, `ctm_arcus_fetch_ohlcv`, `ctm_gmx_fetch_ohlcv`, `ctm_uniswap_v4_fetch_ohlcv`, `load_defi_protocol`, or `agent_load_mcp_server` on that turn. Do not spawn a sub-agent. Do not sign.
+Load the skill `fetch-ohlcv-candles` once, then call the tool once. If the skill is already in the turn, do not call `agent_load_skill` again. A second identical load ends the turn before the tool runs. Do not call `ctm_hyperliquid_fetch_ohlcv`, `ctm_derive_fetch_ohlcv`, `ctm_paradex_fetch_ohlcv`, `ctm_arcus_fetch_ohlcv`, `ctm_gmx_fetch_ohlcv`, `ctm_uniswap_v4_fetch_ohlcv`, `load_defi_protocol`, or `agent_load_mcp_server` on that turn. Do not spawn a sub-agent. Do not sign.
 
 The call returns:
 
@@ -57,7 +57,7 @@ Edit `skills/fetch-ohlcv-candles/ohlcv-sources.yaml`. The parser accepts maps, d
 
 The YAML key `uniswap-v4` is stored as the source id `the-graph`. The shipped file uses `the-graph`.
 
-The shipped file is all five sources on: Hyperliquid ETH and BTC, Derive ETH and BTC perps, Arcus ETH and BTC, GMX ETH and BTC, and two Uniswap v4 Ethereum pools. That is 68 series.
+The shipped file is all six sources on: Hyperliquid ETH and BTC, Derive ETH and BTC perps, Paradex ETH and BTC perps, Arcus ETH and BTC, GMX ETH and BTC, and two Uniswap v4 Ethereum pools. That is 80 series.
 
 ### Venue caps and shipped settings
 
@@ -65,6 +65,7 @@ The shipped file is all five sources on: Hyperliquid ETH and BTC, Derive ETH and
 |---|---|---|---|
 | `hyperliquid` | 3000 bars, 3001 days | 3000 / 3001. ETH, BTC. `15m` `30m` `1h` `4h` `8h` `1d` `1w` `1M` | `1m` `3m` `5m` `15m` `30m` `1h` `2h` `4h` `8h` `12h` `1d` `3d` `1w` `1M` |
 | `derive` | 3000 bars, 3001 days | 3000 / 3001. ETH-PERP, BTC-PERP. `15m` `30m` `1h` `4h` `1d` `1w` | `1m` `5m` `15m` `30m` `1h` `4h` `1d` `1w` |
+| `paradex` | 3000 bars, 3001 days | 3000 / 3001. ETH-USD-PERP, BTC-USD-PERP. `15m` `30m` `1h` `4h` `1d` `1w` | `1m` `3m` `5m` `15m` `30m` `1h` `4h` `1d` `1w` |
 | `arcus` | 1500 bars, no day cap | 1500, no `maxLookbackDays`, `pauseSeconds: 1`. ETH, BTC. `15m` `30m` `1h` `4h` `8h` `1d` `1w` | `1m` `3m` `5m` `15m` `30m` `1h` `2h` `4h` `8h` `12h` `1d` `3d` `1w` |
 | `gmx` | last 500 bars, no day cap | 500 bars and 5 days, so a 15-minute series does not ask for history GMX cannot return. `15m` `1h` `4h` `1d` `1w` | `1m` `5m` `15m` `1h` `4h` `1d` `1w` `1M` |
 | `the-graph` | 3000 bars, 3001 days | 3000 / 3001. Ethereum `eth-usdc-0-3` and `eth-wbtc-0-3`. `15m` `30m` `1h` `4h` `8h` `1d` `1w` `1M` | `1m` `5m` `15m` `30m` `1h` `2h` `4h` `6h` `8h` `12h` `1d` `2d` `3d` `1w` `1M` |
@@ -73,12 +74,13 @@ One Arcus call of 1500 bars is about 15 days at `15m` and about 62 days at `1h`.
 
 ### Markets
 
-Each market is one list item. `chainId` on the market overrides `chainId` on the source. When both are omitted, the defaults are Hyperliquid `999`, Derive `1`, Arcus `4663`, GMX `42161`, and The Graph `1`.
+Each market is one list item. `chainId` on the market overrides `chainId` on the source. When both are omitted, the defaults are Hyperliquid `999`, Derive `1`, Paradex `1`, Arcus `4663`, GMX `42161`, and The Graph `1`.
 
 | Source | YAML fields | Stored `market` |
 |---|---|---|
 | Hyperliquid | `coin`, optional `dex` | The full coin. A builder perp is `coin: xyz:NVDA` with no `dex` field. `dex` is only for a bare coin, and it is not applied again when `coin` already contains `:`. |
 | Derive | `marketKind` (`perp`, `option`, or `index`) and `currency` or `instrumentName` | `perp:ETH-PERP` for `currency: ETH` and `marketKind: perp`. A full `instrumentName` is used as given. |
+| Paradex | `coin` or `market` | `perp:ETH-USD-PERP` when `coin` is `ETH`. A full `market` such as `BTC-USD-PERP` is kept. |
 | Arcus | `coin` | `perp:ETH-USD` when `coin` is `ETH`. A coin that already contains `-` is kept. |
 | GMX | `symbol` | The full API symbol. The shipped names are `ETH/USD [ETH-USDC]` and `BTC/USD [WBTC.b-USDC]`. |
 | The Graph | `poolPreset`, optional `quoteToken` | `preset:eth-usdc-0-3`. A `quoteToken` other than `token0` is appended, as `preset:<poolPreset>:<quote>`. |
@@ -95,7 +97,7 @@ The file is `user_folder/data/databases/ohlcv.sqlite`. One table, `candles`:
 
 | Column | Meaning |
 |---|---|
-| `source` | `hyperliquid`, `derive`, `arcus`, `gmx`, or `the-graph`. |
+| `source` | `hyperliquid`, `derive`, `paradex`, `arcus`, `gmx`, or `the-graph`. |
 | `chain_id` | Chain id used for that series. |
 | `market` | Market key from the table above. |
 | `interval` | Candle size, such as `1h`. |

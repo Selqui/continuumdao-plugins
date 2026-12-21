@@ -1,6 +1,6 @@
 ---
 name: fetch-ohlcv-candles
-description: Store Hyperliquid, Derive, Arcus, GMX, and The Graph (Uniswap v4) candles in the user-folder SQLite file. Load before the fetch-ohlcv-candles cron or a request to refresh that candle history.
+description: Store Hyperliquid, Derive, Paradex, Arcus, GMX, and The Graph (Uniswap v4) candles in the user-folder SQLite file. Load before the fetch-ohlcv-candles cron or a request to refresh that candle history.
 ---
 
 # fetch-ohlcv-candles
@@ -13,7 +13,7 @@ The call refreshes each series from the last stored bar through now, then fills 
 
 A failed fetch does not stop the run. The tool records it under `failures` with the source and the reason, then syncs the other sources. A missing API key, an auth error, or a venue that does not answer is recorded once for that source, and its remaining series are not requested again in this run. Tell the user each failure. Do not retry those sources on this turn.
 
-This plugin does not read or write the node database. It does not sign. Do not call `ctm_hyperliquid_fetch_ohlcv`, `ctm_derive_fetch_ohlcv`, `ctm_arcus_fetch_ohlcv`, `ctm_gmx_fetch_ohlcv`, or `ctm_uniswap_v4_fetch_ohlcv` on this turn.
+This plugin does not read or write the node database. It does not sign. Do not call `ctm_hyperliquid_fetch_ohlcv`, `ctm_derive_fetch_ohlcv`, `ctm_paradex_fetch_ohlcv`, `ctm_arcus_fetch_ohlcv`, `ctm_gmx_fetch_ohlcv`, or `ctm_uniswap_v4_fetch_ohlcv` on this turn.
 
 ## Cron
 

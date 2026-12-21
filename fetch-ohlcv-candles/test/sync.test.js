@@ -36,6 +36,7 @@ test('a source-wide failure is reported once and the other sources still sync', 
   const result = await runOhlcvSync({
     hl,
     derive: {},
+    paradex: {},
     arcus: {},
     gmx: {},
     uniswap: {
@@ -63,6 +64,7 @@ test('one market failure does not skip the next market on that source', async ()
   const result = await runOhlcvSync({
     hl,
     derive: {},
+    paradex: {},
     arcus: {},
     gmx: {
       async gmxFetchOhlcvCandlesFromVenue(args) {
@@ -99,6 +101,7 @@ test('YAML limits are passed on the sync call, which the host can await', async 
   const result = await runOhlcvSync({
     hl,
     derive: {},
+    paradex: {},
     arcus: {},
     gmx: {},
     uniswap: {},
@@ -127,6 +130,7 @@ test('pauseSeconds waits between venue requests and leaves other sources immedia
   await runOhlcvSync({
     hl,
     derive: {},
+    paradex: {},
     arcus: {
       async arcusFetchOhlcvCandlesFromVenue() {
         return []
@@ -166,6 +170,7 @@ test('a long gap list is summarized so the tool result stays small', async () =>
   const result = await runOhlcvSync({
     hl,
     derive: {},
+    paradex: {},
     arcus: {},
     gmx: {},
     uniswap: {},

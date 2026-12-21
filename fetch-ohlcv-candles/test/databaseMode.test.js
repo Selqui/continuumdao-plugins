@@ -50,6 +50,7 @@ test('a sync shares the database after the file is created', async () => {
   const result = await runOhlcvSync({
     hl,
     derive: {},
+    paradex: {},
     arcus: {},
     gmx: {},
     uniswap: {},

@@ -38,6 +38,15 @@ async function fetchVenue(series, window, libs, pace) {
       endTimeMs: window.endTimeMs,
     })
   }
+  if (series.source === 'paradex') {
+    return libs.paradex.paradexFetchOhlcvCandlesFromVenue({
+      chainId: series.chainId,
+      market: series.venueMarket,
+      interval: series.interval,
+      startTimeMs: window.startTimeMs,
+      endTimeMs: window.endTimeMs,
+    })
+  }
   if (series.source === 'arcus') {
     return libs.arcus.arcusFetchOhlcvCandlesFromVenue({
       chainId: series.chainId,
@@ -86,6 +95,7 @@ function isSourceWideFailure(message) {
 export async function runOhlcvSync({
   hl,
   derive,
+  paradex,
   arcus,
   gmx,
   uniswap,
@@ -132,7 +142,7 @@ export async function runOhlcvSync({
           },
           maxCandles: series.maxCandles,
           maxLookbackDays: series.maxLookbackDays,
-          liveFetch: (window) => fetchVenue(series, window, { hl, derive, arcus, gmx, uniswap }, pace),
+          liveFetch: (window) => fetchVenue(series, window, { hl, derive, paradex, arcus, gmx, uniswap }, pace),
         })
         results.push({
           series: label(series),
