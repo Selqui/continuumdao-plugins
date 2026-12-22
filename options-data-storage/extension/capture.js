@@ -1,4 +1,5 @@
 const INSTRUMENT_NAME_RE = /^([A-Z0-9]+)-(\d{8})-(\d+(?:\.\d+)?)-([CP])$/
+const PARADEX_NAME_RE = /^([A-Z0-9]+)-USD-(\d{1,2}[A-Z]{3}\d{2})-(\d+(?:\.\d+)?)-([CP])$/
 const CURRENCY_RE = /^[A-Z0-9]{2,12}$/
 const STRIKE_DECIMALS = 6
 const DAY_SECONDS = 24 * 60 * 60
@@ -33,7 +34,7 @@ function selectedVenues(value) {
   const names = []
   for (const item of splitTokens(value)) {
     const name = String(item).trim().toLowerCase()
-    if (name === 'derive' || name === 'rysk') names.push(name)
+    if (name === 'derive' || name === 'rysk' || name === 'paradex') names.push(name)
     else throw new Error(`unknown venue ${name}`)
   }
   if (!names.length) return ['derive']
@@ -133,6 +134,19 @@ export function parseDeriveName(value) {
     instrumentName: name,
     currency: match[1],
     expiryYmd: match[2],
+    strike: match[3],
+    optionType: match[4],
+  }
+}
+
+export function parseParadexName(value) {
+  const name = String(value ?? '').trim().toUpperCase()
+  const match = name.match(PARADEX_NAME_RE)
+  if (!match) return null
+  return {
+    instrumentName: name,
+    currency: match[1],
+    expiryToken: match[2],
     strike: match[3],
     optionType: match[4],
   }
@@ -279,6 +293,15 @@ function parseDeriveInput(item) {
   const raw = typeof item === 'string' ? item : item?.instrumentName ?? item?.currency ?? item?.underlying
   const text = String(raw ?? '').trim().toUpperCase()
   const named = parseDeriveName(text)
+  if (named) return { kind: 'name', ...named }
+  if (CURRENCY_RE.test(text)) return { kind: 'currency', currency: text }
+  return null
+}
+
+function parseParadexInput(item) {
+  const raw = typeof item === 'string' ? item : item?.instrumentName ?? item?.currency ?? item?.underlying
+  const text = String(raw ?? '').trim().toUpperCase()
+  const named = parseParadexName(text)
   if (named) return { kind: 'name', ...named }
   if (CURRENCY_RE.test(text)) return { kind: 'currency', currency: text }
   return null
@@ -440,8 +463,9 @@ function summaryOf(document) {
 }
 
 /**
- * Fetch Derive ladders and Rysk inventory plus quotes, then append one document
- * per venue and underlying. Callers inject the venue functions and the store.
+ * Fetch Derive ladders, Paradex books, and Rysk inventory plus quotes, then
+ * append one document per venue and underlying. Callers inject the venue
+ * functions and the store.
  */
 export async function storeOptionsData(input) {
   const args = input.args ?? {}
@@ -482,6 +506,10 @@ export async function storeOptionsData(input) {
   const ryskInput = [
     ...(venues.includes('rysk') ? shared : []),
     ...splitTokens(args.rysk),
+  ]
+  const paradexInput = [
+    ...(venues.includes('paradex') ? shared : []),
+    ...splitTokens(args.paradex),
   ]
 
   const groups = new Map()
@@ -675,8 +703,75 @@ export async function storeOptionsData(input) {
     documents.push(snapshot)
   }
 
+  const paradexNamed = new Map()
+  const paradexCurrencies = new Set()
+  const paradexBooks = new Set()
+  for (const item of paradexInput) {
+    const parsed = parseParadexInput(item)
+    if (!parsed) {
+      errors.push(`unrecognized Paradex instrument ${JSON.stringify(item)}`)
+      continue
+    }
+    paradexCurrencies.add(parsed.currency)
+    if (parsed.kind === 'currency') paradexBooks.add(parsed.currency)
+    else {
+      if (!paradexNamed.has(parsed.currency)) paradexNamed.set(parsed.currency, [])
+      const names = paradexNamed.get(parsed.currency)
+      if (!names.includes(parsed.instrumentName)) names.push(parsed.instrumentName)
+    }
+  }
+  for (const currency of paradexCurrencies) {
+    if (typeof input.fetchParadexTickers !== 'function') {
+      errors.push(`Paradex ${currency}: Paradex book reader is missing`)
+      continue
+    }
+    let summary
+    try {
+      summary = await input.fetchParadexTickers({ currency })
+    } catch (err) {
+      errors.push(`Paradex ${currency}: ${err instanceof Error ? err.message : String(err)}`)
+      continue
+    }
+    const rows = summary?.tickers ?? []
+    const requested = paradexNamed.get(currency) ?? []
+    const found = new Set(rows.map((row) => String(row.instrumentName ?? '').toUpperCase()))
+    for (const name of requested) {
+      if (!found.has(name)) errors.push(`Paradex book did not include ${name}`)
+    }
+    const namedRows = new Set(requested)
+    const kept = rows.filter((row) => {
+      if (!paradexBooks.has(currency)) {
+        const expiry = rowExpirySec(row)
+        const namedExpiry = requested.some((name) => {
+          const match = rows.find((item) => String(item.instrumentName ?? '').toUpperCase() === name)
+          return match && rowExpirySec(match) === expiry
+        })
+        if (!namedExpiry && !namedRows.has(String(row.instrumentName ?? '').toUpperCase())) return false
+      }
+      return keepDeriveRow(row, limits, namedRows)
+    })
+    if (!kept.length) {
+      if (paradexBooks.has(currency) || requested.length) {
+        errors.push(`Paradex ${currency}: no open expiries inside ${limits.minDays}-${limits.maxDays} days`)
+      }
+      continue
+    }
+    const snapshot = input.buildSnapshot({
+      ts,
+      now,
+      venue: 'paradex',
+      underlying: currency,
+      rows: kept,
+    })
+    snapshot.requested = requested.length && !paradexBooks.has(currency) ? requested : [currency, ...requested]
+    snapshot.limits = limitFields
+    snapshot.spreads = input.buildSpreads(snapshot, spreadsFor(args.spreads, 'paradex', currency))
+    await input.store.append(snapshot)
+    documents.push(snapshot)
+  }
+
   if (!documents.length && pruneBefore == null) {
-    const detail = errors.length ? errors.join('; ') : 'pass at least one Derive instrument name or one Rysk contract'
+    const detail = errors.length ? errors.join('; ') : 'pass at least one Derive instrument name, one Paradex name, or one Rysk contract'
     throw new Error(detail)
   }
   return {

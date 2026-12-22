@@ -1,6 +1,6 @@
 # options-charts
 
-Version **v1.0.0**.
+Version **v1.0.1**.
 
 One tool reads `user_folder/data/databases/options.sqlite` and returns a `continuum/figure/v1` document. The node app and the Telegram Mini App draw it. The plugin does not import Vega or Plotly, and it does not start a process.
 
@@ -9,14 +9,14 @@ The file is written by `options-data-storage`. This plugin only reads it. It doe
 The tool is `plugin_options_charts_show_options_chart`. The chat command is `/options-charts`. The grey text after it lists every argument. A required argument drops off once it is typed. An optional argument stays until its own word is typed.
 
 ```text
-/options-charts <underlying> [payoff|smile|smile3d|surface|surfaceFit|heston|term|risk|oiStrike|oiExpiry] <derive|rysk> [structure <name>] [size <n>] [legs <spec>] [slice]
+/options-charts <underlying> [payoff|smile|smile3d|surface|surfaceFit|heston|term|risk|oiStrike|oiExpiry] <derive|rysk|paradex> [structure <name>] [size <n>] [legs <spec>] [slice]
 ```
 
 ## Arguments
 
 - `underlying` — currency, such as `ETH` or `BTC`. Required. Stored in upper case.
 - `chart` — `payoff`, `smile`, `smile3d`, `surface`, `surfaceFit`, `heston`, `term`, `risk`, `oiStrike`, or `oiExpiry`. Required.
-- `venue` — `derive` or `rysk`. Required. Rysk draws only what that venue stored. A Rysk quote has a premium and no implied vol, bid, ask, or open interest, so the vol and open-interest charts are empty. A payoff uses that premium.
+- `venue` — `derive`, `rysk`, or `paradex`. Required. Rysk draws only what that venue stored. A Rysk quote has a premium and no implied vol, bid, ask, or open interest, so the vol and open-interest charts are empty. A payoff uses that premium. Paradex draws the stored BTC or ETH book, including mark implied vol and open interest when those fields were stored.
 - `structure` — payoff legs. `call`, `put`, `vertical`, `straddle`, `strangle`, `riskReversal`, `butterfly`, `ironCondor`, or `custom`. Default `call`.
 - `size` — multiplies every payoff leg. Default `1`.
 - `legs` — custom payoff text. Each leg is `call` or `put`, an optional `YYYYMMDD` expiry, a strike, and a size, such as `call 20261211 165 -1, call 20270115 190 1`. A leg without the date uses the selected expiry. Positive size is long. A strike with no stored mark uses premium 0. The figure window edits these legs in place.
@@ -172,6 +172,12 @@ BTC payoff on Rysk. The stored quotes are premiums, so this chart can draw:
 
 ```text
 /options-charts BTC payoff rysk
+```
+
+BTC smile on the stored Paradex book:
+
+```text
+/options-charts BTC smile paradex
 ```
 
 The figure window sends a later click. The chat command does not.

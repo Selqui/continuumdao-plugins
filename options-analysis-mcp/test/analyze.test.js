@@ -77,6 +77,35 @@ test('Derive mark vol round-trips and a thin strike drops out of the smile', () 
   assert.equal(one.row.side, 'inside')
 })
 
+test('a Paradex snapshot prices from the stored mark vol', () => {
+  const mark = black76({ type: 'call', strike: 40000, forward: 45000, vol: 0.5, time: 0.2, rate: 0 }).price
+  const store = memoryStore({
+    ts,
+    venue: 'paradex',
+    underlying: 'BTC',
+    tickers: [{
+      instrumentName: 'BTC-USD-15FEB27-40000-C',
+      type: 'call',
+      strike: 40000,
+      expiry,
+      time: 0.2,
+      index: 45000,
+      forward: 45000,
+      bid: mark - 10,
+      ask: mark + 10,
+      mark,
+      iv: 0.5,
+      delta: 0.55,
+      openInterest: 8,
+      volume: 2,
+    }],
+  })
+  const priced = priceOptions(store, { venue: 'paradex', underlying: 'btc', model: 'black76' })
+  assert.equal(priced.rows[0].side, 'inside')
+  const vols = impliedVolatility(store, { venue: 'paradex', underlying: 'BTC' })
+  assert.equal(vols.rows[0].ivVenue, 0.5)
+})
+
 test('Rysk has no liquidity, so a volume weight is ignored', () => {
   const mark = black76({ type: 'put', strike: 100, forward: 100, vol: 0.3, time: 0.2, rate: 0 }).price
   const store = memoryStore({

@@ -11,11 +11,30 @@ import {
   snapshotSmile,
 } from '@continuumdao/quantlib'
 
+function mergeSnapshots(docs) {
+  const first = docs[0]
+  if (docs.length === 1) return first
+  return {
+    ...first,
+    tickers: docs.flatMap((doc) => doc.tickers ?? []),
+    spreads: docs.flatMap((doc) => doc.spreads ?? []),
+  }
+}
+
 function requireSnapshot(store, venue, underlying, asOf) {
   const name = String(underlying ?? '').trim().toUpperCase()
   const book = String(venue ?? '').trim().toLowerCase()
-  if (book !== 'derive' && book !== 'rysk') throw new Error('venue must be derive or rysk.')
+  if (book !== 'derive' && book !== 'rysk' && book !== 'paradex') {
+    throw new Error('venue must be derive, rysk, or paradex.')
+  }
   if (!name) throw new Error('underlying is required.')
+  if (typeof store.history === 'function') {
+    const cutoff = asOf == null ? Number.POSITIVE_INFINITY : Number(asOf)
+    const eligible = store.history(book, name).filter((row) => Number(row.ts) <= cutoff)
+    if (!eligible.length) throw new Error(`no ${book} ${name} snapshot`)
+    const latestTs = Number(eligible[eligible.length - 1].ts)
+    return mergeSnapshots(eligible.filter((row) => Number(row.ts) === latestTs).map((row) => row.document))
+  }
   const snapshot = store.latest(book, name, asOf ?? null)
   if (!snapshot) throw new Error(`no ${book} ${name} snapshot`)
   return snapshot

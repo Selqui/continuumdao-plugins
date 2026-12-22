@@ -496,6 +496,73 @@ test('pruneBefore removes older snapshots and keeps the cutoff and this run', as
   }
 })
 
+test('Paradex BTC and ETH keep the open book, and a named contract outside the window stays', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'options-paradex-'))
+  const store = sqliteStore(root)
+  const day = 24 * 60 * 60
+  const mid = now + 30 * day
+  const far = now + 400 * day
+  const near = now + 12 * 60 * 60
+  try {
+    const result = await storeOptionsData({
+      now,
+      store,
+      buildSnapshot,
+      buildSpreads,
+      args: { venues: 'paradex', paradex: ['BTC', 'ETH', 'BTC-USD-1JAN28-20000-C'] },
+      fetchParadexTickers: async ({ currency }) => {
+        if (currency === 'BTC') {
+          return {
+            tickers: [
+              paradexRow('BTC-USD-15JAN27-40000-C', 40000, near, 0.4),
+              paradexRow('BTC-USD-15FEB27-40000-C', 40000, mid, 0.42),
+              paradexRow('BTC-USD-15FEB27-20000-C', 20000, mid, 0.99),
+              paradexRow('BTC-USD-1JAN28-20000-C', 20000, far, 0.01),
+            ],
+          }
+        }
+        return {
+          tickers: [
+            paradexRow('ETH-USD-15FEB27-3000-P', 3000, mid, -0.38, 'P'),
+          ],
+        }
+      },
+    })
+    assert.equal(result.errors.length, 0)
+    assert.equal(result.documents.length, 2)
+    const btc = (await store.load({ venue: 'paradex', underlying: 'BTC' }))[0]
+    assert.deepEqual(btc.tickers.map((item) => item.instrumentName).sort(), [
+      'BTC-USD-15FEB27-40000-C',
+      'BTC-USD-1JAN28-20000-C',
+    ])
+    assert.equal(btc.tickers.find((item) => item.instrumentName === 'BTC-USD-15FEB27-40000-C').iv, 0.55)
+    assert.equal(btc.tickers.find((item) => item.instrumentName === 'BTC-USD-15FEB27-40000-C').delta, 0.42)
+    const eth = (await store.load({ venue: 'paradex', underlying: 'ETH' }))[0]
+    assert.equal(eth.tickers[0].type, 'put')
+    assert.equal((await store.load({ venue: 'derive', underlying: 'BTC' })).length, 0)
+  } finally {
+    store.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+function paradexRow(name, strike, expirySec, delta, optionType = 'C') {
+  return {
+    instrumentName: name,
+    optionType,
+    strike,
+    expiry: expirySec,
+    indexPx: 100,
+    forward: 100,
+    bidPx: 2,
+    askPx: 2.4,
+    markPx: 2.2,
+    greeks: { iv: 0.55, delta, gamma: 0.01, vega: 0.2, theta: -0.01, rho: 0.02 },
+    openInterest: 4,
+    volume: 1,
+  }
+}
+
 function rowAt(name, strike, expirySec, delta) {
   return {
     instrumentName: name,

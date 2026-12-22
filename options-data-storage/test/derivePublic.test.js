@@ -15,7 +15,7 @@ test('the tool is registered without importing Derive', async () => {
     registerTool(tool) {
       names.push(tool.name)
       assert.equal(typeof tool.execute, 'function')
-      for (const key of ['underlyings', 'venues', 'derive', 'rysk', 'spreads']) {
+      for (const key of ['underlyings', 'venues', 'derive', 'rysk', 'paradex', 'spreads']) {
         assert.equal(tool.parameters.properties[key].type, 'array')
         assert.ok(tool.parameters.properties[key].items)
       }

@@ -2,14 +2,14 @@ import { openOptionsDatabase, optionsFigure } from '@continuumdao/quantlib'
 import { optionsDatabaseReady, userFolderFromEntrypoint } from './userFolder.js'
 
 const CHARTS = ['payoff', 'smile', 'smile3d', 'surface', 'surfaceFit', 'heston', 'term', 'risk', 'oiStrike', 'oiExpiry']
-const VENUES = ['derive', 'rysk']
+const VENUES = ['derive', 'rysk', 'paradex']
 
 export async function showOptionsChart(userFolder, args) {
   const chart = String(args?.chart ?? '').trim()
   const venue = String(args?.venue ?? '').trim().toLowerCase()
   const underlying = String(args?.underlying ?? '').trim().toUpperCase()
   if (!underlying) throw new Error('underlying is required')
-  if (!VENUES.includes(venue)) throw new Error('venue must be derive or rysk')
+  if (!VENUES.includes(venue)) throw new Error('venue must be derive, rysk, or paradex')
   if (!optionsDatabaseReady(userFolder)) throw new Error('options database is missing')
   const db = openOptionsDatabase(userFolder)
   try {
@@ -29,7 +29,7 @@ export default async function plugin(pi) {
       type: 'object',
       properties: {
         chart: { type: 'string', description: `One of ${CHARTS.join(', ')}.` },
-        venue: { type: 'string', description: 'derive or rysk. Required. Reads the snapshots stored for that venue.' },
+        venue: { type: 'string', description: 'derive, rysk, or paradex. Required. Reads the snapshots stored for that venue.' },
         underlying: { type: 'string', description: 'Underlying currency, such as ETH.' },
         action: {
           type: 'object',

@@ -1,7 +1,7 @@
 {
   "name": "@continuumdao/options-analysis-mcp",
-  "version": "0.1.2",
-  "description": "Optional Continuum MCP server that prices stored Derive and Rysk option snapshots.",
+  "version": "0.1.3",
+  "description": "Optional Continuum MCP server that prices stored Derive, Rysk, and Paradex option snapshots.",
   "license": "BSD-3-Clause",
   "type": "module",
   "bin": {

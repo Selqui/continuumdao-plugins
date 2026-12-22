@@ -19,7 +19,7 @@ import {
 } from './analyze.js'
 import { openOptionsDatabase, userFolderFromEnv } from './db.js'
 
-const venue = z.enum(['derive', 'rysk'])
+const venue = z.enum(['derive', 'rysk', 'paradex'])
 const model = z.enum(['black76', 'black-scholes', 'binomial', 'barone-adesi-whaley', 'heston', 'svi'])
 const weight = z.enum(['none', 'openInterest', 'volume'])
 
@@ -62,11 +62,11 @@ function run(fn) {
 }
 
 export function createOptionsAnalysisServer() {
-  const server = new McpServer({ name: 'options-analysis', version: '0.1.2' })
+  const server = new McpServer({ name: 'options-analysis', version: '0.1.3' })
   server.registerTool(
     'list_stored_options',
     {
-      description: 'List Derive and Rysk underlyings stored in the options database, with snapshot counts and the latest time.',
+      description: 'List Derive, Rysk, and Paradex underlyings stored in the options database, with snapshot counts and the latest time.',
       inputSchema: z.object({}).strict(),
     },
     run((store) => listStoredOptions(store)),
@@ -82,7 +82,7 @@ export function createOptionsAnalysisServer() {
   server.registerTool(
     'implied_volatility',
     {
-      description: 'Venue implied vol when the snapshot has one, plus implied vol inverted from the mark. Rysk has no venue vol.',
+      description: 'Venue implied vol when the snapshot has one, plus implied vol inverted from the mark. Rysk has no venue vol. Paradex stores mark implied vol.',
       inputSchema: z.object({ ...common, ...filter }).strict(),
     },
     run((store, input) => impliedVolatility(store, input)),
@@ -90,7 +90,7 @@ export function createOptionsAnalysisServer() {
   server.registerTool(
     'option_smile',
     {
-      description: 'Smile and smirk for one expiry or the whole snapshot. A thick expiry also gets an SVI fit. quoteStrikes reads that curve at strikes that are not listed. weight openInterest or volume on Derive. minOpenInterest and minVolume skip thin strikes. Rysk has no liquidity fields, so a requested weight is ignored.',
+      description: 'Smile and smirk for one expiry or the whole snapshot. A thick expiry also gets an SVI fit. quoteStrikes reads that curve at strikes that are not listed. weight openInterest or volume on Derive and Paradex. minOpenInterest and minVolume skip thin strikes. Rysk has no liquidity fields, so a requested weight is ignored.',
       inputSchema: z.object({
         ...common,
         expiry: z.number().optional(),

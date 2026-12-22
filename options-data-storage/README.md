@@ -1,14 +1,14 @@
 # options-data-storage
 
-Version **v1.0.6**.
+Version **v1.0.7**.
 
-A cron message, or a chat turn, calls one tool and appends Derive and Rysk option snapshots to a SQLite file in the user folder. A later backtest can price those snapshots with Black-76, a binomial tree, or Heston through `@continuumdao/quantlib`. Snapshots live in `user_folder/data/databases/options.sqlite`. The tool creates that directory and file when they are missing.
+A cron message, or a chat turn, calls one tool and appends Derive, Rysk, and Paradex option snapshots to a SQLite file in the user folder. A later backtest can price those snapshots with Black-76, a binomial tree, or Heston through `@continuumdao/quantlib`. Snapshots live in `user_folder/data/databases/options.sqlite`. The tool creates that directory and file when they are missing.
 
 ## What one call stores
 
-One call stores every named token on the venues named in that call. `underlyings` is the list, such as `["ETH", "BTC"]` or `"ETH, BTC"`. The default venue is Derive. Pass `venues` as `rysk`, or `derive, rysk`, to store those venues. A venue that is not named is not read. Each Derive expiry becomes one document. Each Rysk token and chain becomes one document. Documents from the same call share one timestamp. A failure on one token does not drop the others.
+One call stores every named token on the venues named in that call. `underlyings` is the list, such as `["ETH", "BTC"]` or `"ETH, BTC"`. The default venue is Derive. Pass `venues` as `rysk`, `paradex`, or `derive, rysk, paradex`, to store those venues. A venue that is not named is not read. Each Derive expiry becomes one document. Each Rysk token and chain becomes one document. Each Paradex underlying becomes one document. Documents from the same call share one timestamp. A failure on one token does not drop the others.
 
-`derive` and `rysk` still accept extra tokens and named contracts for that venue. Passing `rysk` names Rysk for those extra contracts.
+`derive`, `rysk`, and `paradex` still accept extra tokens and named contracts for that venue. Passing `rysk` names Rysk for those extra contracts. Passing `paradex` names Paradex for those extra contracts.
 
 On Derive, each token stores every open expiry inside the expiry window, then keeps the strikes inside the delta band. On Rysk, each token stores inventory and the at-the-money price for the expiries inside that window. It then quotes the two put strikes just below that price and the two call strikes just above it.
 
@@ -21,9 +21,10 @@ The tool is `plugin_options_data_storage_store_options_data`.
 | Argument | Default | Meaning |
 |---|---|---|
 | `underlyings` | none | Tokens stored on the named venues. `["ETH", "BTC"]` or `"ETH, BTC"`. |
-| `venues` | `derive` | `derive`, `rysk`, or both. A venue that is not named is not stored. |
+| `venues` | `derive` | `derive`, `rysk`, `paradex`, or a list of those. A venue that is not named is not stored. |
 | `derive` | none | Extra Derive tokens or names such as `ETH-20261225-3000-C`. |
 | `rysk` | none | Extra Rysk tokens. A token quotes the two puts below the money and the two calls above it. A contract object quotes that strike. |
+| `paradex` | none | Extra Paradex tokens or names such as `BTC-USD-1JAN27-30000-C`. BTC and ETH are the stored books. |
 | `expiryStartDays` | `1` | Start of the expiry window, in days from now. `minDays` is the same argument. |
 | `expiryDurationDays` | `179` | Length of that window, in days. The far edge is the start plus this duration. |
 | `maxDelta` | `0.95` | Largest absolute delta kept on a Derive ladder. |
@@ -74,6 +75,14 @@ An integer quote price is treated as strike-asset units with 6 decimals, which i
 
 A named Rysk expiry outside the window stays in the stored inventory, together with the expiries that passed the window.
 
+## Paradex
+
+`BTC` and `ETH` store every listed option for that currency whose expiry is inside the day window, then keep the strikes inside the delta band. A full name such as `BTC-USD-1JAN27-30000-C` is stored even when that contract sits outside the delta band or the expiry window. The other strikes on its expiry still have to pass both limits.
+
+The tool reads the public Paradex markets list and the `market=ALL` summary. It does not import the Paradex library, and it does not sign. A JWT is not required.
+
+Each stored ticker keeps bid, ask, mark, mark implied vol, delta, gamma, theta, vega, rho, underlying price, open interest, and volume. An empty bid or ask stays empty. Paradex does not publish bid implied vol or ask implied vol. The underlying price is stored as the index and the forward.
+
 ## Spreads
 
 `spreads` is optional. Each definition has `name` and `legs`. A leg has `instrumentName`, or `type`, `strike`, and `expiry`, plus `size`. Positive size is long. The long leg is bought at the ask and sold at the bid. The short leg is sold at the bid and bought at the ask.
@@ -90,7 +99,7 @@ The table is `option_snapshots`:
 |---|---|
 | `id` | Row id. Load order is `ts`, then `id`. |
 | `ts` | Snapshot time, unix seconds. |
-| `venue` | `derive` or `rysk`. |
+| `venue` | `derive`, `rysk`, or `paradex`. |
 | `underlying` | Currency, stored in upper case. |
 | `document` | The snapshot JSON. |
 
@@ -101,6 +110,8 @@ The JSON document is the object `buildSnapshot` returns, plus `requested` and `l
 A Derive document has `ts`, `venue`, `underlying`, `tickers`, `spreads`, `requested`, and `limits`. `requested` is the instrument names that were named, or the currency when the expiry came from a bare `ETH`.
 
 A Rysk document also has `spot` and `inventory`. `inventory` is the filtered strike and expiry map. `tickers` are the quotes. `requested` starts with the currency when the book was asked for, then one object per named contract.
+
+A Paradex document has `ts`, `venue`, `underlying`, `tickers`, `spreads`, `requested`, and `limits`. One document holds every kept expiry for that underlying.
 
 `limits` on every document is `{ minDelta, maxDelta, minDays, durationDays, maxDays }` for the call that wrote it. `minDays` is the start. `durationDays` is the length. `maxDays` is the far edge.
 
@@ -114,12 +125,12 @@ A node cron job is a scheduled agent message. This plugin does not register the 
 
 Derive books are read from the public Derive API. The plugin does not import the Derive library. That library loads `viem/accounts`, and the plugin host rejects the import before the storage tool can be registered. Rysk is imported only when the call names that venue.
 
-Names written after `derive` go in `derive`. Names written after `rysk` go in `rysk`. Pass `venues` as `derive, rysk`. Leave those names out of `underlyings`. A token in `underlyings` is stored on every named venue.
+Names written after `derive` go in `derive`. Names written after `rysk` go in `rysk`. Names written after `paradex` go in `paradex`. Pass `venues` as `derive, rysk, paradex`. Leave those names out of `underlyings`. A token in `underlyings` is stored on every named venue.
 
-This stores Derive `ETH`, `BTC`, `US100`, `US500`, and `VVV`, and Rysk `ETH` and `BTC`, at minute 45 of every hour. The schedule expression is `45 * * * *` in UTC. Rysk lists `ETH` and `BTC`. `WBTC` and `WETH` are not Rysk books. Bid, ask, mark, and width are already stored on every Derive ticker, so this call does not pass `spreads`. Naming `ETH` and `BTC` is enough. Each expiry is quoted as the two puts just below the at-the-money price and the two calls just above it. The expiry window and `maxDelta` stay at their defaults.
+This stores Derive `ETH`, `BTC`, `US100`, `US500`, and `VVV`, Rysk `ETH` and `BTC`, and Paradex `ETH` and `BTC`, at minute 45 of every hour. The schedule expression is `45 * * * *` in UTC. Rysk lists `ETH` and `BTC`. `WBTC` and `WETH` are not Rysk books. Bid, ask, mark, and width are already stored on every Derive and Paradex ticker, so this call does not pass `spreads`. Naming `ETH` and `BTC` is enough. Each Rysk expiry is quoted as the two puts just below the at-the-money price and the two calls just above it. The expiry window and `maxDelta` stay at their defaults.
 
 ```text
-Call plugin_options_data_storage_store_options_data once with venues ["derive", "rysk"], derive ["ETH", "BTC", "US100", "US500", "VVV"], and rysk ["ETH", "BTC"].
+Call plugin_options_data_storage_store_options_data once with venues ["derive", "rysk", "paradex"], derive ["ETH", "BTC", "US100", "US500", "VVV"], rysk ["ETH", "BTC"], and paradex ["ETH", "BTC"].
 ```
 
 Store ETH and BTC on Derive, the default venue, and drop snapshots from before 1 January 2026:
@@ -147,6 +158,8 @@ options-data-storage/
   mpa-plugin.json
   extension/index.js        tool registration
   extension/capture.js      venue reads, limits, snapshot build
+  extension/derivePublic.js public Derive reads
+  extension/paradexPublic.js public Paradex reads
   extension/sqliteStore.js  create, append, load
   extension/userFolder.js   user folder from the installed path
   skills/options-data-storage/SKILL.md
@@ -164,4 +177,4 @@ From this directory:
 npm test
 ```
 
-The tests create a temporary user folder, append a Derive ladder with Greeks and a call vertical, append Rysk quotes for a listed book, and check that a bare `ETH` drops expiries and deltas outside the defaults while a named contract outside the window is kept. They do not call Derive, Rysk, or Mongo. The test file imports `@continuumdao/quantlib` from `lib/quantlib` in this repository. The entrypoint imports the published package.
+The tests create a temporary user folder, append a Derive ladder with Greeks and a call vertical, append Rysk quotes for a listed book, append Paradex BTC and ETH tickers, and check that a bare `ETH` drops expiries and deltas outside the defaults while a named contract outside the window is kept. They do not call Derive, Rysk, Paradex, or Mongo. The test file imports `@continuumdao/quantlib` from `lib/quantlib` in this repository. The entrypoint imports the published package.

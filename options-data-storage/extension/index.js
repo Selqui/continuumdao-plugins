@@ -1,6 +1,7 @@
 import { buildSnapshot, buildSpreads } from '@continuumdao/quantlib'
 import { storeOptionsData } from './capture.js'
 import { fetchDeriveExpiries, fetchDeriveTickers } from './derivePublic.js'
+import { fetchParadexOptionBook, paradexTickersFor } from './paradexPublic.js'
 import { sqliteStore } from './sqliteStore.js'
 import { userFolderFromEntrypoint } from './userFolder.js'
 
@@ -19,7 +20,7 @@ export default async function plugin(pi) {
   // Register before any DeFi import. A thrown import used to discard this tool.
   pi.registerTool({
     name: 'store_options_data',
-    description: 'Store option snapshots for the named venues in one run. The default venue is Derive. Name rysk, or derive and rysk, to store those venues. underlyings accepts several tokens, such as ETH and BTC. expiryStartDays and expiryDurationDays set the expiry window from now. maxDelta is the largest absolute delta kept. A full Derive name stores that contract even outside those arguments. A Rysk token stores the at-the-money price, then quotes the two put strikes just below it and the two call strikes just above it for each expiry in the window. pruneBefore deletes snapshots older than a unix time or YYYY-MM-DD date. Does not sign.',
+    description: 'Store option snapshots for the named venues in one run. The default venue is Derive. Name rysk, paradex, or a list of those venues to store them. underlyings accepts several tokens, such as ETH and BTC. expiryStartDays and expiryDurationDays set the expiry window from now. maxDelta is the largest absolute delta kept. A full Derive or Paradex name stores that contract even outside those arguments. A Rysk token stores the at-the-money price, then quotes the two put strikes just below it and the two call strikes just above it for each expiry in the window. pruneBefore deletes snapshots older than a unix time or YYYY-MM-DD date. Does not sign.',
     parameters: {
       type: 'object',
       properties: {
@@ -31,7 +32,7 @@ export default async function plugin(pi) {
         venues: {
           type: 'array',
           ...arrayItems,
-          description: 'Venues to store. Default derive. Pass rysk, or derive and rysk. A venue that is not named is not stored.',
+          description: 'Venues to store. Default derive. Pass rysk, paradex, or a list such as derive, rysk, paradex. A venue that is not named is not stored.',
         },
         derive: {
           type: 'array',
@@ -42,6 +43,11 @@ export default async function plugin(pi) {
           type: 'array',
           ...arrayItems,
           description: 'Extra Rysk tokens, or a contract with underlying, strike, expiry, and isPut. A token quotes the two puts just below the at-the-money price and the two calls just above it, size 1, for each expiry in the window. A contract quotes that strike. chainId defaults to 1. quantity defaults to 1.',
+        },
+        paradex: {
+          type: 'array',
+          ...arrayItems,
+          description: 'Extra Paradex tokens or instrument names, such as BTC, ETH, or BTC-USD-1JAN27-30000-C. A named contract is stored even outside the limits.',
         },
         expiryStartDays: {
           type: 'number',
@@ -111,6 +117,7 @@ export default async function plugin(pi) {
         throw new Error(ryskError || 'Rysk library did not load')
       }
       const store = sqliteStore(userFolderFromEntrypoint(import.meta.url))
+      let paradexBook = null
       try {
         return await storeOptionsData({
           args: input,
@@ -121,6 +128,10 @@ export default async function plugin(pi) {
           buildSpreads,
           fetchDeriveExpiries,
           fetchDeriveTickers,
+          fetchParadexTickers: async ({ currency }) => {
+            if (!paradexBook) paradexBook = await fetchParadexOptionBook()
+            return paradexTickersFor(paradexBook, currency)
+          },
           fetchRyskInventory: (underlying) => (rysk ? rysk.ryskFetchInventorySummary({ underlying }) : ryskMissing()),
           fetchRyskAssets: (chainId) => (rysk ? rysk.ryskFetchAssetsSummary({ chainId }) : ryskMissing()),
           requestRyskQuote: (query) => (rysk ? rysk.ryskRequestQuote(query) : ryskMissing()),
