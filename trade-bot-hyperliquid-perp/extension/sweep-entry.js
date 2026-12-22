@@ -146,6 +146,15 @@ function barsFrom(rows, fromMs) {
   })
 }
 
+// The trigger candle is candle 0. Later closed candles are 1, 2, and so on.
+export function barsSinceTrigger(rows, signalAtMs, nowMs, intervalMs) {
+  if (!(signalAtMs > 0)) return 0
+  return closedRows(rows, nowMs, intervalMs).filter((bar) => {
+    const t = barTimeMs(bar)
+    return t != null && t > signalAtMs
+  }).length
+}
+
 export function advanceSweep(state, rows, nowMs, intervalMs, currentPrice, bars) {
   const limit = reclaimBars(bars)
   if (!state || (state.side !== 'long' && state.side !== 'short')) {
@@ -164,6 +173,14 @@ export function advanceSweep(state, rows, nowMs, intervalMs, currentPrice, bars)
     next.wickExtreme = sweepExtreme(next.side, rows, next.wickAtMs, intervalMs, currentPrice)
   }
   if (!next.wickAtMs) {
+    const passed = barsSinceTrigger(rows, next.signalAtMs, nowMs, intervalMs)
+    if (passed >= limit) {
+      return {
+        action: 'drop',
+        state: null,
+        reason: `No wick within ${limit} bars of the trigger candle. The open was dropped.`,
+      }
+    }
     return {
       action: 'wait',
       state: next,
@@ -243,6 +260,7 @@ export function sweepNote(input) {
   ].filter(Boolean).join('. ')
   const tail = levels ? ` ${levels}.` : ''
   if (input && input.action === 'drop') {
+    if (input.dropReason) return `${input.dropReason}${tail}`
     const bars = reclaimBars(input.reclaimBars)
     return `${bars} bars closed beyond the original invalidation. The ${who}open was dropped.${tail}`
   }
@@ -255,10 +273,13 @@ export function sweepNote(input) {
     return `A candle closed back through the original invalidation. The ${who}limit is ${limit}. ${stopText}.${tail}`
   }
   if (input && input.recorded) {
-    return `The ${who}open is recorded and not placed. It waits for a wick through the original invalidation.${tail}`
+    const bars = reclaimBars(input && input.reclaimBars)
+    return `The ${who}open is recorded and not placed. The trigger candle is candle 0. It waits up to ${bars} bars for a wick through the original invalidation. If those bars pass with no wick, the idea is dropped.${tail}`
   }
   if (state && !state.wickAtMs) {
-    return `The ${who}open is waiting for a wick through the original invalidation.${tail}`
+    const passed = Number(input && input.barsSinceTrigger) || 0
+    const bars = reclaimBars(input && input.reclaimBars)
+    return `The ${who}open is waiting for a wick through the original invalidation. The trigger candle is candle 0. ${passed} of ${bars} bars have passed. If those bars pass with no wick, the idea is dropped.${tail}`
   }
   if (state && !state.reclaimed) {
     const closed = Number(input && input.barsBeyond) || 0
@@ -334,6 +355,7 @@ export function resolveSweepOpen(input) {
           state: armed,
           currentPrice,
           reclaimBars: bars,
+          dropReason: stepped.reason,
           barsBeyond: barsBeyond(armed, rows, nowMs, intervalMs),
         }),
       }
@@ -348,6 +370,7 @@ export function resolveSweepOpen(input) {
         state: next,
         currentPrice,
         reclaimBars: bars,
+        barsSinceTrigger: barsSinceTrigger(rows, next.signalAtMs, nowMs, intervalMs),
         barsBeyond: barsBeyond(next, rows, nowMs, intervalMs),
         beyond: Boolean(next.reclaimed && priceBeyond(next.side, currentPrice, next.originalInvalidation)),
       }),
@@ -357,7 +380,13 @@ export function resolveSweepOpen(input) {
   if (stepped.action === 'drop') {
     return {
       ...stepped,
-      reason: sweepNote({ action: 'drop', state, currentPrice, reclaimBars: bars }),
+      reason: sweepNote({
+        action: 'drop',
+        state,
+        currentPrice,
+        reclaimBars: bars,
+        dropReason: stepped.reason,
+      }),
     }
   }
   if (stepped.action !== 'open') {
@@ -370,6 +399,7 @@ export function resolveSweepOpen(input) {
         state: next,
         currentPrice,
         reclaimBars: bars,
+        barsSinceTrigger: barsSinceTrigger(rows, next.signalAtMs, nowMs, intervalMs),
         barsBeyond: barsBeyond(next, rows, nowMs, intervalMs),
         beyond: Boolean(next.reclaimed && priceBeyond(next.side, currentPrice, next.originalInvalidation)),
         outside: Boolean(next.reclaimed && !priceBeyond(next.side, currentPrice, next.originalInvalidation)
