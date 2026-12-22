@@ -7,7 +7,6 @@ import {
   reclaimStop,
   resolveSweepOpen,
   sweepEntryPrice,
-  wickStop,
 } from '../extension/sweep-entry.js'
 import { backtest, ideaIsBounce, parseReclaimBars } from '../extension/index.js'
 
@@ -37,28 +36,14 @@ test('the new stop is the ATR offset from the new entry', () => {
   assert.equal(atrOffsetStop('short', 98, 10, 30), 101)
 })
 
-test('the reclaim stop sits just beyond the sweep wick', () => {
-  assert.equal(wickStop('long', 95, 10), 92.5)
-  assert.equal(wickStop('short', 105, 10), 107.5)
-  assert.deepEqual(
-    reclaimStop('long', 97.2, 95, 10, { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 }),
-    { stop: 92.5, from: 'wick' },
-  )
-  assert.deepEqual(
-    reclaimStop('short', 97.2, 105, 10, { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 }),
-    { stop: 107.5, from: 'wick' },
-  )
+test('the reclaim stop is the sweep wick itself', () => {
+  assert.deepEqual(reclaimStop('long', 97.2, 95), { stop: 95, from: 'wick' })
+  assert.deepEqual(reclaimStop('short', 97.2, 105), { stop: 105, from: 'wick' })
 })
 
-test('the ATR offset stays the minimum reclaim stop distance', () => {
-  assert.deepEqual(
-    reclaimStop('long', 96.1, 95.9, 10, { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 }),
-    { stop: 96.1 - 10 * 0.3, from: 'atr' },
-  )
-  assert.deepEqual(
-    reclaimStop('short', 103.9, 104.1, 10, { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 }),
-    { stop: 103.9 + 10 * 0.3, from: 'atr' },
-  )
+test('a reclaim stop on the wrong side of the entry is left off', () => {
+  assert.equal(reclaimStop('long', 94.5, 95), null)
+  assert.equal(reclaimStop('short', 105.5, 105), null)
 })
 
 test('no wick within the reclaim count drops the idea', () => {
@@ -225,10 +210,10 @@ test('the signal run records the open and does not place it', () => {
   })
   assert.equal(opened.action, 'open')
   assert.equal(opened.entry, 97.2)
-  assert.equal(opened.stop, 95 - 10 * 0.25)
+  assert.equal(opened.stop, 95)
   assert.equal(opened.idea.invalidation.label, 'sweep wick')
   assert.match(opened.reason, /limit is 97.2/)
-  assert.match(opened.reason, /sweep wick 92.5/)
+  assert.match(opened.reason, /sweep wick 95/)
 })
 
 test('a wait note names the original levels and the bars passed since the trigger', () => {
@@ -509,7 +494,7 @@ test('a stored wait keeps its levels when the idea is no longer clear', () => {
   assert.equal(opened.action, 'open')
   assert.equal(opened.idea.side, 'long')
   assert.equal(opened.entry, 97.2)
-  assert.equal(opened.stop, 95 - 10 * 0.25)
+  assert.equal(opened.stop, 95)
   assert.equal(opened.idea.target.price, 110)
 })
 
@@ -623,10 +608,10 @@ test('an entry above the original entry still opens', () => {
   })
   assert.equal(placed.action, 'open')
   assert.equal(placed.entry, 101)
-  assert.equal(placed.stop, 95 - 10 * 0.25)
+  assert.equal(placed.stop, 95)
   assert.ok(placed.stop < placed.entry)
   assert.match(placed.reason, /limit is 101/)
-  assert.match(placed.reason, /sweep wick 92.5/)
+  assert.match(placed.reason, /sweep wick 95/)
 })
 
 test('a later deeper sweep wick moves the reclaim stop', () => {
@@ -649,5 +634,5 @@ test('a later deeper sweep wick moves the reclaim stop', () => {
   })
   assert.equal(opened.action, 'open')
   assert.equal(opened.state.wickExtreme, 93)
-  assert.equal(opened.stop, 93 - 10 * 0.25)
+  assert.equal(opened.stop, 93)
 })

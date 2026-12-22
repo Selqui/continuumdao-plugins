@@ -1,5 +1,4 @@
 export const SWEEP_BARS = 5
-export const SWEEP_WICK_ATR_GAP = 0.25
 
 export function reclaimBars(value) {
   const n = Number(value)
@@ -113,30 +112,15 @@ export function sweepExtreme(side, rows, wickAtMs, intervalMs, currentPrice) {
   return extreme
 }
 
-export function wickStop(side, extreme, atr, gap = SWEEP_WICK_ATR_GAP) {
-  const px = Number(extreme)
-  const range = Number(atr)
-  const fraction = Number(gap)
-  if ((side !== 'long' && side !== 'short') || !(px > 0) || !(range > 0) || !(fraction > 0)) return null
-  const stop = side === 'long' ? px - range * fraction : side === 'short' ? px + range * fraction : null
-  return stop > 0 ? stop : null
-}
-
 function protectiveStop(side, entry, stop) {
   return stop > 0 && (side === 'long' ? stop < entry : stop > entry)
 }
 
-export function reclaimStop(side, entry, extreme, atr, settings) {
+export function reclaimStop(side, entry, extreme) {
   const px = Number(entry)
-  const atrStop = offsetStop(side, px, atr, settings)
-  const beyondWick = wickStop(side, extreme, atr)
-  const stops = [atrStop, beyondWick].filter((stop) => protectiveStop(side, px, stop))
-  if (!stops.length) return null
-  const stop = side === 'long' ? Math.min(...stops) : Math.max(...stops)
-  return {
-    stop,
-    from: beyondWick != null && stop === beyondWick ? 'wick' : 'atr',
-  }
+  const stop = Number(extreme)
+  if (!protectiveStop(side, px, stop)) return null
+  return { stop, from: 'wick' }
 }
 
 function barsFrom(rows, fromMs) {
@@ -270,7 +254,7 @@ export function sweepNote(input) {
     const limit = notePrice(input.entry)
     const stop = notePrice(input.stop)
     const stopText = input.stopFrom === 'wick'
-      ? `The stop is just beyond the sweep wick ${stop}`
+      ? `The stop is the sweep wick ${stop}`
       : `The stop is the ATR offset ${stop}`
     return `A candle closed back through the original invalidation. The ${who}limit is ${limit}. ${stopText}.${tail}`
   }
@@ -409,7 +393,7 @@ export function resolveSweepOpen(input) {
   }
   const extreme = stepped.state.wickExtreme
     || sweepExtreme(stepped.state.side, rows, stepped.state.wickAtMs, intervalMs, currentPrice)
-  const chosen = reclaimStop(stepped.state.side, stepped.entry, extreme, input.atr, input.settings)
+  const chosen = reclaimStop(stepped.state.side, stepped.entry, extreme)
   const stop = chosen && chosen.stop
   if (!protectiveStop(stepped.state.side, stepped.entry, stop)) {
     return {
