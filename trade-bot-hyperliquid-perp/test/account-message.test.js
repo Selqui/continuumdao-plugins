@@ -225,7 +225,7 @@ test('a no-trade note follows the desk approach band', () => {
 
 test('a no-trade note keeps the reclaim wait when the idea is unclear', () => {
   const body = noTradeNote({
-    reason: 'The original invalidation was wicked. 0 of 5 bars have closed beyond it. The open waits for a candle close back through that level. Original entry 47174. Original invalidation 46975.228571. Current price 46695.',
+    reason: 'The original invalidation was wicked. The trigger candle is candle 0. 1 of 5 bars have passed. The open waits for a candle close back through that level. Original entry 47174. Original invalidation 46975.228571. Current price 46695.',
     preferReason: true,
     idea: {
       status: 'unclear',

@@ -155,6 +155,17 @@ export function barsSinceTrigger(rows, signalAtMs, nowMs, intervalMs) {
   }).length
 }
 
+function candleIndex(signalAtMs, barMs, intervalMs) {
+  if (!(signalAtMs > 0) || !(barMs > 0) || barMs < signalAtMs) return null
+  if (!(intervalMs > 0)) return barMs === signalAtMs ? 0 : 1
+  return Math.round((barMs - signalAtMs) / intervalMs)
+}
+
+function inReclaimWindow(signalAtMs, barMs, intervalMs, limit) {
+  const idx = candleIndex(signalAtMs, barMs, intervalMs)
+  return idx != null && idx >= 0 && idx <= limit
+}
+
 export function advanceSweep(state, rows, nowMs, intervalMs, currentPrice, bars) {
   const limit = reclaimBars(bars)
   if (!state || (state.side !== 'long' && state.side !== 'short')) {
@@ -191,17 +202,19 @@ export function advanceSweep(state, rows, nowMs, intervalMs, currentPrice, bars)
     const t = barTimeMs(bar)
     return t != null && t >= next.wickAtMs
   })
-  const reclaim = afterWick.find((bar) => closedBackThrough(next.side, bar.close, next.originalInvalidation))
+  const reclaim = afterWick.find((bar) => (
+    closedBackThrough(next.side, bar.close, next.originalInvalidation)
+    && inReclaimWindow(next.signalAtMs, barTimeMs(bar), intervalMs, limit)
+  ))
   if (reclaim) next.reclaimed = true
   else next.reclaimed = false
   if (!next.reclaimed) {
-    const wickClosed = afterWick.length > 0 && barTimeMs(afterWick[0]) === next.wickAtMs
-    const later = wickClosed ? afterWick.length - 1 : afterWick.length
-    if (later >= limit) {
+    const passed = barsSinceTrigger(rows, next.signalAtMs, nowMs, intervalMs)
+    if (passed >= limit) {
       return {
         action: 'drop',
         state: null,
-        reason: `${limit} bars closed beyond the original invalidation. The open was dropped.`,
+        reason: `No candle close back through the original invalidation within ${limit} bars of the trigger candle. The open was dropped.`,
       }
     }
     return {
@@ -235,17 +248,6 @@ function notePrice(value) {
   return String(Number(n.toFixed(6)))
 }
 
-function barsBeyond(state, rows, nowMs, intervalMs) {
-  if (!state || !state.wickAtMs) return 0
-  const closed = closedRows(rows, nowMs, intervalMs)
-  const afterWick = closed.filter((bar) => {
-    const t = barTimeMs(bar)
-    return t != null && t >= state.wickAtMs
-  })
-  const wickClosed = afterWick.length > 0 && barTimeMs(afterWick[0]) === state.wickAtMs
-  return wickClosed ? Math.max(0, afterWick.length - 1) : afterWick.length
-}
-
 export function sweepNote(input) {
   const state = input && input.state
   const side = (state && state.side) || (input && input.side) || ''
@@ -262,7 +264,7 @@ export function sweepNote(input) {
   if (input && input.action === 'drop') {
     if (input.dropReason) return `${input.dropReason}${tail}`
     const bars = reclaimBars(input.reclaimBars)
-    return `${bars} bars closed beyond the original invalidation. The ${who}open was dropped.${tail}`
+    return `No candle close back through the original invalidation within ${bars} bars of the trigger candle. The ${who}open was dropped.${tail}`
   }
   if (input && input.action === 'open') {
     const limit = notePrice(input.entry)
@@ -282,9 +284,9 @@ export function sweepNote(input) {
     return `The ${who}open is waiting for a wick through the original invalidation. The trigger candle is candle 0. ${passed} of ${bars} bars have passed. If those bars pass with no wick, the idea is dropped.${tail}`
   }
   if (state && !state.reclaimed) {
-    const closed = Number(input && input.barsBeyond) || 0
+    const passed = Number(input && input.barsSinceTrigger) || 0
     const bars = reclaimBars(input.reclaimBars)
-    return `The original invalidation was wicked. ${closed} of ${bars} bars have closed beyond it. The open waits for a candle close back through that level.${tail}`
+    return `The original invalidation was wicked. The trigger candle is candle 0. ${passed} of ${bars} bars have passed. The open waits for a candle close back through that level.${tail}`
   }
   if (input && input.beyond) {
     return `A candle closed back through the original invalidation. Price is still beyond that level. The open waits.${tail}`
@@ -356,7 +358,6 @@ export function resolveSweepOpen(input) {
           currentPrice,
           reclaimBars: bars,
           dropReason: stepped.reason,
-          barsBeyond: barsBeyond(armed, rows, nowMs, intervalMs),
         }),
       }
     }
@@ -371,7 +372,6 @@ export function resolveSweepOpen(input) {
         currentPrice,
         reclaimBars: bars,
         barsSinceTrigger: barsSinceTrigger(rows, next.signalAtMs, nowMs, intervalMs),
-        barsBeyond: barsBeyond(next, rows, nowMs, intervalMs),
         beyond: Boolean(next.reclaimed && priceBeyond(next.side, currentPrice, next.originalInvalidation)),
       }),
     }
@@ -400,7 +400,6 @@ export function resolveSweepOpen(input) {
         currentPrice,
         reclaimBars: bars,
         barsSinceTrigger: barsSinceTrigger(rows, next.signalAtMs, nowMs, intervalMs),
-        barsBeyond: barsBeyond(next, rows, nowMs, intervalMs),
         beyond: Boolean(next.reclaimed && priceBeyond(next.side, currentPrice, next.originalInvalidation)),
         outside: Boolean(next.reclaimed && !priceBeyond(next.side, currentPrice, next.originalInvalidation)
           && !priceBackThrough(next.side, limit, next.originalInvalidation)),

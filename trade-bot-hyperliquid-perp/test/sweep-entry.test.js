@@ -102,13 +102,21 @@ test('no wick within the reclaim count drops the idea', () => {
   assert.match(expired.reason, /Original invalidation 96/)
 })
 
-test('a wick on the last reclaim bar still starts the watch', () => {
+test('a wick on the last reclaim bar still counts, and a close back on that bar opens', () => {
+  const rows = [bar(0, 99, 101, 98, 99)]
+  for (let i = 1; i <= 3; i += 1) rows.push(bar(i, 99, 101, 98, 99))
+  rows.push(bar(4, 99, 99, 95, 97))
+  const opened = advanceSweep(armSweep(idea, start), rows, start + 5 * hour, hour, 97, 4)
+  assert.equal(opened.action, 'open')
+})
+
+test('a wick on the last reclaim bar with no close back drops the idea', () => {
   const rows = [bar(0, 99, 101, 98, 99)]
   for (let i = 1; i <= 3; i += 1) rows.push(bar(i, 99, 101, 98, 99))
   rows.push(bar(4, 99, 99, 95, 95.5))
-  const wicked = advanceSweep(armSweep(idea, start), rows, start + 5 * hour, hour, 95.5, 4)
-  assert.equal(wicked.action, 'wait')
-  assert.match(wicked.reason, /close back/)
+  const dropped = advanceSweep(armSweep(idea, start), rows, start + 5 * hour, hour, 95.5, 4)
+  assert.equal(dropped.action, 'drop')
+  assert.match(dropped.reason, /No candle close back through the original invalidation within 4 bars of the trigger candle/)
 })
 
 test('the signal bar does not open, and a wick starts the watch', () => {
@@ -139,13 +147,15 @@ test('a close back through the invalidation opens', () => {
   assert.equal(opened.entry, 97.2)
 })
 
-test('five closes beyond the invalidation drop the open', () => {
+test('no reclaim close within the reclaim count drops the open', () => {
   let state = armSweep(idea, start)
   const rows = [bar(0, 99, 101, 98, 99), bar(1, 99, 99, 95, 95)]
-  for (let i = 2; i <= 6; i += 1) rows.push(bar(i, 95, 95.5, 94, 95))
-  const dropped = advanceSweep(state, rows, start + 7 * hour, hour, 95)
+  for (let i = 2; i <= 5; i += 1) rows.push(bar(i, 95, 95.5, 94, 95))
+  const waiting = advanceSweep(state, rows.slice(0, 5), start + 5 * hour, hour, 95)
+  assert.equal(waiting.action, 'wait')
+  const dropped = advanceSweep(state, rows, start + 6 * hour, hour, 95)
   assert.equal(dropped.action, 'drop')
-  assert.match(dropped.reason, /5 bars/)
+  assert.match(dropped.reason, /within 5 bars of the trigger candle/)
 })
 
 test('reclaim sets how many bars the open may wait', () => {
@@ -158,7 +168,7 @@ test('reclaim sets how many bars the open may wait', () => {
   for (let i = 2; i <= 3; i += 1) rows.push(bar(i, 95, 95.5, 94, 95))
   const dropped = advanceSweep(armSweep(idea, start), rows, start + 4 * hour, hour, 95, 2)
   assert.equal(dropped.action, 'drop')
-  assert.match(dropped.reason, /2 bars/)
+  assert.match(dropped.reason, /within 2 bars of the trigger candle/)
   const waiting = resolveSweepOpen({
     state: armSweep(idea, start),
     idea: { status: 'clear', ...idea },
@@ -172,7 +182,8 @@ test('reclaim sets how many bars the open may wait', () => {
     settings: { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 },
   })
   assert.equal(waiting.action, 'wait')
-  assert.match(waiting.reason, /0 of 2 bars/)
+  assert.match(waiting.reason, /trigger candle is candle 0/)
+  assert.match(waiting.reason, /1 of 2 bars have passed/)
 })
 
 test('the signal run records the open and does not place it', () => {
@@ -220,7 +231,7 @@ test('the signal run records the open and does not place it', () => {
   assert.match(opened.reason, /sweep wick 92.5/)
 })
 
-test('a wait note names the original levels and the bars already closed beyond', () => {
+test('a wait note names the original levels and the bars passed since the trigger', () => {
   const recorded = resolveSweepOpen({
     state: null,
     idea: { status: 'clear', ...idea },
@@ -250,9 +261,35 @@ test('a wait note names the original levels and the bars already closed beyond',
   })
   assert.equal(wicked.action, 'wait')
   assert.match(wicked.reason, /wicked/)
-  assert.match(wicked.reason, /0 of 5 bars/)
+  assert.match(wicked.reason, /trigger candle is candle 0/)
+  assert.match(wicked.reason, /1 of 5 bars have passed/)
   assert.match(wicked.reason, /Original invalidation 96/)
   assert.match(wicked.reason, /Current price 95.5/)
+})
+
+test('the wait note counts from the trigger candle after a wick', () => {
+  const noted = resolveSweepOpen({
+    state: armSweep(idea, start),
+    idea: { status: 'clear', ...idea },
+    canArm: false,
+    rows: [
+      bar(0, 99, 101, 98, 99),
+      bar(1, 99, 101, 98, 99),
+      bar(2, 99, 99, 95, 95.5),
+      bar(3, 95.5, 96.5, 94.8, 95.2),
+    ],
+    nowMs: start + 4 * hour,
+    intervalMs: hour,
+    currentPrice: 95.2,
+    atr: 10,
+    reclaimBars: 4,
+    settings: { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 },
+  })
+  assert.equal(noted.action, 'wait')
+  assert.match(noted.reason, /The original invalidation was wicked/)
+  assert.match(noted.reason, /trigger candle is candle 0/)
+  assert.match(noted.reason, /3 of 4 bars have passed/)
+  assert.doesNotMatch(noted.reason, /closed beyond/)
 })
 
 test('a backtest waits for the wick and the reclaim before it opens', async () => {
