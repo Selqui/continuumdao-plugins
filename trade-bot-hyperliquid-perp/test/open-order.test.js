@@ -36,6 +36,20 @@ test('a long keeps a stop below the entry and a target above it', () => {
   assert.equal(order.takeProfitTriggerPxHuman, '3400.000000')
 })
 
+test('a bounce open keeps the idea target', () => {
+  const order = openOrderFromIdea('BTC', {
+    side: 'long',
+    entry: { price: 47945 },
+    invalidation: { price: 47932 },
+    target: { price: 54267 },
+    analysisSetup: { setup: { entryPhase: 'inside_pattern', entryOffsetMode: 'bounce' } },
+  }, 0.02348, 5)
+  assert.equal(order.limitPxHuman, '47945.000000')
+  assert.equal(order.stopLossTriggerPxHuman, '47932.000000')
+  assert.equal(order.takeProfitTriggerPxHuman, '54267.000000')
+  assert.equal(order.payload.takeProfitTriggerPxHuman, '54267.000000')
+})
+
 test('a candlestick idea can carry a stop and no target', () => {
   const order = openOrderFromIdea('BTC', {
     side: 'short',

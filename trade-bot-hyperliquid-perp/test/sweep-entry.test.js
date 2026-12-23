@@ -352,6 +352,40 @@ test('a backtest opens a bounce on the signal bar even when reclaim is passed', 
   assert.equal(opened.entryPrice, 100)
 })
 
+test('a bounce backtest keeps the idea target and can close there', async () => {
+  const candles = Array.from({ length: 40 }, (_, i) => ({
+    timestampMs: start + i * hour,
+    open: 100,
+    high: i === 20 ? 111 : 101,
+    low: 98,
+    close: i === 20 ? 110 : 99,
+  }))
+  const result = await backtest({
+    candles,
+    interval: '1h',
+    percent: 50,
+    leverage: 10,
+    initialBalanceUsdc: '1000',
+    reclaimBars: 5,
+    settings: { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30, entryProximityAtrPeriod: 2 },
+    ideaAt: async () => ({
+      idea: {
+        status: 'clear',
+        side: 'long',
+        entry: { price: 100 },
+        invalidation: { price: 96 },
+        target: { price: 110 },
+        analysisSetup: { setup: { entryPhase: 'inside_pattern', entryOffsetMode: 'bounce' } },
+      },
+    }),
+  })
+  const opened = result.ledger.find((row) => row.status === 'opened')
+  const closed = result.ledger.find((row) => row.reason === 'target')
+  assert.equal(opened.candle, 11)
+  assert.equal(closed.exitPrice, 110)
+  assert.equal(closed.candle, 21)
+})
+
 test('a bounce that breaks into a retest then waits for the reclaim', async () => {
   const candles = Array.from({ length: 40 }, (_, i) => ({
     timestampMs: start + i * hour,
