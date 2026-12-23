@@ -46,7 +46,7 @@ test('a pennant bounce waits when the latest candle trades through the stop', ()
   assert.equal(wait.action, 'wait')
   assert.equal(wait.state.kind, 'flag-bounce')
   assert.match(wait.reason, /traded through the stop/)
-  assert.match(wait.reason, /later close back/)
+  assert.match(wait.reason, /closes in the bounce direction/)
 })
 
 test('the same candle close back does not open the pennant bounce', () => {
@@ -88,7 +88,7 @@ test('a later close back through the stop opens the pennant bounce', () => {
     state: armed.state,
     idea: pennant,
     canArm: true,
-    rows: [...leak, bar(1, 99, 100, 97, 99)],
+    rows: [...leak, bar(1, 98, 100, 97, 99)],
     nowMs: start + 2 * hour,
     intervalMs: hour,
     currentPrice: 99,
@@ -97,6 +97,31 @@ test('a later close back through the stop opens the pennant bounce', () => {
   assert.equal(opened.action, 'open')
   assert.equal(opened.entry, 100)
   assert.match(opened.reason, /later candle closed back/)
+})
+
+test('a later down close back through the stop does not open the pennant bounce', () => {
+  const leak = [bar(0, 100, 101, 96, 99)]
+  const armed = resolveFlagBounceWait({
+    idea: pennant,
+    canArm: true,
+    rows: leak,
+    nowMs: start + hour,
+    intervalMs: hour,
+    currentPrice: 99,
+    reclaimBars: 4,
+  })
+  const waiting = resolveFlagBounceWait({
+    state: armed.state,
+    idea: pennant,
+    canArm: true,
+    rows: [...leak, bar(1, 100, 100, 97, 99)],
+    nowMs: start + 2 * hour,
+    intervalMs: hour,
+    currentPrice: 99,
+    reclaimBars: 4,
+  })
+  assert.equal(waiting.action, 'wait')
+  assert.match(waiting.reason, /closes in the bounce direction/)
 })
 
 test('a pennant bounce waits when the latest candle spans both sides', () => {
@@ -162,7 +187,7 @@ test('a clean pennant bounce does not start the wait', () => {
 test('a pennant bounce backtest waits after a stop wick and opens on a later close', async () => {
   const candles = Array.from({ length: 40 }, (_, i) => ({
     timestampMs: start + i * hour,
-    open: 100,
+    open: i === 11 ? 98 : 100,
     high: 101,
     low: i === 10 ? 96 : 98,
     close: 99,
