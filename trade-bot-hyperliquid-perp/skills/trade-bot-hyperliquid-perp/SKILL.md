@@ -49,7 +49,7 @@ Interactive chart analysis stays available. A later message that asks for a char
 | Open perpetual already in that direction, levels unchanged, and no rule is due | do nothing |
 | No clear idea, or momentum, candlestick, or macd is on and does not confirm an open, and no unfilled entry is resting, and no close is still waiting on an open position | do nothing. A stored reclaim wait still judges its original prices, and a reclaim close can still open |
 
-An inside bounce whose earlier bars have wicked through the entry trendline uses that line as the stop. A wick that only touches the line does not. The latest bar does not count. The stop stays on the protective side of the mark. An open position gets that stop as one `update-levels` when it is tighter than the resting stop.
+An inside bounce stop sits the desk invalidation offset beyond the entry trendline. With `invalidationOffsetMode` `atr`, that offset is `invalidationOffsetPct` percent of one ATR. A long stop is that distance below the line, and a short stop is that distance above it. The stop stays on the protective side of the mark. An open position gets that stop as one `update-levels` when it is tighter than the resting stop.
 
 A bounce open keeps the idea target. That target is the same one the pattern would use after a break on the far side. The order includes `takeProfitTriggerPxHuman` when that target is still beyond the entry. A later far-line turn can still close the bounce.
 

@@ -25,6 +25,7 @@ import {
   closedRows,
   intervalMsFromHours,
   priceBeyond,
+  offsetStop,
   reclaimBars,
   resolveSweepOpen,
   wickedThrough,
@@ -1075,36 +1076,54 @@ function limitProximitySettings(settings) {
   return { mode, pct }
 }
 
-// A wick through the entry line means the bounce is already leaking. The stop
-// then sits on that line. A print that only touches the line does not count,
-// and the latest bar is not a previous bar.
-export function bounceWickStop(analysis, idea, bars) {
+function bounceNearLine(analysis, idea, bars) {
   const { id, phase, pattern } = patternRecord(analysis, idea)
   if (!id || phase !== 'inside_pattern' || !pattern || !BOUNCE_PATTERNS.has(id)) return null
   const side = idea && idea.side
   if (side !== 'long' && side !== 'short') return null
   const pair = boundaryPair(pattern.lines, side)
   if (!pair) return null
-  const line = pair.other
   const rows = (bars || []).filter((bar) => barTimeSec(bar) > 0 && bar.high != null && bar.low != null)
-  if (rows.length < 2) return null
-  const start = Math.min(line.pointA.timeSec, line.pointB.timeSec)
+  if (!rows.length) return null
+  return { side, line: pair.other, rows }
+}
+
+export function bounceNearLinePrice(analysis, idea, bars) {
+  const near = bounceNearLine(analysis, idea, bars)
+  if (!near) return null
+  const price = segmentPriceAt(near.line, barTimeSec(near.rows[near.rows.length - 1]))
+  return price > 0 ? price : null
+}
+
+export function bounceOffsetStop(analysis, idea, bars, atr, settings) {
+  const near = bounceNearLine(analysis, idea, bars)
+  const line = bounceNearLinePrice(analysis, idea, bars)
+  if (!near || !(line > 0)) return null
+  return offsetStop(near.side, line, atr, settings)
+}
+
+// A wick through the entry line means the bounce is already leaking. A print
+// that only touches the line does not count, and the latest bar is not a
+// previous bar. The returned price is the line itself.
+export function bounceWickStop(analysis, idea, bars) {
+  const near = bounceNearLine(analysis, idea, bars)
+  if (!near || near.rows.length < 2) return null
+  const start = Math.min(near.line.pointA.timeSec, near.line.pointB.timeSec)
   let wicked = false
-  for (const bar of rows.slice(0, -1)) {
+  for (const bar of near.rows.slice(0, -1)) {
     const time = barTimeSec(bar)
     if (!(time >= start)) continue
-    const level = segmentPriceAt(line, time)
+    const level = segmentPriceAt(near.line, time)
     if (!(level > 0)) continue
-    if (side === 'long' && bar.low < level) wicked = true
-    if (side === 'short' && bar.high > level) wicked = true
+    if (near.side === 'long' && bar.low < level) wicked = true
+    if (near.side === 'short' && bar.high > level) wicked = true
     if (wicked) break
   }
   if (!wicked) return null
-  const stop = segmentPriceAt(line, barTimeSec(rows[rows.length - 1]))
-  return stop > 0 ? stop : null
+  return bounceNearLinePrice(analysis, idea, bars)
 }
 
-function applyBounceWickStop(idea, stop, close) {
+function applyBounceStop(idea, stop, close, label) {
   if (!idea || !(stop > 0)) return false
   const side = idea.side
   if (side !== 'long' && side !== 'short') return false
@@ -1115,7 +1134,7 @@ function applyBounceWickStop(idea, stop, close) {
     idea.entry = { ...(idea.entry || {}), price: close }
     entry = close
   }
-  idea.invalidation = { ...(idea.invalidation || {}), price: stop, label: 'trendline' }
+  idea.invalidation = { ...(idea.invalidation || {}), price: stop, label: label || 'ATR offset' }
   return true
 }
 
@@ -3322,11 +3341,12 @@ export default async function plugin(pi) {
         }
       }
       let bounceLineStop = null
-      if (analysisType === 'chart_patterns' && decision.idea) {
-        const lineStop = bounceWickStop(primary.analysis, decision.idea, rows)
-        if (lineStop) {
-          bounceLineStop = lineStop
-          if (!book.position && applyBounceWickStop(decision.idea, lineStop, lastClose) && decision.decision === 'open') {
+      if (analysisType === 'chart_patterns' && decision.idea && ideaIsBounce(decision.idea)) {
+        const atr = averageTrueRange(rows, atrPeriodFromSettings(settings))
+        const offsetStopPrice = bounceOffsetStop(primary.analysis, decision.idea, rows, atr, settings)
+        if (offsetStopPrice) {
+          bounceLineStop = offsetStopPrice
+          if (!book.position && applyBounceStop(decision.idea, offsetStopPrice, lastClose, 'ATR offset') && decision.decision === 'open') {
             entry = ideaEntryPrice(decision.idea)
           }
         }
@@ -3666,7 +3686,7 @@ export default async function plugin(pi) {
           const resting = await restingTriggers(hl, chainId, keyGen.address, market, book.position === 'long', book.entry)
           if (resting.known && stopTightens(book.position, bounceLineStop, resting.stop) && !pricesMatch(bounceLineStop, resting.stop)) {
             levelChange = { stop: bounceLineStop, target: null }
-            pictureStopReason = 'A wick through the trendline. The stop sits on that line.'
+            pictureStopReason = 'The bounce stop sits the desk invalidation offset beyond the trendline.'
           }
         }
       }
@@ -4498,12 +4518,15 @@ export async function backtest(input) {
     const price = bar && bar.close
     const flatAtStart = !position
     if (input.analysisType === 'chart_patterns' && primary && primary.idea && !primary.error) {
-      const lineStop = bounceWickStop(primary.analysis, primary.idea, slice)
-      if (lineStop && !position) applyBounceWickStop(primary.idea, lineStop, price)
-      if (lineStop && position && qty > 0 && primary.idea.side === position && levels) {
-        const beyondPrice = position === 'long' ? lineStop < price : lineStop > price
-        if (beyondPrice && stopTightens(position, lineStop, levels.invalidation)) {
-          levels.invalidation = lineStop
+      if (ideaIsBounce(primary.idea)) {
+        const atr = averageTrueRange(slice, atrPeriodFromSettings(input.settings))
+        const lineStop = bounceOffsetStop(primary.analysis, primary.idea, slice, atr, input.settings)
+        if (lineStop && !position) applyBounceStop(primary.idea, lineStop, price, 'ATR offset')
+        if (lineStop && position && qty > 0 && primary.idea.side === position && levels) {
+          const beyondPrice = position === 'long' ? lineStop < price : lineStop > price
+          if (beyondPrice && stopTightens(position, lineStop, levels.invalidation)) {
+            levels.invalidation = lineStop
+          }
         }
       }
     }

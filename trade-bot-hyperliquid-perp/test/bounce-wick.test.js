@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { bounceWickStop } from '../extension/index.js'
+import { bounceOffsetStop, bounceWickStop } from '../extension/index.js'
 
 function analysis() {
   return {
@@ -70,4 +70,26 @@ test('a wick before the trendline starts does not count', () => {
   const rows = bars()
   rows.unshift({ timeSec: 500, high: 120, low: 90, close: 105 })
   assert.equal(bounceWickStop(analysis(), idea('short'), rows), null)
+})
+
+test('a long bounce stop sits the ATR offset below the support line', () => {
+  const stop = bounceOffsetStop(
+    analysis(),
+    idea('long'),
+    bars(),
+    10,
+    { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 },
+  )
+  assert.equal(stop, 97)
+})
+
+test('a short bounce stop sits the ATR offset above the resistance line', () => {
+  const stop = bounceOffsetStop(
+    analysis(),
+    idea('short'),
+    bars(),
+    10,
+    { invalidationOffsetMode: 'atr', invalidationOffsetPct: 30 },
+  )
+  assert.equal(stop, 113)
 })
