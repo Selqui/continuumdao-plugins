@@ -19,9 +19,15 @@ import {
   markStopBlock,
 } from './entry-book.js'
 import {
+  barTimeMs,
+  barsSinceTrigger,
+  closedBackThrough,
   closedRows,
   intervalMsFromHours,
+  priceBeyond,
+  reclaimBars,
   resolveSweepOpen,
+  wickedThrough,
 } from './sweep-entry.js'
 
 const CHAIN_ID = 999
@@ -1254,6 +1260,187 @@ export function earlyBounceStopHit(watch, bars) {
 export function ideaIsBounce(idea) {
   const setup = idea && idea.analysisSetup && idea.analysisSetup.setup
   return Boolean(setup && setup.entryPhase === 'inside_pattern')
+}
+
+const FLAG_BOUNCE_PATTERNS = new Set([
+  'pennant_bullish',
+  'pennant_bearish',
+  'flag_bullish',
+  'flag_bearish',
+])
+
+export function ideaIsFlagBounce(idea) {
+  if (!ideaIsBounce(idea)) return false
+  const setup = idea && idea.analysisSetup && idea.analysisSetup.setup
+  return FLAG_BOUNCE_PATTERNS.has(setup && setup.patternId)
+}
+
+function flagBounceSpan(analysis, idea, bar, settings, atr) {
+  const side = idea && idea.side
+  const { pattern } = patternRecord(analysis, idea)
+  const pair = pattern && (side === 'long' || side === 'short') ? boundaryPair(pattern.lines, side) : null
+  if (!pair || !bar) return false
+  const time = barTimeSec(bar)
+  const far = segmentPriceAt(pair.broken, time)
+  const entry = segmentPriceAt(pair.other, time)
+  if (far == null || entry == null) return false
+  if (side === 'long' && !(far > entry)) return false
+  if (side === 'short' && !(far < entry)) return false
+  const proximity = limitProximitySettings(settings)
+  const farBand = retestStopDistance(far, proximity.mode, proximity.pct, atr)
+  const entryBand = retestStopDistance(entry, proximity.mode, proximity.pct, atr)
+  if (farBand == null || entryBand == null) {
+    return side === 'long'
+      ? bar.high >= far && bar.low <= entry
+      : bar.low <= far && bar.high >= entry
+  }
+  return candleSpansBothLines(bar, side, entry, entryBand, far, farBand)
+}
+
+export function flagBounceNeedsWait(analysis, idea, bar, settings, atr) {
+  if (!ideaIsFlagBounce(idea) || !bar) return { wait: false, reason: '' }
+  const stop = levelPrice(idea && idea.invalidation)
+  const through = wickedThrough(idea.side, bar, stop)
+  const spanned = flagBounceSpan(analysis, idea, bar, settings, atr)
+  if (!through && !spanned) return { wait: false, reason: '', stop }
+  const reason = through && spanned
+    ? 'traded through the stop and spanned both sides'
+    : through
+      ? 'traded through the stop'
+      : 'spanned both sides'
+  return { wait: true, through, spanned, reason, stop }
+}
+
+function flagBounceNote(input) {
+  const state = input && input.state
+  const stop = state && state.originalInvalidation
+  const price = input && input.currentPrice
+  const bars = reclaimBars(input && input.reclaimBars)
+  const passed = Number(input && input.barsSinceTrigger) || 0
+  const leak = state && state.leakReason ? state.leakReason : 'leaked'
+  const levels = [
+    stop > 0 ? `Stop ${stop}` : '',
+    price > 0 ? `Current price ${price}` : '',
+  ].filter(Boolean).join('. ')
+  const tail = levels ? ` ${levels}.` : ''
+  if (input && input.action === 'drop') {
+    return `No later close back through the stop within ${bars} bars. The bounce was dropped.${tail}`
+  }
+  if (input && input.action === 'open') {
+    return `A later candle closed back through the stop. The bounce opens.${tail}`
+  }
+  if (input && input.beyond) {
+    return `A later candle closed back through the stop. Price is still through that stop. The bounce waits.${tail}`
+  }
+  return `The latest pennant or flag candle ${leak}. The trigger candle is candle 0. ${passed} of ${bars} bars have passed. The bounce waits for a later close back through that stop.${tail}`
+}
+
+export function resolveFlagBounceWait(input) {
+  const rows = input && input.rows
+  const nowMs = input && input.nowMs
+  const intervalMs = input && input.intervalMs
+  const currentPrice = input && input.currentPrice
+  const bars = reclaimBars(input && input.reclaimBars)
+  const closed = closedRows(rows, nowMs, intervalMs)
+  const latest = closed.at(-1)
+  let state = input && input.state && input.state.kind === 'flag-bounce' ? { ...input.state } : null
+  if (!state) {
+    if (!input || !input.canArm || !ideaIsFlagBounce(input.idea)) {
+      return { action: 'none', state: null, reason: '' }
+    }
+    const leak = flagBounceNeedsWait(input.analysis, input.idea, latest, input.settings, input.atr)
+    if (!leak.wait) return { action: 'none', state: null, reason: '' }
+    const leakAtMs = barTimeMs(latest)
+    if (!(leakAtMs > 0) || !(leak.stop > 0)) return { action: 'none', state: null, reason: '' }
+    const target = levelPrice(input.idea && input.idea.target)
+    state = {
+      kind: 'flag-bounce',
+      side: input.idea.side,
+      originalEntry: ideaEntryPrice(input.idea),
+      originalInvalidation: leak.stop,
+      target: target > 0 ? target : null,
+      signalAtMs: leakAtMs,
+      leakAtMs,
+      leakReason: leak.reason,
+    }
+    return {
+      action: 'wait',
+      state,
+      reason: flagBounceNote({
+        action: 'wait',
+        state,
+        currentPrice,
+        reclaimBars: bars,
+        barsSinceTrigger: 0,
+      }),
+    }
+  }
+  const stop = Number(state.originalInvalidation)
+  for (const bar of closed) {
+    const time = barTimeMs(bar)
+    if (!(time > state.leakAtMs)) continue
+    const through = wickedThrough(state.side, bar, stop)
+    const spanned = input.analysis && input.idea
+      ? flagBounceSpan(input.analysis, { ...input.idea, side: state.side }, bar, input.settings, input.atr)
+      : false
+    if (through || spanned) {
+      state.leakAtMs = time
+      state.leakReason = through && spanned
+        ? 'traded through the stop and spanned both sides'
+        : through
+          ? 'traded through the stop'
+          : 'spanned both sides'
+    }
+  }
+  const laterClose = closed.find((bar) => {
+    const time = barTimeMs(bar)
+    return time > state.leakAtMs && closedBackThrough(state.side, bar.close, stop)
+  })
+  const passed = barsSinceTrigger(rows, state.signalAtMs, nowMs, intervalMs)
+  if (!laterClose) {
+    if (passed >= bars) {
+      return {
+        action: 'drop',
+        state: null,
+        reason: flagBounceNote({ action: 'drop', state, currentPrice, reclaimBars: bars }),
+      }
+    }
+    return {
+      action: 'wait',
+      state,
+      reason: flagBounceNote({
+        action: 'wait',
+        state,
+        currentPrice,
+        reclaimBars: bars,
+        barsSinceTrigger: passed,
+      }),
+    }
+  }
+  if (priceBeyond(state.side, currentPrice, stop)) {
+    return {
+      action: 'wait',
+      state,
+      reason: flagBounceNote({ action: 'wait', beyond: true, state, currentPrice, reclaimBars: bars }),
+    }
+  }
+  const idea = input.idea && ideaIsFlagBounce(input.idea)
+    ? input.idea
+    : {
+      status: 'clear',
+      side: state.side,
+      entry: { price: state.originalEntry },
+      invalidation: { price: stop },
+      ...(state.target > 0 ? { target: { price: state.target } } : {}),
+      analysisSetup: { setup: { entryPhase: 'inside_pattern', patternId: 'pennant_bullish' } },
+    }
+  return {
+    action: 'open',
+    state: null,
+    idea,
+    entry: ideaEntryPrice(idea),
+    reason: flagBounceNote({ action: 'open', state, currentPrice, reclaimBars: bars }),
+  }
 }
 
 function retestHoldKey(address, market) {
@@ -2884,7 +3071,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. A dry-run or live open is skipped when the offer at the entry is at least the order size. A book that cannot be read skips that open. That open also reads the mark again just before the order is returned. A long is skipped when that mark is not above the stop. A short is skipped when that mark is not below the stop. A mark that cannot be read skips that open. Backtest does not read the book or the mark. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. Omit reclaim and a clear open is placed on that run. Pass reclaim to record the open, then open after a wick and a reclaim close, with the stop at the sweep wick. A bounce opens on that run and keeps the idea target, the same target the pattern would use after a break on the far side. An open is a GTC limit at the trade idea entry, or at the reclaim entry when reclaim is passed. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. A chart-pattern position opened under a large pattern stays open when a later large pattern is the same direction, and the tool returns update-levels for the new target. The stop and the size stay. An opposite large pattern that is still in the picture leaves the stop and the target. A large pattern governs while the last close is still more than approachFractionNear and no more than approachFractionFar of its height from the break line. Those desk lines default to one tenth and one fifth when omitted. A large pattern on the other side outside that band does not block. With no large pattern inside the band, a shorter pattern trades in either direction. When an opposite large pattern is still in the picture, the order keeps the own target of that shorter pattern. While one large pattern is inside the band, the order opens from a shorter pattern on that side, and that shorter pattern sets the entry and the stop. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade, then the top idea, why it was not acted on, and any large patterns found, one per line, in rank order, with its target price and confidence. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. A triangle, wedge, or pennant retest keeps its order and moves the entry and stop onto the broken line at the next candle until that candle would pass the apex or price trades through the stop. A flag or channel retest does the same until price trades through the far side or the wait lasts longer than the pattern. While that hold is active, a different idea is ignored. When the hold ends, the resting order is cancelled and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. A dry-run or live open is skipped when the offer at the entry is at least the order size. A book that cannot be read skips that open. That open also reads the mark again just before the order is returned. A long is skipped when that mark is not above the stop. A short is skipped when that mark is not below the stop. A mark that cannot be read skips that open. Backtest does not read the book or the mark. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. Omit reclaim and a clear open is placed on that run. Pass reclaim to record the open, then open after a wick and a reclaim close, with the stop at the sweep wick. A triangle, wedge, or channel bounce opens on that run and keeps the idea target, the same target the pattern would use after a break on the far side. A pennant or flag bounce opens on that run when the latest closed candle is still holding the near-side stop and has not spanned both sides. Otherwise it waits for a later close back through the stop. An open is a GTC limit at the trade idea entry, or at the reclaim entry when reclaim is passed. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. A chart-pattern position opened under a large pattern stays open when a later large pattern is the same direction, and the tool returns update-levels for the new target. The stop and the size stay. An opposite large pattern that is still in the picture leaves the stop and the target. A large pattern governs while the last close is still more than approachFractionNear and no more than approachFractionFar of its height from the break line. Those desk lines default to one tenth and one fifth when omitted. A large pattern on the other side outside that band does not block. With no large pattern inside the band, a shorter pattern trades in either direction. When an opposite large pattern is still in the picture, the order keeps the own target of that shorter pattern. While one large pattern is inside the band, the order opens from a shorter pattern on that side, and that shorter pattern sets the entry and the stop. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade, then the top idea, why it was not acted on, and any large patterns found, one per line, in rank order, with its target price and confidence. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. A triangle, wedge, or pennant retest keeps its order and moves the entry and stop onto the broken line at the next candle until that candle would pass the apex or price trades through the stop. A flag or channel retest does the same until price trades through the far side or the wait lasts longer than the pattern. While that hold is active, a different idea is ignored. When the hold ends, the resting order is cancelled and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -3139,10 +3326,54 @@ export default async function plugin(pi) {
       if (mode !== 'backtest') {
         const stateFileEarly = threadStatePath()
         const bounceOpen = ideaIsBounce(decision.idea) && decision.decision === 'open'
-        if (book.position || !(reclaimBarCount > 0) || bounceOpen) {
-          if (await readSweepEntry(stateFileEarly, keyGen.address, market)) {
+        const flagBounce = ideaIsFlagBounce(decision.idea) && decision.decision === 'open'
+        const storedSweep = await readSweepEntry(stateFileEarly, keyGen.address, market)
+        const flagWait = storedSweep && storedSweep.kind === 'flag-bounce'
+        if (book.position || !(reclaimBarCount > 0)) {
+          if (storedSweep) await writeSweepEntry(stateFileEarly, keyGen.address, market, null)
+        } else if (bounceOpen && !flagBounce) {
+          if (storedSweep) await writeSweepEntry(stateFileEarly, keyGen.address, market, null)
+        } else if (flagWait || flagBounce) {
+          const nowMs = Date.now()
+          const intervalMs = intervalMsFromHours(INTERVAL_HOURS[interval]) || ((intervalSecFromRows(rows) || 0) * 1000) || null
+          const closed = closedRows(rows, nowMs, intervalMs)
+          const mark = leverageRead.markPx > 0
+            ? leverageRead.markPx
+            : (closed.at(-1) && closed.at(-1).close) || lastClose
+          const sweep = resolveFlagBounceWait({
+            state: flagWait ? storedSweep : null,
+            idea: decision.idea,
+            analysis: primary.analysis,
+            canArm: flagBounce,
+            rows,
+            nowMs,
+            intervalMs,
+            currentPrice: mark,
+            atr: averageTrueRange(closed, atrPeriodFromSettings(settings)),
+            settings,
+            reclaimBars: reclaimBarCount,
+          })
+          await writeSweepEntry(stateFileEarly, keyGen.address, market, sweep.state)
+          if (sweep.action === 'wait' || sweep.action === 'drop') {
+            decision = { decision: 'nothing', reason: sweep.reason, idea: decision.idea, side: null }
+            sweepWaiting = true
+            sweepNote = sweep.reason
+          } else if (sweep.action === 'open') {
+            decision = {
+              decision: 'open',
+              reason: sweep.reason,
+              idea: sweep.idea || decision.idea,
+              side: (sweep.idea && sweep.idea.side) || decision.side,
+              candlestickPattern: decision.candlestickPattern,
+            }
+            entry = ideaEntryPrice(decision.idea)
+            sweepOpened = true
+            sweepNote = sweep.reason
+          } else if (storedSweep && !flagWait) {
             await writeSweepEntry(stateFileEarly, keyGen.address, market, null)
           }
+        } else if (bounceOpen) {
+          if (storedSweep) await writeSweepEntry(stateFileEarly, keyGen.address, market, null)
         } else {
           const heldRetest = mode === 'live' && analysisType === 'chart_patterns'
             ? await readRetestHold(stateFileEarly, keyGen.address, market)
@@ -3155,7 +3386,7 @@ export default async function plugin(pi) {
               ? leverageRead.markPx
               : (closed.at(-1) && closed.at(-1).close) || lastClose
             const sweep = resolveSweepOpen({
-              state: await readSweepEntry(stateFileEarly, keyGen.address, market),
+              state: storedSweep,
               idea: decision.idea,
               canArm: decision.decision === 'open',
               rows,
@@ -4420,8 +4651,41 @@ export async function backtest(input) {
       }
       if (decision.error) {
         if (flatAtStart && !position) noteAnalysisError(decision.error)
-      } else if (!position && input.reclaimBars > 0 && ideaIsBounce(decision.idea) && decision.decision === 'open') {
+      } else if (!position && input.reclaimBars > 0 && ideaIsBounce(decision.idea) && decision.decision === 'open' && !ideaIsFlagBounce(decision.idea)) {
         sweepHold = null
+      } else if (!position && input.reclaimBars > 0 && (ideaIsFlagBounce(decision.idea) || (sweepHold && sweepHold.kind === 'flag-bounce'))) {
+        const intervalMs = intervalMsFromHours(INTERVAL_HOURS[input.interval]) || ((intervalSecFromRows(rows.slice(0, i + 1)) || 0) * 1000) || null
+        const barStart = bar && bar.timestampMs
+        const nowMs = barStart > 0 && intervalMs > 0 ? barStart + intervalMs : null
+        const sliceRows = rows.slice(0, i + 1)
+        const closed = closedRows(sliceRows, nowMs, intervalMs)
+        const sweep = resolveFlagBounceWait({
+          state: sweepHold && sweepHold.kind === 'flag-bounce' ? sweepHold : null,
+          idea: decision.idea,
+          analysis: primary.analysis,
+          canArm: decision.decision === 'open' && ideaIsFlagBounce(decision.idea),
+          rows: sliceRows,
+          nowMs,
+          intervalMs,
+          currentPrice: price,
+          atr: averageTrueRange(closed, atrPeriodFromSettings(input.settings)),
+          settings: input.settings,
+          reclaimBars: input.reclaimBars,
+        })
+        sweepHold = sweep.state
+        if (sweep.action === 'open') {
+          decision = {
+            decision: 'open',
+            reason: sweep.reason,
+            idea: sweep.idea || decision.idea,
+            side: (sweep.idea && sweep.idea.side) || decision.side,
+            candlestickPattern: decision.candlestickPattern,
+          }
+        } else if (sweep.action === 'wait' || sweep.action === 'drop') {
+          decision = { decision: 'nothing', reason: sweep.reason || decision.reason, idea: decision.idea, side: null }
+        } else if (decision.decision === 'open' && ideaIsFlagBounce(decision.idea)) {
+          sweepHold = null
+        }
       } else if (!position && input.reclaimBars > 0) {
         const intervalMs = intervalMsFromHours(INTERVAL_HOURS[input.interval]) || ((intervalSecFromRows(rows.slice(0, i + 1)) || 0) * 1000) || null
         const barStart = bar && bar.timestampMs
