@@ -238,6 +238,23 @@ test('a no-trade note keeps the reclaim wait when the idea is unclear', () => {
   assert.doesNotMatch(body, /The large pattern is registered/)
 })
 
+test('a no-trade note keeps the mark and the stop when the open is skipped', () => {
+  const body = noTradeNote({
+    reason: 'The mark 47880 is not above the stop 47932, so no position was opened.',
+    preferReason: true,
+    idea: {
+      status: 'clear',
+      side: 'long',
+      unclearReason: 'The large pattern is registered. A smaller pattern sets the entry.',
+      analysisSetup: { setup: { patternName: 'Bullish Pennant' } },
+    },
+  }, null)
+  assert.match(body, /No trade/)
+  assert.match(body, /Top idea: Bullish Pennant long/)
+  assert.match(body, /The mark 47880 is not above the stop 47932, so no position was opened/)
+  assert.doesNotMatch(body, /The large pattern is registered/)
+})
+
 test('a no-trade note with no pattern still gives the reason', () => {
   assert.equal(noTradeNote({
     reason: 'No clear trade idea.',

@@ -66,3 +66,27 @@ export function entryOfferBlock(input) {
   }
   return { block: false, offeredSize, reason: '' }
 }
+
+export function markStopBlock(input) {
+  const side = input && input.side
+  const mark = Number(input && input.mark)
+  const stop = Number(input && input.stop)
+  if ((side !== 'long' && side !== 'short') || !(stop > 0)) {
+    return { block: false, reason: '' }
+  }
+  if (input.readError || !(mark > 0)) {
+    return {
+      block: true,
+      reason: 'The mark could not be read, so no position was opened.',
+    }
+  }
+  const through = side === 'long' ? !(mark > stop) : !(mark < stop)
+  if (through) {
+    const sideWord = side === 'long' ? 'above' : 'below'
+    return {
+      block: true,
+      reason: `The mark ${trimNumber(mark, 6)} is not ${sideWord} the stop ${trimNumber(stop, 6)}, so no position was opened.`,
+    }
+  }
+  return { block: false, reason: '' }
+}

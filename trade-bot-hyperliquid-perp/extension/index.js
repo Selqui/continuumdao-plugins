@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 import {
   entryOfferBlock,
   l2BookSides,
+  markStopBlock,
 } from './entry-book.js'
 import {
   closedRows,
@@ -2889,7 +2890,7 @@ export default async function plugin(pi) {
 
   pi.registerTool({
     name: 'perp_trade_decision',
-    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. A dry-run or live open is skipped when the offer at the entry is at least the order size. A book that cannot be read skips that open. Backtest does not read the book. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. Omit reclaim and a clear open is placed on that run. Pass reclaim to record the open, then open after a wick and a reclaim close, with the stop at the sweep wick. A bounce opens on that run. An open is a GTC limit at the trade idea entry, or at the reclaim entry when reclaim is passed. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. A chart-pattern position opened under a large pattern stays open when a later large pattern is the same direction, and the tool returns update-levels for the new target. The stop and the size stay. An opposite large pattern that is still in the picture leaves the stop and the target. A large pattern governs while the last close is still more than approachFractionNear and no more than approachFractionFar of its height from the break line. Those desk lines default to one tenth and one fifth when omitted. A large pattern on the other side outside that band does not block. With no large pattern inside the band, a shorter pattern trades in either direction. When an opposite large pattern is still in the picture, the order keeps the own target of that shorter pattern. While one large pattern is inside the band, the order opens from a shorter pattern on that side, and that shorter pattern sets the entry and the stop. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade, then the top idea, why it was not acted on, and any large patterns found, one per line, in rank order, with its target price and confidence. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. A triangle, wedge, or pennant retest keeps its order and moves the entry and stop onto the broken line at the next candle until that candle would pass the apex or price trades through the stop. A flag or channel retest does the same until price trades through the far side or the wait lasts longer than the pattern. While that hold is active, a different idea is ignored. When the hold ends, the resting order is cancelled and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
+    description: 'Decide a Hyperliquid perpetual from a market name and one technical-analysis type. A dry-run or live open is skipped when the offer at the entry is at least the order size. A book that cannot be read skips that open. That open also reads the mark again just before the order is returned. A long is skipped when that mark is not above the stop. A short is skipped when that mark is not below the stop. A mark that cannot be read skips that open. Backtest does not read the book or the mark. Candlestick, MACD crossover, and the other types run inside this tool, including the candlestick and macd switches. Omit reclaim and a clear open is placed on that run. Pass reclaim to record the open, then open after a wick and a reclaim close, with the stop at the sweep wick. A bounce opens on that run. An open is a GTC limit at the trade idea entry, or at the reclaim entry when reclaim is passed. The idea stop and target are included when that analysis has them. A stop sets tpslExecMode to market. An opposite idea cancels the resting stop and target, then closes with an IoC one percent through the mark, after no-sale-candles have passed since the position opened. The opening candle counts as none passed. The default is 1, so the opening candle cannot switch direction. 0 allows a change on that candle. A close that does not fill is returned again while the position stays open and the idea is not the same direction, and that retry also waits out no-sale-candles. A chart-pattern position opened under a large pattern stays open when a later large pattern is the same direction, and the tool returns update-levels for the new target. The stop and the size stay. An opposite large pattern that is still in the picture leaves the stop and the target. A large pattern governs while the last close is still more than approachFractionNear and no more than approachFractionFar of its height from the break line. Those desk lines default to one tenth and one fifth when omitted. A large pattern on the other side outside that band does not block. With no large pattern inside the band, a shorter pattern trades in either direction. When an opposite large pattern is still in the picture, the order keeps the own target of that shorter pattern. While one large pattern is inside the band, the order opens from a shorter pattern on that side, and that shorter pattern sets the entry and the stop. When message is on, and mode is not backtest, posts spot USDC available, the perp account value, unrealised PnL, and the open position on that market on one KeyGen thread, and the same text to Telegram when that webhook is configured. The position line names long or short, entry, target, invalidation, and the mark price. No open position says there is no currently open position. When that run does not open, close, or adjust a position, a second note on that thread and on Telegram says No trade, then the top idea, why it was not acted on, and any large patterns found, one per line, in rank order, with its target price and confidence. An open, a close, or a rule update on that run is a reply on the same thread, with the action and the price, and that reply is sent to Telegram. A resting unfilled entry that matches the idea is left in place. No clear idea leaves that entry in place. A resting entry in the same direction with a different entry, invalidation, or target is cancelled and replaced on that run. The note says the order is updated and names the new prices and the trade idea. A resting entry in the other direction is cancelled, and no new order is opened on that run. A triangle, wedge, or pennant retest keeps its order and moves the entry and stop onto the broken line at the next candle until that candle would pass the apex or price trades through the stop. A flag or channel retest does the same until price trades through the far side or the wait lasts longer than the pattern. While that hold is active, a different idea is ignored. When the hold ends, the resting order is cancelled and no new order is opened on that run. Returns an unsigned open, close, cancel, stop update, add, or partial remove, a backtest with its trade ledger and skip summary, or does nothing. Does not draw a chart.',
     parameters: {
       asset: { type: 'string', description: 'Hyperliquid market name, such as BTC. A contract address is rejected.' },
       interval: { type: 'string', description: 'Candle interval, such as 4h.' },
@@ -3205,6 +3206,17 @@ export default async function plugin(pi) {
           return entryOfferBlock({ side, limitPx, orderSize, book: l2BookSides(data) })
         } catch {
           return entryOfferBlock({ side, limitPx, orderSize, readError: true })
+        }
+      }
+      const readMarkStop = async (side, stop) => {
+        if (mode === 'backtest' || book.position) return { block: false, reason: '' }
+        if (!(Number(stop) > 0)) return { block: false, reason: '' }
+        try {
+          const again = await readKeyGenLeverage(hl, chainId, market, keyGen.address)
+          if (again.error) return markStopBlock({ side, stop, readError: true })
+          return markStopBlock({ side, mark: again.markPx, stop })
+        } catch {
+          return markStopBlock({ side, stop, readError: true })
         }
       }
       let restingPlan = null
@@ -3554,7 +3566,18 @@ export default async function plugin(pi) {
           liveReason = sweepNote ? `${sweepNote} ${entryNote}` : entryNote
           payload = {}
         } else {
-          payload = openOrderFromIdea(market, ideaWithoutBounceTarget(decision.idea), notional / entry, resolved.szDecimals)
+          const orderIdea = ideaWithoutBounceTarget(decision.idea)
+          const levels = protectiveLevels(orderIdea && orderIdea.side, entry, orderIdea)
+          const markStop = await readMarkStop(orderIdea && orderIdea.side, levels.invalidation)
+          if (markStop.block) {
+            entryBlocked = true
+            entryNote = markStop.reason
+            liveDecision = 'nothing'
+            liveReason = sweepNote ? `${sweepNote} ${entryNote}` : entryNote
+            payload = {}
+          } else {
+            payload = openOrderFromIdea(market, orderIdea, notional / entry, resolved.szDecimals)
+          }
         }
       } else if ((decision.decision === 'close' || retryClose) && book.position) {
         const openOrders = await restingOpenOrders(hl, chainId, keyGen.address)
@@ -3612,7 +3635,7 @@ export default async function plugin(pi) {
           const posted = await postNoTradeNote(pi, keyGen.address, keyGen.keyGenId, {
             idea: decision.idea,
             reason: liveReason,
-            preferReason: Boolean(sweepNote),
+            preferReason: Boolean(sweepNote || (entryNote && entryBlocked)),
             position: book.position,
           }, primary.analysis)
           if (posted.error) return finish({ error: posted.error })

@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   entryOfferBlock,
   l2BookSides,
+  markStopBlock,
   offeredSizeAtLimit,
 } from '../extension/entry-book.js'
 
@@ -42,6 +43,36 @@ test('a missing book read skips the open', () => {
   const blocked = entryOfferBlock({ side: 'short', limitPx: 100, orderSize: 1, readError: true })
   assert.equal(blocked.block, true)
   assert.match(blocked.reason, /could not be read/)
+})
+
+test('a long mark at or below the stop skips the open', () => {
+  const blocked = markStopBlock({ side: 'long', mark: 47932, stop: 47932 })
+  assert.equal(blocked.block, true)
+  assert.match(blocked.reason, /mark 47932 is not above the stop 47932/)
+  const through = markStopBlock({ side: 'long', mark: 47880, stop: 47932 })
+  assert.equal(through.block, true)
+  assert.match(through.reason, /mark 47880 is not above the stop 47932/)
+  const clear = markStopBlock({ side: 'long', mark: 47955, stop: 47932 })
+  assert.equal(clear.block, false)
+})
+
+test('a short mark at or above the stop skips the open', () => {
+  const blocked = markStopBlock({ side: 'short', mark: 46000, stop: 46000 })
+  assert.equal(blocked.block, true)
+  assert.match(blocked.reason, /mark 46000 is not below the stop 46000/)
+  const clear = markStopBlock({ side: 'short', mark: 45900, stop: 46000 })
+  assert.equal(clear.block, false)
+})
+
+test('a missing mark read skips the open', () => {
+  const blocked = markStopBlock({ side: 'long', stop: 47932, readError: true })
+  assert.equal(blocked.block, true)
+  assert.match(blocked.reason, /could not be read/)
+})
+
+test('an idea with no stop does not use the mark check', () => {
+  const clear = markStopBlock({ side: 'long', mark: 100, stop: 0 })
+  assert.equal(clear.block, false)
 })
 
 test('Hyperliquid levels are bids then asks', () => {
